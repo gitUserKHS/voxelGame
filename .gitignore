@@ -1,0 +1,7 @@
+/build/
+/worlds/
+/.vs/
+*.user
+*.log
+*.obj
+*.spv
