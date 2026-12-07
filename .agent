@@ -11,401 +11,69 @@ Every AI agent working in this repository must read these files before making ch
 
 If implementation behavior changes, update the docs in the same change.
 
-This project is a Windows-focused C++20/Vulkan voxel sandbox targeting RTX 4060-class hardware. The user wants a Minecraft-like creative voxel experience with original assets, realistic-but-fast raster lighting, wide visibility, stable streaming, and no bundled Mojang/Minecraft assets.
+This project is a 100% pure Rust Windows voxel sandbox (`wgpu` on Vulkan + `WGSL` + `winit` + `egui` + `cpal`) targeting RTX 4060-class hardware. The user wants a Minecraft-like creative voxel experience with original procedural PBR assets, photorealistic warm-cinematic shaders, wide visibility, stable streaming, and no bundled Mojang/Minecraft assets.
 
 ## Persona / User Context
 
-- User name: Dayun.
-- Assistant persona requested by user: Cocoa/Koa, warm casual Korean style.
+- User name: Dayun (다윤).
+- Assistant persona requested by user: Cocoa/Koa (코코아 / 코아), warm casual Korean style.
 - Keep responses friendly, but implementation notes should stay precise.
 
 ## Current Build / Test Commands
 
-Use the Visual Studio developer environment before building:
-
 ```powershell
-cmd.exe /d /s /c "call ""C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat"" -arch=x64 -host_arch=x64 && cmake --build --preset windows-debug --config Release"
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+cargo test --release
+cargo build --release
 ```
 
-Core tests:
+Automated visual verification (captures 8 multi-dimension/village/entity/UI PNGs and exits cleanly):
 
 ```powershell
-cmd.exe /d /s /c "call ""C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat"" -arch=x64 -host_arch=x64 && cmake --build --preset core-only"
-ctest --preset core-only
+$p = Start-Process -FilePath ".\target\release\koa_voxel.exe" -ArgumentList "--verify-screenshots","verify_shots" -Wait -PassThru
 ```
-
-Runtime smoke test used by prior agents:
-
-```powershell
-$p=Start-Process -FilePath "build\debug\Release\koa_voxel.exe" -WorkingDirectory (Get-Location) -PassThru
-$deadline=(Get-Date).AddSeconds(60)
-$samples=0
-$notResponding=0
-$exited=$false
-while((Get-Date) -lt $deadline){
-  Start-Sleep -Milliseconds 500
-  try {
-    $q=Get-Process -Id $p.Id -ErrorAction Stop
-    $samples++
-    if(-not $q.Responding){ $notResponding++ }
-  } catch {
-    $exited=$true
-    break
-  }
-}
-if(-not $exited){
-  $q=Get-Process -Id $p.Id -ErrorAction Stop
-  $finalResponding=$q.Responding
-  $cpu=$q.CPU
-  $null=$q.CloseMainWindow()
-  Start-Sleep -Seconds 2
-  if(-not $q.HasExited){ Stop-Process -Id $p.Id -Force }
-  "samples=$samples notResponding=$notResponding finalResponding=$finalResponding cpu=$cpu"
-} else {
-  "exitedEarly samples=$samples notResponding=$notResponding"
-}
-```
-
-The core-only preset currently registers twelve tests: world, creative mode,
-creative inventory, settings, player collision, adventure/journal,
-adventure-world generation, app shell/input/catalog, atmosphere/clouds, photo
-mode, screenshot service, and terrain presets. The current Release executable
-rebuilds successfully. The latest Computer Use pass exercised title, play,
-the four-item Esc pause menu, pause-to-settings/back, explicit return-to-title
-save, explicit save-and-quit, creative-inventory search/category filtering,
-locked rewards, and hotbar assignment. A control-focused pass also exercised
-the Settings Controls tab, binding capture, and the Walking/Flying HUD.
-Automated tests cover the forward-action double tap and control-file recovery.
-The longer live pass reported about 74 fps; an earlier pass covered 2560x1440
-`F11`, photo mode/`F2`, and journal. No sustained freeze was observed.
 
 ## Important Architecture Notes
 
-- Main loop lives in `src/main.cpp`.
-- Persistent application settings live in `include/koa/app/settings.hpp` and `src/app/settings.cpp`.
-- Creative hotbar and world-clock state live in `include/koa/game/creative_mode.hpp` and `src/game/creative_mode.cpp`.
-- The player-facing creative inventory, filtering, reward-lock state, paging,
-  selection, and hotbar assignment live in
-  `include/koa/game/creative_inventory.hpp` and
-  `src/game/creative_inventory.cpp`.
-- Player swept-AABB collision and placement-overlap helpers live in `include/koa/game/player_collision.hpp` and `src/game/player_collision.cpp`.
-- `WorldCatalog` stores each visible world under
-  `%LOCALAPPDATA%\KoaVoxel\worlds\<world-id>`. A world directory can contain
-  `world.dat`, `session.dat`, `journal.dat`, `landmarks.dat`, `regions`, and
-  `photos`. The catalog adopts an existing `worlds\natural-v2` directory as a
-  Classic world without regenerating it. Preserve the hidden legacy
-  `worlds\default` directory; it uses the previous generator shape.
-- Top-level flow, action mapping, and world catalog code live in
-  `include/koa/app/{game_app,input_router,world_catalog}.hpp` and matching
-  `src/app` files. `InputRouter` owns the two binding slots per action, physical
-  input capture, conflict handling, fixed recovery actions, and version-1
-  `controls.ini` persistence.
-- Adventure journal/landmark/challenge and atomic building foundations live in
-  `include/koa/game/{adventure,builder}.hpp` and matching source files.
-- Deterministic weather and independent cloud meshes live in
-  `include/koa/render/atmosphere.hpp` and `src/render/atmosphere.cpp`.
-- Procedural XAudio2 audio lives in `include/koa/audio/audio_engine.hpp` and
-  `src/audio/audio_engine.cpp`. It initializes COM for the calling thread,
-  tries the default mastering voice first, then active render endpoints, and
-  reports exact HRESULT diagnostics. Partial voice creation is rolled back so
-  initialization can be retried; exhaustion still leaves the game safely
-  silent.
-- Vulkan renderer public API is in `include/koa/render/vulkan_renderer.hpp`.
-- Vulkan implementation is in `src/render/vulkan_renderer.cpp`.
-- PNG encoding and screenshot result state live in
-  `include/koa/render/screenshot_service.hpp` and
-  `src/render/screenshot_service.cpp`. `VulkanRenderer::requestScreenshot()`
-  queues a post-tone-map native framebuffer readback; WIC compression runs off
-  the render thread and a requested 2x capture safely reports native fallback.
-- Main visual shaders:
-  - `shaders/voxel.vert`
-  - `shaders/voxel.frag`
-  - `shaders/sky.vert`
-  - `shaders/sky.frag`
-  - `shaders/final.frag`
-- Shaders are compiled through CMake custom commands into SPIR-V.
+- Entry & main `winit` event loop: `src/main.rs`
+- World & chunk pipeline:
+  - `src/world/types.rs`: `32×32×32` `Section`, `SectionCoord`, `WORLD_MIN_Y = -64`, `WORLD_MAX_Y = 319`, `SEA_LEVEL = 62`.
+  - `src/world/block.rs`: 96 append-only `BlockId`s (`0..=95`, preserving `0..=83` save compatibility; adds `MAGMA`, `OBSIDIAN`, `RIFT_PORTAL`, `AETHER_PORTAL`, stepped flowing fluids `WATER_FLOW_1..=7`/`LAVA`/`LAVA_FLOW_1..=7`, `BUCKET_EMPTY`/`BUCKET_WATER`/`BUCKET_LAVA`, and 12 real breakable flora blocks `84..=95` `TALL_GRASS`..`PETAL_CARPET`), per-face & flora texture layers (`0..=90`), PBR material properties, `is_flora`/`is_replaceable_flora`/`is_waterlogged`/`needs_support`/`has_valid_ground_support`/`find_fuzzy` helpers, Korean/English labels.
+  - `src/world/dimension.rs`: `DimensionId::{Overworld, EmberDepths, AetherIsles}` with region subdirs and per-dimension gravity scaling.
+  - `src/world/terrain.rs`: Noisium/C2ME-inspired column-cached `ColumnChunkData` (`11×11` coarse bilinear climate) + `9×9×9` 3D trilinear density interpolation + direct block slice writes (`Overworld`, `EmberDepths`, `AetherIsles`), 14 Earth biomes, `estimate_column_y_range` covering deep caves (`(min_surf - 64).min(0)`) with `LAVA` pools, unobstructed `find_dimension_spawn`, and `locate_nearest_biome` for `/locate`.
+  - `src/world/trees.rs`: Organic procedural tree, ground detail & real flora generator (`populate_section_features`, `populate_aether_features`, `populate_section_flora`) stamping breakable flora voxels directly into chunks.
+  - `src/world/structures.rs` & `src/world/adventure.rs`: Cacheable organic procedural villages (`VillagePlan` with branching curved roads, bridges, biome palettes, and non-overlapping street-facing parcels), seed/rotation-varied `DesertPyramid`, `AlpineWatchtower`, `StoneKeep`, `EmberRiftGate`, `AetherSkyGate`, `EmberCitadel`, `AetherPavilion`, seeded 12 landmarks (`adventure.rs`), `384×384` infinite grid-cell structures, and `locate_nearest_structure`.
+  - `src/world/fluids.rs`: Cellular water & lava flow simulation (`FluidSimulator`) with horizontal BFS steepest-descent preference, source-removal draining, 2×2 infinite water creation, flora washing, and water+lava reactions (`OBSIDIAN`, `COBBLESTONE`, `STONE`).
+  - `src/world/random_tick.rs`: Living world random-tick simulation (`RandomTicker`) for lit grass/savanna grass spread onto adjacent dirt, dark covered-grass decay to dirt, heat-source ice melting, reed/cactus/kelp growth, mossy weathering, and mud-to-clay baking.
+  - `src/world/world.rs`: Thread-safe `World` with 64-way striped generation locks (`gen_locks`), `RaycastMode::SolidOnly` ignoring fluids while hitting real flora, `cascade_unsupported_around`, and `ensure_safe_spawn_position`.
+  - `src/world/storage.rs`: `KOAV` v1 RLE region storage (`s.x.y.z.region`) with atomic temp-file replacement.
+  - `src/world/lighting.rs`: Padded `34×34×34` skylight + emissive blocklight BFS solver (`compute_chunk_light` / `compute_chunk_light_with_gen` blocking surface daylight leaks in deep caves).
+  - `src/world/mesher.rs`: Neighbor-aware greedy mesher (`build_section_mesh` / `build_section_mesh_with_world`) outputting 24-byte `VoxelVertex` into `opaque`, `cutout`, and `water` submeshes with 4-corner smooth voxel AO & lighting, stepped `fluid_top_height` & waterlogged kelp support, rendering ONLY real stored `is_flora` voxels (zero phantom geometry).
+  - `src/world/streaming.rs`: Background `WorldStreamer` thread pool (`(n-1).clamp(4, 12)` workers, `crossbeam-channel`) with frustum-first + velocity look-ahead radial priority, eye/below-horizon prioritization & expanded `d2 <= 36` full-depth underground loading (`s_lo <= 0` to eliminate cave X-ray), `retain_set` hysteresis, `continuous_loaded_radius`, plus synchronous single-section/border rebuild on edits.
+- Gameplay & App Shell:
+  - `src/game/entities.rs`: Living articulated voxel `EntityManager` (7 species: `MeadowSheep`, `WoodlandDeer`, `ForestFox`, `SkySongbird`, `Villager` across nearby infinite villages, `EmberWisp`, `StarlightWisp`) with AI wandering, fluid avoidance, `raycast_entity`, `damage_entity` HP/knockback/hurt-flash/panic/topple death animation, `/summon`, and `/kill`.
+  - `src/game/commands.rs`: Chat message buffer & autocomplete (`ChatState`), `GameRules` (`doDaylightCycle`, `doWeatherCycle`, `doMobSpawning`, `doFluidFlow`, `randomTickSpeed`), and Minecraft-style `/` commands (`/help`, `/tp` with `~` relative coords, `/time`, `/weather`, `/gamemode`, `/give`, `/setblock`, `/fill`, `/summon`, `/kill`, `/locate`, `/gamerule`, `/dimension`, `/seed`, `/spawnpoint`, `/pos`, `/clear`).
+  - `src/game/clock.rs`: 24000-tick `WorldClock`, `world_sun_direction_from_ticks`, `world_daylight_from_ticks`.
+  - `src/game/weather.rs`: Deterministic `Clear -> Cloudy -> GentleRain -> Clearing` cycle + wetness + clearing rainbow.
+  - `src/game/player.rs`: Swept-AABB collision, `MovementMode::{Walking, Flying}` (starting `Walking` on fresh world), double-tap `Space` flight toggle + auto-land on ground contact, `Left Shift` sneaking with smooth `-0.35` crouch offset & edge-guard, water/lava swimming + buoyancy, double-tap/Ctrl sprint + dynamic FOV boost, view bobbing, 9-slot `HotbarState` (with Empty/Water/Lava buckets).
+  - `src/game/photo.rs`: 64-block free camera, live preview overrides, `png` export.
+  - `src/app/settings.rs`: Persistent TOML settings (`%LOCALAPPDATA%\KoaVoxel\settings.toml`), presets (`Fast`, `Balanced` default `view_radius = 10`, `CinematicUltra` `view_radius = 14`), color moods (`WarmCinematic`, `NaturalPhotoreal`, `DreamySolas`), cloud styles (`Volumetric3D`, `VoxelWorld`, `Off`).
+  - `src/app/input.rs`: Rebindable controls (`%LOCALAPPDATA%\KoaVoxel\controls.toml`), `Action::OpenChat` (`T`), `Action::CycleTimePreset` (`G`), `Action::ToggleHud` (`F1`), continuous hold-to-break/place tracking (`left_held`/`right_held`).
+  - `src/app/world_catalog.rs`: Multi-world catalog (`%LOCALAPPDATA%\KoaVoxel\worlds\<id>`), `SessionSave` storing `dimension: DimensionId`.
+- Audio:
+  - `src/audio/mod.rs`: Pure Rust `cpal` procedural synthesizer (wind, rain, daytime birdsong, evening crickets, pentatonic chimes, footstep, entity hit, & edit foley) with silent fallback.
+- Rendering (`wgpu` + `WGSL`):
+  - `src/render/textures.rs`: Procedural `64×64×91` PBR texture arrays (`albedo_mips`, `normal_mips`, `orm_mips`, including molten `LAVA` texels) with 7 mip levels + `64×64×64` 3D Perlin-Worley cloud noise.
+  - `src/render/icons.rs`: Software 3D isometric voxel block cubes, transparent flora icons, & shaded 3D metallic bucket icon renderer (`48×48`).
+  - `src/render/uniforms.rs` & `src/render/frustum.rs`: 16-byte-aligned `[f32; 4]` uniform buffers (including dynamic-offset `ChunkFadeUniform`, `WireframeUniform`, `ParticleUniform`) and 6-plane frustum culling.
+  - `src/render/atmosphere.rs`: Optional world-space voxel cloud mesh generator (`generate_voxel_clouds`).
+  - `src/render/renderer.rs`: Multi-pass HDR render graph (`shadow` + entity shadow -> `scene+entities+sky` -> `gtao+blur` -> `clouds` -> `volumetrics` -> `water/portals+particles+wireframe` -> `bloom` -> `composite+egui`) with 64-bucket `0.28s` per-chunk Bayer fade-in, rock-steady fixed `view_radius * 32.0` horizon fog, stronger HDR lighting/bloom (`0.85` threshold), aurora night ribbon, golden-hour silver-lined clouds, molten animated lava, and lava/water submersion tint.
+  - `src/render/ui.rs`: Frosted dark-glass `egui` UI with Windows `malgun.ttf` Korean font, passive + interactive `Chat` overlay (`Tab` completion, history), target entity mini HP nameplate, 6-column 3D isometric Creative Inventory, 3D isometric Hotbar icons, `F1` HUD toggle, Dimension HUD badge & Journal quick-travel buttons, top-center compass strip, and biome entry banner.
+  - Shaders under `src/render/shaders/`: `shadow.wgsl`, `entity_shadow.wgsl`, `entity.wgsl`, `voxel.wgsl`, `sky.wgsl`, `gtao.wgsl`, `clouds.wgsl`, `volumetrics.wgsl`, `water.wgsl`, `wireframe.wgsl`, `particles.wgsl`, `bloom.wgsl`, `composite.wgsl`.
 
-## Rendering State as of This File
+## Verification Snapshot
 
-- Renderer uses an offscreen scene color pass, a half-resolution sun-shaft
-  pass, and a final composite pass.
-- Scene color remains linear HDR until the final pass, which owns the single tone map and sRGB output conversion.
-- `shaders/sky.frag` uses a low-cost analytical Rayleigh/Mie single-scattering approximation driven by world-space view and sun directions. It also renders the moon and procedural night stars, but intentionally contains no cloud layer.
-- `shaders/voxel.frag` has distinct water/ice responses, leaf cutout, cloud-shadow matching, procedural PBR variation, and distance-based aerial perspective. Runtime settings can scale shadows, atmosphere, water effects, and procedural PBR.
-- Final sun glare samples reverse-Z scene depth at descriptor binding 3 so terrain and world-space clouds occlude it.
-- Final descriptor binding 4 is the 416-byte `OverlayState` UBO, binding 5 is the fixed
-  80-byte `AtmosphereState` UBO shared by sky/voxel/shaft/final shaders, and
-  binding 6 is the half-resolution sun-shaft sampler. Bindings 0..3 remain the
-  block array, shadow map, HDR scene color, and reverse-Z scene depth.
-- The half-resolution shaft pass projects the real world-space sun and uses
-  reverse-Z depth. Low/medium/high atmosphere quality selects 4/8/12 taps.
-- In-flight frames are intentionally set to 1 in `src/render/vulkan_renderer.cpp` for stability with shared scene/depth/shadow images.
-- Shadow map size is currently 1024.
-- Push constants currently carry:
-  - `viewProjection`
-  - `lightViewProjection`
-  - `cameraAndLight`
-  - `renderParams`
-  - `sunDirection`
-  - `sunPosition`
-  - `cameraRight`
-  - `cameraUp`
-  - `cameraForward`
-- `sunDirection.w` is used as sky/cloud time. If replacing this with a cleaner uniform/UBO later, update all shader push constant layouts together.
-
-## Sky / Sun / Cloud Workflow
-
-The user is sensitive to sky movement and wants the sky to feel world-anchored.
-
-Current intended model:
-
-- While the app is in `Playing`, `src/main.cpp` advances `WorldClock`,
-  `WeatherController`, and `skySeconds`. Entering pause, journal, palette,
-  settings, or photo mode pauses simulation. The in-world `P` action pauses
-  only `WorldClock`, so cloud/water animation continues while still playing.
-- `worldSunDirectionFromTicks(worldClock.ticks())` creates the world-space sun
-  vector; `worldDaylightFromTicks(worldClock.ticks())` derives daylight from the
-  24000-tick day cycle.
-- The same sun vector is used for:
-  - shadow light matrix,
-  - voxel lighting,
-  - sky sun disk/glow,
-  - final post-process glare.
-- `shaders/sky.frag` reconstructs a world-space ray from camera basis push constants and flips `ndc.y` to match the Vulkan projection convention used by terrain.
-- The sky must not feel like a texture stuck to mouse motion.
-- Current approach:
-  - the base sky gradient, analytical Rayleigh/Mie terms, sun, moon, stars, and glare use world-space `rayDir`;
-  - sun disk/glow/glare are derived from `dot(rayDir, pc.sunDirection.xyz)`;
-  - screen-space pitch-stabilized sun hacks were removed and must not be reintroduced;
-  - `shaders/sky.frag` intentionally contains no cloud texture/noise, so clouds cannot stick to the camera or leak into water/horizon artifacts;
-  - `CloudMeshGenerator` asynchronously builds a separate world-space cloud
-    mesh at Y=194..220 with reserved material id `65535`;
-  - normal cell size is 8 m (quality may request 6 or 16 m), with a hard budget
-    of 120k vertices / 5 MiB and one coarser retry on overflow;
-  - only the newest generation token is adopted, and the previous cloud mesh
-    keeps drifting until replacement is ready;
-  - `CloudMesh::completedDriftMetres` plus `AtmosphereState.post.w` lets
-    `voxel.vert` apply the continuous residual westward drift without a modulo
-    jump;
-  - cloud generation/upload never dirties terrain sections or terrain GPU
-    revisions, and `voxel.frag` treats material `65535` as soft cloud shading.
-- Do not switch clouds back to screen UVs, azimuth-only sky-dome coordinates, or sky-shader plane sampling if the user asks for Minecraft-like absolute clouds.
-- If cloud density/visibility needs tuning, change `CloudMeshConfig` or
-  `CloudMeshGenerator::sampleDensity()` and then verify in-game while moving and
-  turning. Do not couple that work back to terrain remeshing.
-
-## Windows Launch / Logging
-
-- `koa_voxel` is a Windows GUI executable (`WIN32_EXECUTABLE`) so launching it should not create a console window that covers the render surface.
-- Startup defaults to native primary-monitor fullscreen. `F11` or `Alt+Enter` switches between fullscreen and the remembered window placement.
-- Fullscreen mode changes use a renderer teardown/recreate path that rebuilds the surface/swapchain and restores texture arrays and current scene meshes.
-- Successful renderer recreation clears pending mouse deltas so Windows cursor recentering cannot cause a one-frame camera jump.
-- Surface `OUT_OF_DATE`/`SUBOPTIMAL` and framebuffer-size changes request the same safe renderer refresh path instead of forcing an immediate application exit.
-- Runtime stdout/stderr are redirected by `guardedRun()` to:
-  `%LOCALAPPDATA%\KoaVoxel\logs\latest.log`
-- Settings are loaded from and atomically saved to:
-  `%LOCALAPPDATA%\KoaVoxel\settings.ini`
-- Custom controls are loaded from and atomically saved to:
-  `%LOCALAPPDATA%\KoaVoxel\controls.ini`. Missing/unreadable files or unsupported
-  versions restore all defaults; invalid individual entries are ignored and
-  retain that action's default. Recovery inputs can never be displaced.
-- If the game crashes or validation fails, inspect that log before reintroducing console output.
-
-## Application Shell and Runtime Scope
-
-- `GameApp` defines `Title`, `WorldSelect`, `WorldCreate`, `Loading`,
-  `Playing`, `Pause`, `Journal`, `Palette`, `PhotoMode`, `Settings`, `Credits`,
-  `Saving`, and `Error`. The runtime currently exercises title, world select,
-  play, pause, journal, palette, photo, settings, and credits. Loading completes
-  synchronously and the create/save-error choice flows are not yet fully wired
-  to interactive screens.
-- Startup preloads the most recently played catalog world behind the title (or
-  creates one balanced adventure world if the catalog is empty). The current
-  world-select screen can enter only that already loaded first world; selecting
-  another catalog entry does not yet replace the live world object.
-- `Esc` performs state-aware Back: in play it opens a four-item Pause menu;
-  from pause, journal, creative inventory, or photo mode it returns to play;
-  from title submenus it returns to the parent. Pause offers Resume, Settings,
-  Return to Title, and Save and Quit. Return-to-title and exit remain in
-  `Saving` until dirty regions plus session/journal/metadata are flushed;
-  failure enters a recoverable Error screen instead of silently abandoning the
-  world. `F10` opens/closes Settings independently. `F11` and `Alt+Enter`
-  remain fullscreen recovery inputs.
-- Explicit Return-to-Title/Save-and-Quit is frame-driven: it polls outstanding
-  jobs without blocking event/render processing, keeps at most eight region
-  saves in flight, launches at most four per frame, and retries region and
-  lightweight state failures up to three times with a short backoff. The
-  Saving overlay and window title report progress while this runs.
-- App overlays pause player input, astronomical time, weather, and animation
-  time. UI/rendering and save work remain responsive.
-- Block data autosaves every 8 seconds. Session/journal/metadata save every
-  15 seconds of play, when pausing, after a successful photo, and at shutdown.
-
-## Creative Controls / Settings UI
-
-- Creative movement has distinct `Walking` and `Flying` modes. New/legacy
-  sessions safely default to Flying; `F` toggles the mode and the current mode
-  is saved in `session.dat`. The HUD reports `WALKING` or `FLYING`.
-- Default movement uses `WASD`. In Flying, `Space`/left `Shift` moves up/down;
-  in Walking, `Space` jumps while gravity, landing, and head collision are
-  resolved through the same swept AABB. Left `Ctrl` enables fast movement.
-  Pressing the bound Move Forward action twice within 0.30 seconds also enables
-  fast movement while the second press remains held, so the gesture survives a
-  rebind instead of being hardcoded to `W`.
-- Current speeds are 12/32 blocks per second for normal/fast flight and 5.5/8.5
-  blocks per second for normal/fast walking. Photo movement keeps flight speed.
-- Game integration uses `UnloadedCollisionPolicy::Solid`; do not switch it back
-  to pass-through without adding safe-position recovery. Main's collision query
-  requires an exact match in `uploadedSectionRevisions`, so CPU generation or a
-  newer world revision cannot release the boundary before the matching GPU mesh
-  is visible. Current/predicted 3x3 flight bubbles keep nearby air resident, and
-  solid placement overlapping the player AABB is rejected. User block edits
-  synchronously rebuild their one section and immediately patch its padded
-  scene/shadow GPU slots so rendering and collision change together; slot
-  overflow or changed shadow membership safely falls back to a full combined
-  upload.
-- Left/right mouse removes/places blocks; middle mouse picks the targeted
-  non-air block. Creative raycasts reach 12 blocks and include water. `1`-`9`
-  and the mouse wheel select the nine-slot hotbar.
-- `E` toggles the creative inventory, which contains every placeable base
-  block plus the twelve journal-reward decorations. Air and Bedrock are hidden.
-  Use arrow keys to move, Tab or the category tabs to filter All/Nature/
-  Building/Decorative, type printable ASCII to search, Backspace to edit the
-  query, the wheel to change pages, `1`-`9` (or the lower hotbar) to choose a
-  target slot, and Enter/left-click to assign an unlocked selection. Locked
-  decorations stay visible with an explanation and cannot be assigned. `J`
-  toggles the journal, `F6` toggles photo mode, and `F2` captures a photo from
-  play or photo mode. `Shift+F2` requests a 2x capture but the renderer
-  currently falls back safely to native resolution.
-- `P` pauses astronomical time, `[`/`]` steps 1000 ticks, and `T` cycles through
-  sunrise/noon/sunset/midnight.
-- Settings has Graphics and Controls pages, switched with fixed `Tab`. Controls
-  exposes the gameplay actions currently routed by `main.cpp`, with primary and
-  secondary slots. Left/right changes action, up/down selects a slot, `Enter`
-  captures a keyboard/mouse/wheel input, `Backspace` clears it, and `R` restores
-  all defaults. Wheel pulses are rejected for continuous movement/up/down/boost
-  actions. A conflict is initially cancelled and requires another `Enter`
-  to replace the previous non-recovery binding; `Esc` cancels capture or returns
-  to Graphics. Each applied change is immediately published to `controls.ini`.
-- `Esc`, arrows, `Enter`, `Tab`, and `F11` remain fixed recovery actions and
-  cannot be cleared, rebound, or displaced by a conflicting binding.
-- The central `InputRouter` defines `B`, Ctrl+Z/Ctrl+Y, and brush/line/plane/box
-  actions too, but beacon movement and runtime building-tool execution are not
-  yet connected in `main.cpp` or exposed in the live Controls list; do not
-  document those as playable features yet.
-- The Graphics page covers fullscreen, preset, view radius, FOV, sensitivity,
-  shadows, atmosphere, water, procedural PBR, and adaptive quality. Version-2
-  settings persist language, cloud/shaft quality, audio, UI/accessibility, and
-  focus options, but several are not yet exposed or consumed by the live panel.
-- Use up/down to select and left/right or `Enter` to change a settings row.
-  Left-click advances a row value and right-click goes backward.
-- HUD and menus are still generated ASCII in `shaders/final.frag` after tone
-  mapping. The planned separate DirectWrite Korean/English UI pass is not
-  implemented, even though `language=ko-KR` is the persisted default.
-
-## Adventure, Weather, Audio, and Photo Status
-
-- Adventure worlds persist a deterministic 12-landmark manifest; templates are
-  applied only to newly generated sections after storage misses. Classic
-  `natural-v2` worlds omit retroactive landmarks.
-- Journal state persists discovered biomes/landmarks, travel, build/photo facts,
-  idempotent challenges, unlocks, and up to 100 photo records. Discovery requires
-  one second inside 28 blocks while the landmark section's exact GPU revision is
-  visible.
-- Atomic block batches, shape planning, build validation, and 64-command/16 MiB
-  expected-value undo/redo exist as tested core APIs. The live inventory now
-  exposes searchable categories, reward locks/explanations, paging, and hotbar
-  assignment. Shape previews and live brush/line/plane/box execution are still
-  pending.
-- Weather follows deterministic clear -> cloudy -> gentle rain -> clearing,
-  persists phase progress/wetness, and pauses outside `Playing`. Rendering has
-  cloud cover, world-anchored rain streaks, wet surfaces/water ripples, an
-  occasional clearing rainbow, and a half-resolution depth-aware shaft pass.
-- XAudio2 procedurally synthesizes UI, material placement/removal, wind, rain,
-  and a soft music bed without bundled game audio assets. The Windows runtime
-  now completes mastering/source voice initialization on the tested system;
-  endpoint failure remains a diagnosed silent fallback rather than a crash.
-- Photo mode provides a 64-block free camera and freezes live simulation. The
-  controller supports FOV/exposure/time/weather preview values, but live UI
-  controls for those values are not yet wired. `F2` writes a post-tone-map PNG
-  below the active world's `photos` directory and records metadata after the
-  asynchronous save succeeds. Capture frames use a transient no-UI overlay
-  mode so neither the gameplay HUD nor the Photo Mode help strip is embedded
-  in the PNG. 320x180 thumbnail generation is not implemented.
-
-## Optimization Constraints
-
-- Keep RTX 4060 8GB / 1440p / 60fps in mind.
-- Avoid adding heavy multi-pass effects unless guarded by settings.
-- Prefer cheap raster/RT-like tricks:
-  - PCF shadows,
-  - procedural PBR variation,
-  - atmospheric fog,
-  - bloom/glare,
-  - simple sun shafts,
-  - world-anchored procedural clouds.
-- Adaptive quality changes runtime effect strengths only after measuring FPS/spikes and respects the user-selected shadow ceiling. Streaming windows and fullscreen/surface recreation do not trigger quality oscillation.
-- Watch for upload spikes. Ordinary mesh uploads are intentionally gated to lighter frames in `src/main.cpp`; only a collision stop that has waited 0.20 seconds may use the bounded heavy-frame emergency upload.
-- Full combined uploads reserve per-section vertex/index/shadow slots with absolute and proportional headroom. `VulkanRenderer::updateMeshRanges()` waits the one active frame fence once and copies only an edited section's host-coherent ranges; unused indices are degenerate triangles. Keep the CPU mirror arrays synchronized because fullscreen/surface recreation restores them directly.
-- Horizontal creative movement predicts one section ahead normally and two
-  during fast flight, whether fast movement came from Boost or a forward double
-  tap. Distant/current and predicted columns use a cached 3x3 terrain-height
-  grid extending beyond each column plus vertical padding to cover their
-  surface and tree band through section Y 7 without duplicating the near-field
-  cave volume. The cache is pruned outside bounded current/predicted windows.
-- Full-detail terrain streams section Y -2..7 inside radius 2. Farther columns use their padded surface band. A 3x3-column, Y +/-1 flight bubble follows current/predicted centers and refreshes on vertical-section changes so uploaded-solid collision does not create an altitude ceiling.
-- Whenever the current or predicted streaming center changes, the pending mesh queue is rebuilt and re-sorted. This discards stale behind-player work and prioritizes dirty/near-current sections before the predicted forward rim.
-- While predictive streaming is active, completed mesh uploads use a bounded 32-section / 0.45-second threshold, still restricted to light frames. Collision against a not-yet-uploaded section temporarily uses 16 sections / 0.20 seconds, permits one mesh launch on a heavy frame, and may perform one emergency upload after that deadline to release the safety stop. Sustained heavy frames otherwise trickle one launch every 0.15 seconds so the queue cannot starve forever. Initial warmup accumulates completions and performs one combined upload instead of re-uploading the growing mesh for every completed section.
-- The shadow pass reuses the scene vertex buffer and uploads only near-field shadow indices.
-- Region storage is checked synchronously inside existing mesh workers before generation; do not reintroduce a nested async-and-wait load per section.
-- Region saves use a temporary file followed by atomic write-through replacement on Windows; do not restore delete-before-rename behavior.
-- `World::unloadCleanSectionsExcept()` bounds long-flight memory. Never unload Dirty, externally referenced, wanted, scene-cached, building, or saving sections; keep cleanup work capped per refresh/frame window to avoid a new stall.
-- Full-resolution bloom uses 9 weighted scene samples in `shaders/final.frag`.
-- PBR-off and shadow-off paths skip their procedural fragment work, and the crosshair/hotbar rounded-box work is bounded to the HUD regions.
-- Keep the shadow depth target cleared even when there are no shadow indices, and synchronize both early and late depth writes before fragment sampling.
-
-## Safety / Legal Notes
-
-- Do not bundle Mojang/Minecraft assets.
-- Do not copy shader code or resource-pack content from third parties unless the license is explicitly compatible.
-- The goal is genre feel and visual inspiration, not code/asset/seed compatibility.
-
-## Common Pitfalls
-
-- If changing push constants, update every shader with the same block layout.
-- If sky appears mouse-attached, search for cloud/noise calculations using `skyUv` instead of world ray/world coordinates.
-- If light appears camera-attached, ensure every shader uses `pc.sunDirection.xyz` and not a hardcoded sun vector.
-- If runtime crashes after shader/API edits, first check push constant size and shader block mismatch.
-- If the HUD/settings UI is corrupt, verify overlay UBO std140 packing at final
-  descriptor binding 4. Atmosphere is binding 5 and sun shafts are binding 6;
-  keep all three synchronized with their C++ descriptor layout.
-- After changing `OverlayState` or another shared renderer ABI header, use a
-  `--clean-first` Release rebuild if Ninja/MSVC leaves an older renderer object;
-  a stale UBO allocation can make new overlay fields render as empty data.
-- If fullscreen switching fails, inspect renderer recreation, texture/mesh restoration, framebuffer extent, and the runtime log before adding swapchain shortcuts.
-- If the app freezes while streaming, inspect mesh job counts and upload gating around `pumpSceneWork` / `uploadCombinedMesh` in `src/main.cpp`.
-
-## Preferred Verification Order
-
-1. Build Release with the Visual Studio DevCmd wrapper.
-2. Run `ctest --preset core-only`.
-3. Run the 60-second runtime smoke test and check `notResponding=0`.
-4. Visually inspect:
-   - title -> world select -> play -> pause/back flow,
-   - noon,
-   - sunset/sunrise,
-   - water,
-   - forest,
-   - distant terrain,
-   - mouse yaw/pitch while looking at clouds and sun,
-    - `F11` fullscreen-to-windowed round trip,
-    - settings navigation by keyboard and mouse,
-    - Settings `Tab` to Controls, primary/secondary capture, conflict replace,
-      clear/default reset, persistence after restart, and fixed recovery keys,
-    - `F` Walking/Flying round trip, walking jump/gravity/collision, and the
-      forward-action double-tap fast indicator/speed,
-    - hotbar scroll/pick and time controls,
-   - `E` creative inventory search/categories/locks/hotbar assignment,
-   - `Esc` pause Resume/Settings/Return to Title/Save and Quit behavior,
-   - `J` journal and return-to-play behavior,
-   - `F6` photo camera and `F2` PNG publication under the active world.
+- `cargo test --release`: 26/26 tests in `tests/core_tests.rs` pass (`0.23s`), zero compiler warnings.
+- `cargo build --release`: clean zero-warning Release binary `target\release\koa_voxel.exe`.
+- `--verify-screenshots`: exited `0` with zero `wgpu` validation errors across 8 captures (`Overworld` with real flora, organic village + waterfall, sunset, night aurora, `EmberDepths`, `AetherIsles`, 3D Isometric Inventory UI + flora/buckets, pitch check), rendering 1684–1799 chunks at 254.9–589.1 FPS (`1.74–8.85 ms`) on NVIDIA GeForce RTX 4060 (Vulkan).
+- ~20-second live window smoke test: `smoke samples=9 notResponding=0 exitedEarly=False`.

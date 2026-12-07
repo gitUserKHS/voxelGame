@@ -1,0 +1,696 @@
+use crate::world::block::{
+    block_id, fluid_level, is_flora, is_lava, is_water, is_water_or_waterlogged, tex_layer,
+    BlockRegistry,
+};
+use crate::world::lighting::{compute_chunk_light_with_gen, ChunkLight};
+use crate::world::terrain::{hash64, TerrainGenerator};
+use crate::world::types::{BlockId, SectionCoord, SECTION_SIZE, SECTION_SIZE_I32};
+use crate::world::world::ChunkNeighborhood;
+use bytemuck::{Pod, Zeroable};
+
+/// Compact 24-byte vertex shared by opaque, cutout (leaves/flora), and water submeshes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct VoxelVertex {
+    pub pos: [f32; 3],
+    pub uv: [f32; 2],
+    /// Bits:
+    /// - 0..3   (3b): normal_idx (0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z, 5:-Z)
+    /// - 3..5   (2b): ao (0..3)
+    /// - 5..9   (4b): skylight (0..15)
+    /// - 9..13  (4b): blocklight (0..15)
+    /// - 13..21 (8b): block_id (0..255)
+    /// - 21..30 (9b): tex_layer (0..511)
+    /// - 30     (1b): sway_flag (leaves / flora)
+    /// - 31     (1b): flora_top (1 = top vertex of swaying flora, 0 = root/normal)
+    pub packed: u32,
+}
+
+impl VoxelVertex {
+    #[inline]
+    pub const fn pack(
+        normal_idx: u32,
+        ao: u32,
+        sky: u32,
+        block_light: u32,
+        block_id: u32,
+        tex_layer: u32,
+        sway: bool,
+        flora_top: bool,
+    ) -> u32 {
+        (normal_idx & 0x7)
+            | ((ao & 0x3) << 3)
+            | ((sky & 0xF) << 5)
+            | ((block_light & 0xF) << 9)
+            | ((block_id & 0xFF) << 13)
+            | ((tex_layer & 0x1FF) << 21)
+            | ((sway as u32) << 30)
+            | ((flora_top as u32) << 31)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct SubMesh {
+    pub vertices: Vec<VoxelVertex>,
+    pub indices: Vec<u32>,
+}
+
+#[derive(Clone, Default)]
+pub struct SectionMesh {
+    pub coord: SectionCoord,
+    pub revision: u64,
+    pub opaque: SubMesh,
+    pub cutout: SubMesh,
+    pub water: SubMesh,
+}
+
+impl SectionMesh {
+    pub fn is_empty(&self) -> bool {
+        self.opaque.indices.is_empty()
+            && self.cutout.indices.is_empty()
+            && self.water.indices.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CellMask {
+    block_id: BlockId,
+    tex_layer: u16,
+    top_h_q: u8,
+    ao: [u8; 4],
+    sky: [u8; 4],
+    blk: [u8; 4],
+}
+
+impl Default for CellMask {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            block_id: block_id::AIR,
+            tex_layer: 0,
+            top_h_q: 16,
+            ao: [3; 4],
+            sky: [15; 4],
+            blk: [0; 4],
+        }
+    }
+}
+
+#[inline]
+fn same_fluid_family(a: BlockId, b: BlockId) -> bool {
+    (is_water_or_waterlogged(a) && is_water_or_waterlogged(b)) || (is_lava(a) && is_lava(b))
+}
+
+#[inline]
+fn fluid_top_height(nb: &ChunkNeighborhood, lx: i32, ly: i32, lz: i32, id: BlockId) -> f32 {
+    if !is_water_or_waterlogged(id) && !is_lava(id) {
+        return 1.0;
+    }
+    let above = nb.get_local(lx, ly + 1, lz);
+    if same_fluid_family(id, above) {
+        return 1.0;
+    }
+    if id == block_id::KELP {
+        return 0.88;
+    }
+    match fluid_level(id) {
+        Some(0) => 0.88,
+        Some(l @ 1..=7) => (0.88 - (l as f32) * 0.105).max(0.14),
+        Some(_) | None => 1.0,
+    }
+}
+
+#[inline]
+fn is_occluding_for_ao(blocks: &BlockRegistry, id: BlockId) -> bool {
+    id != block_id::AIR && blocks.get(id).opaque
+}
+
+#[inline]
+fn vertex_ao(side1: bool, side2: bool, corner: bool) -> u8 {
+    if side1 && side2 {
+        0
+    } else {
+        3 - (side1 as u8 + side2 as u8 + corner as u8)
+    }
+}
+
+#[inline]
+fn face_visible(
+    nb: &ChunkNeighborhood,
+    blocks: &BlockRegistry,
+    id: BlockId,
+    neighbor: BlockId,
+    dir: u32,
+    lx: i32,
+    ly: i32,
+    lz: i32,
+    n_vec: [i32; 3],
+    self_top: f32,
+) -> bool {
+    if id == block_id::AIR {
+        return false;
+    }
+    if neighbor == block_id::AIR {
+        return true;
+    }
+    if same_fluid_family(id, neighbor) {
+        if dir == 2 || dir == 3 {
+            return false;
+        }
+        let nb_top = fluid_top_height(nb, lx + n_vec[0], ly + n_vec[1], lz + n_vec[2], neighbor);
+        return self_top > nb_top + 0.01;
+    }
+    let def = blocks.get(id);
+    let other = blocks.get(neighbor);
+    if def.opaque {
+        !other.opaque
+    } else if def.liquid {
+        !other.opaque
+    } else {
+        !other.opaque && neighbor != id
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MeshBucket {
+    Opaque,
+    Cutout,
+    Water,
+}
+
+#[inline]
+fn bucket_for(blocks: &BlockRegistry, id: BlockId) -> MeshBucket {
+    let def = blocks.get(id);
+    if def.liquid || def.is_glass {
+        MeshBucket::Water
+    } else if def.is_leaf {
+        MeshBucket::Cutout
+    } else {
+        MeshBucket::Opaque
+    }
+}
+
+pub fn build_section_mesh(nb: &ChunkNeighborhood, blocks: &BlockRegistry) -> SectionMesh {
+    build_section_mesh_with_world(nb, blocks, None)
+}
+
+/// Builds a neighbor-aware greedy mesh with smooth 4-corner voxel AO, sky/block light,
+/// stepped flowing fluid heights, and decorative swaying meadow flora.
+pub fn build_section_mesh_with_world(
+    nb: &ChunkNeighborhood,
+    blocks: &BlockRegistry,
+    gen: Option<&TerrainGenerator>,
+) -> SectionMesh {
+    let Some(center) = nb.center_section() else {
+        return SectionMesh::default();
+    };
+    let light: ChunkLight = compute_chunk_light_with_gen(nb, blocks, gen);
+
+    let mut mesh = SectionMesh {
+        coord: center.coord,
+        revision: center.revision,
+        opaque: SubMesh {
+            vertices: Vec::with_capacity(2048),
+            indices: Vec::with_capacity(3072),
+        },
+        cutout: SubMesh {
+            vertices: Vec::with_capacity(512),
+            indices: Vec::with_capacity(768),
+        },
+        water: SubMesh {
+            vertices: Vec::with_capacity(256),
+            indices: Vec::with_capacity(384),
+        },
+    };
+
+    let ox = (center.coord.x * SECTION_SIZE_I32) as f32;
+    let oy = (center.coord.y * SECTION_SIZE_I32) as f32;
+    let oz = (center.coord.z * SECTION_SIZE_I32) as f32;
+
+    let mut mask = vec![CellMask::default(); SECTION_SIZE * SECTION_SIZE];
+
+    // Helper to sample AO + smooth 4-corner skylight & blocklight for a vertex corner
+    // on face normal (nx,ny,nz) with tangent offsets su, sv in {-1, +1}.
+    let sample_corner = |lx: i32,
+                         ly: i32,
+                         lz: i32,
+                         n: [i32; 3],
+                         u_axis: [i32; 3],
+                         v_axis: [i32; 3],
+                         su: i32,
+                         sv: i32,
+                         compute_ao: bool|
+     -> (u8, u8, u8) {
+        let fx = lx + n[0];
+        let fy = ly + n[1];
+        let fz = lz + n[2];
+
+        let p1 = [fx + u_axis[0] * su, fy + u_axis[1] * su, fz + u_axis[2] * su];
+        let p2 = [fx + v_axis[0] * sv, fy + v_axis[1] * sv, fz + v_axis[2] * sv];
+        let pc = [
+            fx + u_axis[0] * su + v_axis[0] * sv,
+            fy + u_axis[1] * su + v_axis[1] * sv,
+            fz + u_axis[2] * su + v_axis[2] * sv,
+        ];
+
+        let o_s1 = is_occluding_for_ao(blocks, nb.get_local(p1[0], p1[1], p1[2]));
+        let o_s2 = is_occluding_for_ao(blocks, nb.get_local(p2[0], p2[1], p2[2]));
+        let o_c = is_occluding_for_ao(blocks, nb.get_local(pc[0], pc[1], pc[2]));
+        let ao = if compute_ao {
+            vertex_ao(o_s1, o_s2, o_c)
+        } else {
+            3
+        };
+
+        let (f_sky, f_blk) = light.sample_local(fx, fy, fz);
+        let mut sky_sum = f_sky as u32;
+        let mut blk_sum = f_blk as u32;
+        let mut cnt = 1u32;
+
+        if !o_s1 {
+            let (s, b) = light.sample_local(p1[0], p1[1], p1[2]);
+            sky_sum += s as u32;
+            blk_sum += b as u32;
+            cnt += 1;
+        }
+        if !o_s2 {
+            let (s, b) = light.sample_local(p2[0], p2[1], p2[2]);
+            sky_sum += s as u32;
+            blk_sum += b as u32;
+            cnt += 1;
+        }
+        // Prevent diagonal light leaks through two adjacent opaque corner blocks
+        if !(o_s1 && o_s2) && !o_c {
+            let (s, b) = light.sample_local(pc[0], pc[1], pc[2]);
+            sky_sum += s as u32;
+            blk_sum += b as u32;
+            cnt += 1;
+        }
+
+        let sky_avg = ((sky_sum + cnt / 2) / cnt).min(15) as u8;
+        let blk_avg = ((blk_sum + cnt / 2) / cnt).min(15) as u8;
+        (ao, sky_avg, blk_avg)
+    };
+
+    // Process 6 directions: 0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z, 5:-Z
+    for dir in 0..6u32 {
+        let (n_vec, u_vec, v_vec) = match dir {
+            0 => ([1, 0, 0], [0, 0, 1], [0, 1, 0]),  // +X: u=z, v=y
+            1 => ([-1, 0, 0], [0, 0, 1], [0, 1, 0]), // -X: u=z, v=y
+            2 => ([0, 1, 0], [1, 0, 0], [0, 0, 1]),  // +Y: u=x, v=z
+            3 => ([0, -1, 0], [1, 0, 0], [0, 0, 1]), // -Y: u=x, v=z
+            4 => ([0, 0, 1], [1, 0, 0], [0, 1, 0]),  // +Z: u=x, v=y
+            _ => ([0, 0, -1], [1, 0, 0], [0, 1, 0]), // -Z: u=x, v=y
+        };
+
+        for slice in 0..SECTION_SIZE {
+            mask.fill(CellMask::default());
+
+            for v in 0..SECTION_SIZE {
+                for u in 0..SECTION_SIZE {
+                    let (lx, ly, lz) = match dir {
+                        0 | 1 => (slice as i32, v as i32, u as i32),
+                        2 | 3 => (u as i32, slice as i32, v as i32),
+                        _ => (u as i32, v as i32, slice as i32),
+                    };
+
+                    let id = center.get(lx as usize, ly as usize, lz as usize);
+                    if id == block_id::AIR || is_flora(id) {
+                        continue;
+                    }
+                    let n_id = nb.get_local(lx + n_vec[0], ly + n_vec[1], lz + n_vec[2]);
+                    let top_h = fluid_top_height(nb, lx, ly, lz, id);
+                    if !face_visible(nb, blocks, id, n_id, dir, lx, ly, lz, n_vec, top_h) {
+                        continue;
+                    }
+
+                    let def = blocks.get(id);
+                    let layer = def.layer_for_face(dir);
+                    let compute_ao = def.opaque;
+                    let top_h_q = if is_water(id) || is_lava(id) {
+                        (top_h * 16.0).round().clamp(2.0, 16.0) as u8
+                    } else {
+                        16
+                    };
+
+                    let c0 = sample_corner(lx, ly, lz, n_vec, u_vec, v_vec, -1, -1, compute_ao);
+                    let c1 = sample_corner(lx, ly, lz, n_vec, u_vec, v_vec, 1, -1, compute_ao);
+                    let c2 = sample_corner(lx, ly, lz, n_vec, u_vec, v_vec, 1, 1, compute_ao);
+                    let c3 = sample_corner(lx, ly, lz, n_vec, u_vec, v_vec, -1, 1, compute_ao);
+
+                    mask[u + v * SECTION_SIZE] = CellMask {
+                        block_id: id,
+                        tex_layer: layer,
+                        top_h_q,
+                        ao: [c0.0, c1.0, c2.0, c3.0],
+                        sky: [c0.1, c1.1, c2.1, c3.1],
+                        blk: [c0.2, c1.2, c2.2, c3.2],
+                    };
+                }
+            }
+
+            // Greedy merge over 2D mask
+            for v in 0..SECTION_SIZE {
+                let mut u = 0;
+                while u < SECTION_SIZE {
+                    let cell = mask[u + v * SECTION_SIZE];
+                    if cell.block_id == block_id::AIR {
+                        u += 1;
+                        continue;
+                    }
+
+                    let mut w = 1;
+                    while u + w < SECTION_SIZE && mask[u + w + v * SECTION_SIZE] == cell {
+                        w += 1;
+                    }
+
+                    let mut h = 1;
+                    'outer: while v + h < SECTION_SIZE {
+                        for du in 0..w {
+                            if mask[u + du + (v + h) * SECTION_SIZE] != cell {
+                                break 'outer;
+                            }
+                        }
+                        h += 1;
+                    }
+
+                    // Emit merged quad
+                    let def = blocks.get(cell.block_id);
+                    let sway = def.is_leaf;
+                    let bucket = bucket_for(blocks, cell.block_id);
+                    let target = match bucket {
+                        MeshBucket::Opaque => &mut mesh.opaque,
+                        MeshBucket::Cutout => &mut mesh.cutout,
+                        MeshBucket::Water => &mut mesh.water,
+                    };
+
+                    let s_f = slice as f32;
+                    let u_f = u as f32;
+                    let v_f = v as f32;
+                    let wf = w as f32;
+                    let hf = h as f32;
+                    let top_frac = cell.top_h_q as f32 / 16.0;
+                    let hf_side = if is_water(cell.block_id) || is_lava(cell.block_id) {
+                        (hf - (1.0 - top_frac)).max(0.1)
+                    } else {
+                        hf
+                    };
+
+                    // Corner positions matching outward CCW winding for each face direction
+                    // Corners are mapped to their corresponding AO indices (c0=(u-,v-), c1=(u+,v-), c2=(u+,v+), c3=(u-,v+))
+                    let (p0, p1, p2, p3, ao_idx, uv0, uv1, uv2, uv3) = match dir {
+                        0 => {
+                            // +X: (s+1, v, u) -> +Y (v+), +Z (u+)
+                            let x = ox + s_f + 1.0;
+                            let y0 = oy + v_f;
+                            let y1 = y0 + hf_side;
+                            let z0 = oz + u_f;
+                            let z1 = z0 + wf;
+                            (
+                                [x, y0, z0],
+                                [x, y1, z0],
+                                [x, y1, z1],
+                                [x, y0, z1],
+                                [0usize, 3, 2, 1],
+                                [0.0, hf_side],
+                                [0.0, 0.0],
+                                [wf, 0.0],
+                                [wf, hf_side],
+                            )
+                        }
+                        1 => {
+                            // -X: (s, v, u+w) -> +Y, -Z
+                            let x = ox + s_f;
+                            let y0 = oy + v_f;
+                            let y1 = y0 + hf_side;
+                            let z0 = oz + u_f;
+                            let z1 = z0 + wf;
+                            (
+                                [x, y0, z1],
+                                [x, y1, z1],
+                                [x, y1, z0],
+                                [x, y0, z0],
+                                [1usize, 2, 3, 0],
+                                [0.0, hf_side],
+                                [0.0, 0.0],
+                                [wf, 0.0],
+                                [wf, hf_side],
+                            )
+                        }
+                        2 => {
+                            // +Y: (u, s+top_frac, v+h) -> +X, -Z
+                            let y = oy + s_f + top_frac;
+                            let x0 = ox + u_f;
+                            let x1 = x0 + wf;
+                            let z0 = oz + v_f;
+                            let z1 = z0 + hf;
+                            (
+                                [x0, y, z1],
+                                [x1, y, z1],
+                                [x1, y, z0],
+                                [x0, y, z0],
+                                [3usize, 2, 1, 0],
+                                [0.0, hf],
+                                [wf, hf],
+                                [wf, 0.0],
+                                [0.0, 0.0],
+                            )
+                        }
+                        3 => {
+                            // -Y: (u, s, v) -> +X, +Z
+                            let y = oy + s_f;
+                            let x0 = ox + u_f;
+                            let x1 = x0 + wf;
+                            let z0 = oz + v_f;
+                            let z1 = z0 + hf;
+                            (
+                                [x0, y, z0],
+                                [x1, y, z0],
+                                [x1, y, z1],
+                                [x0, y, z1],
+                                [0usize, 1, 2, 3],
+                                [0.0, 0.0],
+                                [wf, 0.0],
+                                [wf, hf],
+                                [0.0, hf],
+                            )
+                        }
+                        4 => {
+                            // +Z: (u+w, v, s+1) -> +Y, -X
+                            let z = oz + s_f + 1.0;
+                            let x0 = ox + u_f;
+                            let x1 = x0 + wf;
+                            let y0 = oy + v_f;
+                            let y1 = y0 + hf_side;
+                            (
+                                [x1, y0, z],
+                                [x1, y1, z],
+                                [x0, y1, z],
+                                [x0, y0, z],
+                                [1usize, 2, 3, 0],
+                                [0.0, hf_side],
+                                [0.0, 0.0],
+                                [wf, 0.0],
+                                [wf, hf_side],
+                            )
+                        }
+                        _ => {
+                            // -Z: (u, v, s) -> +Y, +X
+                            let z = oz + s_f;
+                            let x0 = ox + u_f;
+                            let x1 = x0 + wf;
+                            let y0 = oy + v_f;
+                            let y1 = y0 + hf_side;
+                            (
+                                [x0, y0, z],
+                                [x0, y1, z],
+                                [x1, y1, z],
+                                [x1, y0, z],
+                                [0usize, 3, 2, 1],
+                                [0.0, hf_side],
+                                [0.0, 0.0],
+                                [wf, 0.0],
+                                [wf, hf_side],
+                            )
+                        }
+                    };
+
+                    let base = target.vertices.len() as u32;
+                    let a0 = cell.ao[ao_idx[0]] as u32;
+                    let a1 = cell.ao[ao_idx[1]] as u32;
+                    let a2 = cell.ao[ao_idx[2]] as u32;
+                    let a3 = cell.ao[ao_idx[3]] as u32;
+                    let s0 = cell.sky[ao_idx[0]] as u32;
+                    let s1 = cell.sky[ao_idx[1]] as u32;
+                    let s2 = cell.sky[ao_idx[2]] as u32;
+                    let s3 = cell.sky[ao_idx[3]] as u32;
+                    let b0 = cell.blk[ao_idx[0]] as u32;
+                    let b1 = cell.blk[ao_idx[1]] as u32;
+                    let b2 = cell.blk[ao_idx[2]] as u32;
+                    let b3 = cell.blk[ao_idx[3]] as u32;
+
+                    let pack_v = |ao_val: u32, sky_val: u32, blk_val: u32| {
+                        VoxelVertex::pack(
+                            dir,
+                            ao_val,
+                            sky_val,
+                            blk_val,
+                            cell.block_id as u32,
+                            cell.tex_layer as u32,
+                            sway,
+                            false,
+                        )
+                    };
+
+                    target.vertices.push(VoxelVertex { pos: p0, uv: uv0, packed: pack_v(a0, s0, b0) });
+                    target.vertices.push(VoxelVertex { pos: p1, uv: uv1, packed: pack_v(a1, s1, b1) });
+                    target.vertices.push(VoxelVertex { pos: p2, uv: uv2, packed: pack_v(a2, s2, b2) });
+                    target.vertices.push(VoxelVertex { pos: p3, uv: uv3, packed: pack_v(a3, s3, b3) });
+
+                    // Flip diagonal smoothly based on AO + corner illumination
+                    let d02 = a0 * 4 + s0 + b0 + a2 * 4 + s2 + b2;
+                    let d13 = a1 * 4 + s1 + b1 + a3 * 4 + s3 + b3;
+                    if d02 >= d13 {
+                        target.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                    } else {
+                        target.indices.extend_from_slice(&[base + 1, base + 2, base + 3, base + 1, base + 3, base]);
+                    }
+
+                    // Clear merged area
+                    for dv in 0..h {
+                        for du in 0..w {
+                            mask[u + du + (v + dv) * SECTION_SIZE] = CellMask::default();
+                        }
+                    }
+                    u += w;
+                }
+            }
+        }
+    }
+
+    // Render ONLY real breakable flora voxels stored inside this section (no phantom flora)
+    for z in 0..SECTION_SIZE {
+        for x in 0..SECTION_SIZE {
+            for y in 0..SECTION_SIZE {
+                let id = center.get(x, y, z);
+                if !is_flora(id) {
+                    continue;
+                }
+
+                let wx = center.coord.x * SECTION_SIZE_I32 + x as i32;
+                let wy = center.coord.y * SECTION_SIZE_I32 + y as i32;
+                let wz = center.coord.z * SECTION_SIZE_I32 + z as i32;
+                let h = hash64(
+                    (wx as u32 as u64).wrapping_mul(0x9e3779b185ebca87)
+                        ^ (wz as u32 as u64).wrapping_mul(0xc2b2ae3d27d4eb4f)
+                        ^ (wy as u32 as u64).wrapping_mul(0x165667b19e3779f9),
+                );
+                let def = blocks.get(id);
+                let f_layer = def.side_layer;
+                let (sky, blk) = light.sample_local(x as i32, y as i32, z as i32);
+
+                if id == block_id::LILY_PAD {
+                    let px0 = ox + x as f32 + 0.08;
+                    let px1 = ox + x as f32 + 0.92;
+                    let py = oy + y as f32 - 0.08;
+                    let pz0 = oz + z as f32 + 0.08;
+                    let pz1 = oz + z as f32 + 0.92;
+                    let pack = VoxelVertex::pack(2, 3, sky as u32, blk as u32, id as u32, f_layer as u32, false, false);
+                    let base = mesh.cutout.vertices.len() as u32;
+                    mesh.cutout.vertices.push(VoxelVertex { pos: [px0, py, pz1], uv: [0.0, 1.0], packed: pack });
+                    mesh.cutout.vertices.push(VoxelVertex { pos: [px1, py, pz1], uv: [1.0, 1.0], packed: pack });
+                    mesh.cutout.vertices.push(VoxelVertex { pos: [px1, py, pz0], uv: [1.0, 0.0], packed: pack });
+                    mesh.cutout.vertices.push(VoxelVertex { pos: [px0, py, pz0], uv: [0.0, 0.0], packed: pack });
+                    mesh.cutout.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                    continue;
+                }
+
+                if id == block_id::KELP {
+                    // Emit water surface above if kelp sits at the top of a water pool
+                    let above = nb.get_local(x as i32, y as i32 + 1, z as i32);
+                    if !same_fluid_family(block_id::WATER, above) && !blocks.get(above).opaque {
+                        let wpack = VoxelVertex::pack(2, 3, sky as u32, blk as u32, block_id::WATER as u32, block_id::WATER as u32, false, false);
+                        let wy_f = oy + y as f32 + 0.88;
+                        let wx0 = ox + x as f32;
+                        let wx1 = wx0 + 1.0;
+                        let wz0 = oz + z as f32;
+                        let wz1 = wz0 + 1.0;
+                        let wbase = mesh.water.vertices.len() as u32;
+                        mesh.water.vertices.push(VoxelVertex { pos: [wx0, wy_f, wz1], uv: [0.0, 1.0], packed: wpack });
+                        mesh.water.vertices.push(VoxelVertex { pos: [wx1, wy_f, wz1], uv: [1.0, 1.0], packed: wpack });
+                        mesh.water.vertices.push(VoxelVertex { pos: [wx1, wy_f, wz0], uv: [1.0, 0.0], packed: wpack });
+                        mesh.water.vertices.push(VoxelVertex { pos: [wx0, wy_f, wz0], uv: [0.0, 0.0], packed: wpack });
+                        mesh.water.indices.extend_from_slice(&[wbase, wbase + 1, wbase + 2, wbase, wbase + 2, wbase + 3]);
+                    }
+                    let cx = ox + x as f32 + 0.5;
+                    let cy = oy + y as f32;
+                    let cz = oz + z as f32 + 0.5;
+                    let fh = 0.94 + (((h >> 48) & 0xFF) as f32 / 255.0) * 0.14;
+                    let r = 0.36_f32;
+                    let bot_pack = VoxelVertex::pack(2, 2, sky as u32, blk as u32, id as u32, tex_layer::FLORA_KELP as u32, true, false);
+                    let top_pack = VoxelVertex::pack(2, 3, sky as u32, blk as u32, id as u32, tex_layer::FLORA_KELP as u32, true, true);
+                    for (a, b) in [([cx - r, cy, cz - r], [cx + r, cy, cz + r]), ([cx - r, cy, cz + r], [cx + r, cy, cz - r])] {
+                        let base = mesh.cutout.vertices.len() as u32;
+                        mesh.cutout.vertices.push(VoxelVertex { pos: a, uv: [0.0, 1.0], packed: bot_pack });
+                        mesh.cutout.vertices.push(VoxelVertex { pos: b, uv: [1.0, 1.0], packed: bot_pack });
+                        mesh.cutout.vertices.push(VoxelVertex { pos: [b[0], cy + fh, b[2]], uv: [1.0, 0.0], packed: top_pack });
+                        mesh.cutout.vertices.push(VoxelVertex { pos: [a[0], cy + fh, a[2]], uv: [0.0, 0.0], packed: top_pack });
+                        mesh.cutout.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                    }
+                    continue;
+                }
+
+                let jx = ((((h >> 32) & 0xFF) as f32 / 255.0) - 0.5) * 0.22;
+                let jz = ((((h >> 40) & 0xFF) as f32 / 255.0) - 0.5) * 0.22;
+                let fh = match id {
+                    block_id::REED => 0.98,
+                    block_id::TALL_GRASS | block_id::SAVANNA_TALL_GRASS => {
+                        0.72 + (((h >> 48) & 0xFF) as f32 / 255.0) * 0.22
+                    }
+                    block_id::PETAL_CARPET => 0.22,
+                    block_id::MUSHROOM => 0.44,
+                    _ => 0.68,
+                };
+
+                let cx = ox + x as f32 + 0.5 + jx;
+                let cy = oy + y as f32;
+                let cz = oz + z as f32 + 0.5 + jz;
+                let r = 0.36_f32;
+                let sway_top = id != block_id::MUSHROOM && id != block_id::PETAL_CARPET;
+
+                if id == block_id::PETAL_CARPET {
+                    let p0 = [ox + x as f32 + 0.06, cy + 0.025, oz + z as f32 + 0.94];
+                    let p1 = [ox + x as f32 + 0.94, cy + 0.025, oz + z as f32 + 0.94];
+                    let p2 = [ox + x as f32 + 0.94, cy + 0.025, oz + z as f32 + 0.06];
+                    let p3 = [ox + x as f32 + 0.06, cy + 0.025, oz + z as f32 + 0.06];
+                    let pack = VoxelVertex::pack(2, 3, sky as u32, blk as u32, id as u32, f_layer as u32, false, false);
+                    let base = mesh.cutout.vertices.len() as u32;
+                    mesh.cutout.vertices.push(VoxelVertex { pos: p0, uv: [0.0, 1.0], packed: pack });
+                    mesh.cutout.vertices.push(VoxelVertex { pos: p1, uv: [1.0, 1.0], packed: pack });
+                    mesh.cutout.vertices.push(VoxelVertex { pos: p2, uv: [1.0, 0.0], packed: pack });
+                    mesh.cutout.vertices.push(VoxelVertex { pos: p3, uv: [0.0, 0.0], packed: pack });
+                    mesh.cutout.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                    continue;
+                }
+
+                let bot_pack = VoxelVertex::pack(2, 2, sky as u32, blk as u32, id as u32, f_layer as u32, sway_top, false);
+                let top_pack = VoxelVertex::pack(2, 3, sky as u32, blk as u32, id as u32, f_layer as u32, sway_top, sway_top);
+
+                let quads = [
+                    ([cx - r, cy, cz - r], [cx + r, cy, cz + r]),
+                    ([cx - r, cy, cz + r], [cx + r, cy, cz - r]),
+                ];
+                for (a, b) in quads {
+                    let base = mesh.cutout.vertices.len() as u32;
+                    mesh.cutout.vertices.push(VoxelVertex { pos: a, uv: [0.0, 1.0], packed: bot_pack });
+                    mesh.cutout.vertices.push(VoxelVertex { pos: b, uv: [1.0, 1.0], packed: bot_pack });
+                    mesh.cutout.vertices.push(VoxelVertex { pos: [b[0], cy + fh, b[2]], uv: [1.0, 0.0], packed: top_pack });
+                    mesh.cutout.vertices.push(VoxelVertex { pos: [a[0], cy + fh, a[2]], uv: [0.0, 0.0], packed: top_pack });
+                    mesh.cutout.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                }
+            }
+        }
+    }
+
+    mesh
+}

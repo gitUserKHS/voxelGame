@@ -1,158 +1,50 @@
-# KoaVoxel
+# KoaVoxel (Pure Rust + wgpu Photorealistic Voxel Sandbox)
 
-KoaVoxel은 Windows용 C++20/Vulkan 크리에이티브 복셀 어드벤처야.
-자연스러운 지형, 빠른 비행과 안전한 청크 스트리밍, 월드 공간 구름과
-햇빛, 건축과 사진 촬영을 원본 코드·절차 에셋으로 구현한다. Mojang 또는
-Minecraft의 에셋, 코드, 셰이더, 리소스팩과 시드 호환 데이터는 포함하지
-않는다.
+KoaVoxel은 **100% 순수 Rust**(`wgpu` Vulkan + `WGSL` + `winit` + `egui` + `cpal`)로 새롭게 재작성된 크리에이티브 중심 복셀 샌드박스입니다. 모장/마인크래프트의 리소스나 외부 셰이더 코드를 일절 포함하지 않고, 자체 제작한 프로시저럴 64×64 PBR 텍스처와 8패스 실사형 HDR 셰이더 파이프라인으로 따뜻한 지브리/Complementary/BSL 감성의 풍경을 구현했습니다.
 
-현재 구현 범위와 남은 작업은
-[`docs/IMPLEMENTED_FEATURES.md`](docs/IMPLEMENTED_FEATURES.md)에 구분해 두었다.
+## 주요 특징
 
-## 빌드와 테스트
+- **8패스 실사형 HDR 셰이더 파이프라인 (`wgpu` / `WGSL`)**
+  - **3-Cascade CSM 그림자 (`shadow.wgsl`)**: 2048×2048 텍셀 스냅 캐스케이드 + 16-tap 회전 보겔 디스크(Vogel-disk) 하드웨어 PCF 소프트 섀도우
+  - **PBR 복셀 라이팅 & GI (`voxel.wgsl`)**: 64×64 프로시저럴 알베도/노멀(Sobel)/ORM(거칠기·금속성·AO·발광) 텍스처 배열(7단 밉맵 + 16× 이방성 필터링), 나뭇잎/들꽃 뒷면 서브서피스 스캐터링, 바람 흔들림, 비 젖음·물웅덩이 반사
+  - **분석적 대기 산란 하늘 (`sky.wgsl`)**: 월드 좌표 기반 Rayleigh + Mie 산란, 노을/여명, 태양·달·반짝이는 별·은하수·무지개
+  - **3D 볼류메트릭 구름 (`clouds.wgsl`)**: 64³ 3D Perlin-Worley 노이즈 기반 다중 산란/은빛 테두리 구름(지형 깊이 가림 지원) + 복셀 구름 모드 선택 가능
+  - **3D 볼류메트릭 빛줄기 (`volumetrics.wgsl`)**: CSM 그림자를 3D 공간에서 레이마칭하는 전방위 God-rays
+  - **하프 해상도 GTAO (`gtao.wgsl`)**: 깊이 기반 지오메트리 주변광 차폐 + 양방향 블러
+  - **실사형 물 셰이더 (`water.wgsl`)**: Gerstner/FBM 파도, 빗방울 파문, 해저 수중 코스틱스(Caustics), 깊이 기반 굴절, Beer-Lambert 에메랄드-사파이어 흡수, 24스텝 SSR 반사 + 해안가 거품
+  - **5-Mip Bloom & AgX 필름 톤매핑 (`bloom.wgsl`, `composite.wgsl`)**: Karis 평균 블룸, AgX 톤매핑, 색감 무드 프리셋(**따뜻한 지브리 감성** / **차분한 포토리얼 자연광** / **몽환 판타지 솔라스**), FXAA
+- **Noisium/C2ME 스타일 초고속 청크 로딩 & 흔들림 없는 지평선 안개**
+  - 기둥 기후 캐시(`ColumnChunkData`, 11×11 이중선형 보간) + 9×9×9 3D 삼중선형 밀도 보간 + 64-way 스트라이프 생성 락 + 최대 12 워커 스레드 풀 및 프레임당 24청크 GPU 업로드로 넓은 시야(기본 10청크 / 울트라 14청크)에서도 쾌적하게 스트리밍
+  - 앞뒤로 출렁이지 않는 고정 반경(`view_radius × 32m`) 지평선 안개와 0.28s 빠른 GPU 4×4 Bayer 페이드인
+  - 신규 월드·세션 로드·차원 이동 시 항상 안전한 지면/동굴 개방 공간으로 배치되는 스폰 검증(`ensure_safe_spawn_position`)
+  - 조준 블록 와이어프레임 하이라이트(`wireframe.wgsl`) 및 차원·바이옴 맞춤 GPU 월드 파티클(`particles.wgsl`: 꽃잎, 단풍, 반딧불이, 심연 불씨, 천공 별빛)
+- **살아 움직이는 복셀 엔티티 전투, 유기적 절차적 마을 & 3개 차원**
+  - 7종 관절 애니메이션 엔티티(`MeadowSheep`, `WoodlandDeer`, `ForestFox`, `SkySongbird`, `Villager`, `EmberWisp`, `StarlightWisp`) + AI 배회·유체 회피·**근접 타격(HP 바·넉백·붉은 피격 플래시·쓰러짐 소멸)** + CSM 그림자(`entity.wgsl`, `entity_shadow.wgsl`)
+  - 시드와 지형에 맞춰 뻗어 나가는 곡선 도로·다리·바이옴 팔레트·겹치지 않는 구획으로 생성되는 **유기적 절차적 마을(`VillagePlan`)**, 시드/회전 변형 **피라미드·설산 감시탑·성채(`StoneKeep`)·랜드마크·심연 요새·천공 신전** 및 `384×384` 그리드 무한 구조물
+  - 직접 걸어 들어가 이동할 수 있는 **심연 화산 차원(`EmberDepths`) · 천공 별빛 차원(`AetherIsles`)** 포탈
+- **채팅 & 마인크래프트식 명령어, 살아 숨 쉬는 랜덤 틱 & 유체 물리 (`src/game/commands.rs`, `src/world/random_tick.rs`)**
+  - `T` / `/` 키로 여는 채팅창·Tab 자동완성·이력 탐색과 **`/tp`, `/time`, `/weather`, `/gamemode`, `/give`, `/setblock`, `/fill`, `/summon`, `/kill`, `/locate`, `/gamerule`, `/dimension`, `/seed`, `/spawnpoint`** 명령어 지원
+  - **랜덤 틱 엔진(`randomTickSpeed`)**: 햇빛/등불 아래 잔디 블록이 인접한 흙(`DIRT`)으로 번져 나가고, 불투명 블록으로 덮인 잔디는 흙으로 되돌아가며, 발광 블록 근처 얼음 융해·갈대/선인장/다시마 성장·이끼 풍화가 실시간 작동
+  - 실제 복셀 블록으로 존재하는 **12종 식생(들풀·들꽃·고사리·갈대·연잎·다시마·꽃잎 양탄자)** 및 **지지 블록 파괴 시 연쇄 파괴**(유령 재부활 없음)
+  - 물(`WATER`)과 용암(`LAVA`)은 **빈 양동이 / 물 양동이 / 용암 양동이**로 뜨고 붓고, 최단 경사 흐르기·배수·`2×2` 무한 물·흑요석/조약돌/돌 반응을 지원
+  - 지하 풀 깊이(`d2 <= 36`) 로딩·눈높이 이하 섹션 우선 스트리밍·동굴 하늘빛 차단으로 동굴 바닥 X-ray 현상 해결
+- **지구형 14종 바이옴 3D 지형, 화려한 HDR 라이팅 & 3D 아이콘 (`src/render/`)**
+  - 강화된 태양 복사·노을/오로라 하늘(`sky.wgsl`), 금빛 구름 가장자리·고드레이(`clouds.wgsl`, `volumetrics.wgsl`), 이글거리는 용암(`water.wgsl`), 선명한 노멀·깊은 AO·나뭇잎 SSS·0.85 임계값 Bloom(`voxel.wgsl`, `bloom.wgsl`)
+  - 96종 블록 & 91개 PBR 텍스처 레이어, 실제 64×64 텍스처 기반 3D 아이소메트릭 블록·식생·입체 금속 양동이 아이콘(`icons.rs`), `cpal` 오디오 엔진
 
-Visual Studio 개발 환경을 거쳐 Release를 빌드한다.
+## 빌드 및 실행 방법
 
 ```powershell
-cmd.exe /d /s /c "call ""C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat"" -arch=x64 -host_arch=x64 && cmake --build --preset windows-debug --config Release"
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+cargo test --release
+cargo build --release
+.\target\release\koa_voxel.exe
 ```
 
-코어 테스트를 실행한다.
+## 기본 조작 키
 
-```powershell
-cmd.exe /d /s /c "call ""C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat"" -arch=x64 -host_arch=x64 && cmake --build --preset core-only"
-ctest --preset core-only
-```
-
-실행 파일:
-
-```text
-build\debug\Release\koa_voxel.exe
-```
-
-렌더러 공용 ABI나 `OverlayState`를 바꾼 뒤 새 UI 데이터가 비어 보이면
-오래된 객체 파일을 배제하기 위해 한 번 클린 빌드한다.
-
-```powershell
-cmd.exe /d /s /c "call ""C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat"" -arch=x64 -host_arch=x64 && cmake --build --preset windows-debug --config Release --clean-first"
-```
-
-## 기본 조작
-
-아래 표는 기본값이다. 게임 안 `Settings`의 `Controls` 페이지에서 주요
-게임플레이 조작을 바꿀 수 있다.
-
-| 입력 | 동작 |
-| --- | --- |
-| 마우스 | 시점 회전 |
-| `W` `A` `S` `D` | 수평 이동 |
-| 앞으로 키(`W`) 두 번 연타 | 두 번째 입력을 누르는 동안 빠르게 이동 |
-| `F` | 걷기 / 비행 모드 전환 |
-| `Space` | 걷기 중 점프 / 비행 중 상승 |
-| 왼쪽 `Shift` | 비행 중 하강 |
-| 왼쪽 `Ctrl` | 빠른 이동 |
-| 좌클릭 / 우클릭 | 블록 제거 / 설치 |
-| 가운데 클릭 | 바라보는 블록을 현재 핫바 칸으로 가져오기 |
-| `1`-`9` / 마우스 휠 | 핫바 선택 |
-| `E` | 크리에이티브 인벤토리 |
-| `J` | 탐험 저널 |
-| `F6` | 포토 모드 |
-| `F2` / `Shift+F2` | 사진 / 2배 요청(현재 기본 해상도 안전 강등) |
-| `P` | 천문 시간 정지 / 재개 |
-| `[` / `]` | 시간 1,000틱 이동 |
-| `T` | 일출·정오·일몰·자정 순환 |
-| `F10` | 설정 |
-| `F11` / `Alt+Enter` | 전체화면 전환 |
-| `Esc` | 일시정지 메뉴 또는 현재 화면 뒤로 |
-
-HUD에는 현재 `WALKING` 또는 `FLYING` 상태와 빠른 이동 중 `FAST`가
-표시된다. 앞으로 연타 판정은 `W` 글자가 아니라 `Move Forward` 액션을
-기준으로 하므로 키를 바꾼 뒤에도 작동한다. 새 월드와 이동 모드 필드가 없는
-예전 세션은 안전하게 비행으로 시작하며, 이후 선택한 상태는 세션에 저장된다.
-
-## 조작 변경
-
-`F10`으로 Settings를 열고 고정 키 `Tab`을 누르면 `Controls` 페이지로
-전환된다. 각 액션은 Primary와 Secondary 두 칸을 가진다.
-
-- 좌우 방향키: 변경할 액션 선택
-- 상하 방향키: Primary / Secondary 선택
-- `Enter`: 다음 키·마우스 버튼·휠 입력 받기(휠은 누르고 있을 수 없는
-  입력이므로 이동·상승·하강·가속에는 지정되지 않음)
-- `Backspace`: 선택한 바인딩 지우기
-- `R`: 전체 조작 기본값 복원
-- 충돌 표시 뒤 `Enter`: 기존 일반 바인딩을 해제하고 새 바인딩 적용
-- 입력 대기 중 `Esc`: 변경 취소
-
-변경은 즉시 `%LOCALAPPDATA%\KoaVoxel\controls.ini`에 원자적으로 저장된다.
-파일을 읽지 못하거나 지원하지 않는 버전이면 전체 기본값으로 복구하고,
-잘못된 개별 항목은 무시해 그 액션의 안전한 기본값을 유지한다.
-메뉴 복구에 필요한 `Esc`, 방향키, `Enter`, `Tab`, `F11`은 고정되어 다른
-액션에 빼앗기거나 해제되지 않는다. `Alt+Enter`도 전체화면 복구 입력으로
-계속 사용할 수 있다.
-
-## Esc 메뉴
-
-플레이 중 `Esc`를 누르면 다음 메뉴가 열린다.
-
-- Resume
-- Settings
-- Return to Title
-- Save and Quit
-
-Return to Title과 Save and Quit은 지역, 세션, 저널, 월드 메타데이터 저장을
-끝낸 후 이동하거나 종료한다. 저장 실패 시 게임 월드를 버리지 않고 오류
-복구 화면으로 이동한다. 명시적 저장은 창과 렌더링을 멈추지 않는 프레임
-단위 작업이며, Saving 화면과 창 제목에서 진행률을 확인할 수 있다.
-
-## 크리에이티브 인벤토리
-
-`E`로 연다. Air와 Bedrock을 제외한 36개 배치 가능 블록, 네 분류,
-영문 검색, 페이지, 장식 보상 잠금, 9칸 핫바 배정을 지원한다.
-
-- 방향키: 블록 선택
-- `Tab` 또는 탭 클릭: All/Nature/Building/Decorative 전환
-- 영문·숫자 입력, `Backspace`, `Ctrl+Backspace`: 검색 편집
-- 휠: 페이지 전환
-- `1`-`9` 또는 아래 핫바 클릭: 배정 대상 칸 선택
-- `Enter` 또는 해금 블록 좌클릭: 핫바 배정
-- `Esc`: 인벤토리 닫기
-
-기본 블록은 처음부터 사용할 수 있고, 장식 블록 12개는 저널 도전 보상으로
-해금된다. 잠긴 블록은 보이지만 핫바에는 넣을 수 없다.
-
-## 저장과 로그
-
-```text
-월드: %LOCALAPPDATA%\KoaVoxel\worlds\<world-id>
-설정: %LOCALAPPDATA%\KoaVoxel\settings.ini
-조작: %LOCALAPPDATA%\KoaVoxel\controls.ini
-로그: %LOCALAPPDATA%\KoaVoxel\logs\latest.log
-```
-
-블록은 8초마다, 세션·저널·메타데이터는 15초마다 자동 저장된다. 일시정지,
-사진 저장, 타이틀 복귀와 종료 때도 저장한다. 기존 `natural-v2`는 Classic
-월드로 등록하고, 예전 `worlds\default`는 숨긴 채 보존한다.
-
-오디오는 외부 게임 에셋 없이 XAudio2로 UI, 블록 재질, 바람, 비, 잔잔한
-패드 음향을 절차 합성한다. 기본 출력 장치가 실패하면 활성 출력 장치를
-다시 탐색하며, 최종 실패 시 원인을 HRESULT와 함께 로그에 남기고 게임은
-무음으로 계속 실행한다.
-
-## 렌더링 원칙
-
-태양, 달, 코로나와 무지개는 화면에 붙인 효과가 아니라 월드 공간
-`dot(rayDir, sunDir)` 모델을 사용한다. 구름은 지형 메시와 분리된 비동기
-월드 공간 메시이며, reverse-Z 깊이를 이용한 햇살과 비·젖음·무지개를
-저비용 래스터 효과로 합성한다. 자세한 규칙은
-[`docs/SKY_SUN_RENDERING.md`](docs/SKY_SUN_RENDERING.md)를 참고한다.
-
-## 현재 제한
-
-- 임의 월드 전환과 새 월드 생성 UI는 아직 완전히 연결되지 않았다.
-- 대형 브러시·선·평면·상자 코어는 있으나 플레이 입력과 미리보기는 미완성이다.
-- DirectWrite 한글 UI, 비콘/목표 UI, 코아 튜토리얼, 사진 썸네일·갤러리는 미완성이다.
-- 생존, 전투, 제작, 멀티플레이, 게임패드는 첫 버전 범위에 포함하지 않는다.
-
-더 정확한 상태표와 검증 결과는
-[`docs/IMPLEMENTED_FEATURES.md`](docs/IMPLEMENTED_FEATURES.md)에서 확인할 수 있다.
+- **이동**: `WASD` (더블탭 `W` 또는 `Ctrl`: 달리기 + 동적 FOV), `Space` 점프 / **더블탭 `Space`: 비행 전환**(착지 시 자동 걷기 복귀), `Shift` 웅크리기(가장자리 낙하 방지)·비행 하강
+- **전투 & 블록**: 좌클릭 엔티티 공격/블록·식생 부수기(꾹 누르기 연속), 우클릭 설치/양동이 사용(꾹 누르기 연속), 휠 클릭 스포이드, `1`~`9`/휠 핫바 선택
+- **채팅 & 명령어**: `T` 채팅창 열기, `/` 명령어 바로 열기 (`Tab` 자동완성, `↑`/`↓` 이전 명령어)
+- **시간/날씨**: `P` 시간 정지, `[`/`]` 시간 조절, `G` 시간대 전환, `Y` 날씨 전환
+- **메뉴/기능**: `Esc` 일시정지/뒤로, `F1` HUD 숨김/표시, `F10` 셰이더 & 환경 설정, `E` 인벤토리, `J` 탐험 일지, `F6` 포토 모드, `F2` 스크린샷, `F3` 성능 오버레이, `F11` 전체화면

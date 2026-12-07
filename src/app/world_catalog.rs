@@ -1,0 +1,156 @@
+use crate::game::player::{HotbarState, MovementMode};
+use crate::game::weather::WeatherState;
+use crate::world::adventure::JournalState;
+use crate::world::dimension::DimensionId;
+use crate::world::terrain::TerrainPreset;
+use crate::world::types::DVec3;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorldMeta {
+    pub id: String,
+    pub name: String,
+    pub seed: u64,
+    pub preset: TerrainPreset,
+    pub last_played_secs: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionSave {
+    pub pos: [f64; 3],
+    pub yaw: f64,
+    pub pitch: f64,
+    pub ticks: f64,
+    pub movement_mode: MovementMode,
+    pub hotbar: HotbarState,
+    pub weather: WeatherState,
+    #[serde(default)]
+    pub dimension: DimensionId,
+}
+
+impl SessionSave {
+    pub fn position(&self) -> DVec3 {
+        DVec3::new(self.pos[0], self.pos[1], self.pos[2])
+    }
+}
+
+pub fn worlds_root(app_root: &Path) -> PathBuf {
+    app_root.join("worlds")
+}
+
+pub fn derive_seed(seed_input: &str) -> u64 {
+    let trimmed = seed_input.trim();
+    if trimmed.is_empty() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x4B4F_4156_2026);
+        return crate::world::terrain::hash64(now);
+    }
+    if let Ok(num) = trimmed.parse::<u64>() {
+        return num;
+    }
+    let mut h = 0xcbf29ce484222325_u64;
+    for b in trimmed.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+pub fn list_worlds(app_root: &Path) -> Vec<WorldMeta> {
+    let root = worlds_root(app_root);
+    let Ok(entries) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut list = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let id = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        if id == "default" || id.is_empty() {
+            continue;
+        }
+        let meta_path = path.join("world.toml");
+        if let Ok(raw) = fs::read_to_string(&meta_path) {
+            if let Ok(meta) = toml::from_str::<WorldMeta>(&raw) {
+                list.push(meta);
+                continue;
+            }
+        }
+        // Adopt natural-v2 or any existing folder cleanly
+        list.push(WorldMeta {
+            id: id.clone(),
+            name: if id == "natural-v2" {
+                "코아의 첫 번째 월드".into()
+            } else {
+                id
+            },
+            seed: 424242,
+            preset: TerrainPreset::Balanced,
+            last_played_secs: 0,
+        });
+    }
+    list.sort_by(|a, b| b.last_played_secs.cmp(&a.last_played_secs));
+    list
+}
+
+pub fn save_world_meta(app_root: &Path, meta: &WorldMeta) -> std::io::Result<()> {
+    let dir = worlds_root(app_root).join(&meta.id);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("world.toml");
+    let tmp = dir.join("world.toml.tmp");
+    let text = toml::to_string_pretty(meta).map_err(std::io::Error::other)?;
+    fs::write(&tmp, text)?;
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
+pub fn load_session(world_dir: &Path) -> Option<SessionSave> {
+    let raw = fs::read_to_string(world_dir.join("session.toml")).ok()?;
+    toml::from_str(&raw).ok()
+}
+
+pub fn save_session(world_dir: &Path, session: &SessionSave) -> std::io::Result<()> {
+    fs::create_dir_all(world_dir)?;
+    let path = world_dir.join("session.toml");
+    let tmp = world_dir.join("session.toml.tmp");
+    let text = toml::to_string_pretty(session).map_err(std::io::Error::other)?;
+    fs::write(&tmp, text)?;
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
+pub fn load_journal(world_dir: &Path) -> JournalState {
+    let Ok(raw) = fs::read_to_string(world_dir.join("journal.toml")) else {
+        return JournalState::default();
+    };
+    toml::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save_journal(world_dir: &Path, journal: &JournalState) -> std::io::Result<()> {
+    fs::create_dir_all(world_dir)?;
+    let path = world_dir.join("journal.toml");
+    let tmp = world_dir.join("journal.toml.tmp");
+    let text = toml::to_string_pretty(journal).map_err(std::io::Error::other)?;
+    fs::write(&tmp, text)?;
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
+    fs::rename(tmp, path)?;
+    Ok(())
+}

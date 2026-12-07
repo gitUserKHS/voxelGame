@@ -1,7 +1,5 @@
-/build/
-/worlds/
-/.vs/
-*.user
+/target/
 *.log
-*.obj
-*.spv
+verify_shots/
+.DS_Store
+Thumbs.db
