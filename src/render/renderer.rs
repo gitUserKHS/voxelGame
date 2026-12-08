@@ -4,6 +4,7 @@ use crate::game::entities::EntityVertex;
 use crate::game::weather::WeatherSample;
 use crate::render::atmosphere::VoxelCloudMesh;
 use crate::render::frustum::Frustum;
+use crate::render::item_models::{ItemMesh, ItemVertex};
 use crate::render::textures::{
     generate_procedural_textures, CLOUD_3D_SIZE, MIP_LEVELS, TEX_SIZE,
 };
@@ -160,6 +161,9 @@ pub struct Renderer {
     bloom_down_pipeline: wgpu::RenderPipeline,
     bloom_up_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
+    held_pipeline: wgpu::RenderPipeline,
+    held_vb: wgpu::Buffer,
+    held_ib: wgpu::Buffer,
 
     chunks: FxHashMap<SectionCoord, GpuChunk>,
     uploaded_revs: FxHashMap<SectionCoord, u64>,
@@ -248,8 +252,10 @@ impl Renderer {
 
         // Generate procedural PBR textures + 3D cloud noise + 3D isometric UI icons
         let proc_tex = generate_procedural_textures();
-        let block_icon_images =
-            crate::render::icons::generate_block_icon_images(&BlockRegistry::new(), &proc_tex);
+        let registry = BlockRegistry::new();
+        let mut block_icon_images =
+            crate::render::icons::generate_block_icon_images(&registry, &proc_tex);
+        block_icon_images.extend(crate::render::icons::generate_equipment_icons(&registry));
         let layers = tex_layer::TEXTURE_LAYER_COUNT;
 
         let upload_array = |label: &str, format: wgpu::TextureFormat, mips: &[Vec<u8>]| {
@@ -608,8 +614,18 @@ impl Renderer {
         let shadow_mod = device.create_shader_module(wgpu::include_wgsl!("shaders/shadow.wgsl"));
         let entity_shadow_mod =
             device.create_shader_module(wgpu::include_wgsl!("shaders/entity_shadow.wgsl"));
-        let entity_mod = device.create_shader_module(wgpu::include_wgsl!("shaders/entity.wgsl"));
-        let voxel_mod = device.create_shader_module(wgpu::include_wgsl!("shaders/voxel.wgsl"));
+        let entity_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("entity"),
+            source: wgpu::ShaderSource::Wgsl(concat!(
+                include_str!("shaders/entity.wgsl"), "\n", include_str!("shaders/sun_shadows.wgsl")
+            ).into()),
+        });
+        let voxel_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("voxel"),
+            source: wgpu::ShaderSource::Wgsl(concat!(
+                include_str!("shaders/voxel.wgsl"), "\n", include_str!("shaders/sun_shadows.wgsl")
+            ).into()),
+        });
         let sky_mod = device.create_shader_module(wgpu::include_wgsl!("shaders/sky.wgsl"));
         let gtao_mod = device.create_shader_module(wgpu::include_wgsl!("shaders/gtao.wgsl"));
         let clouds_mod = device.create_shader_module(wgpu::include_wgsl!("shaders/clouds.wgsl"));
@@ -1040,6 +1056,57 @@ impl Renderer {
         );
 
         let composite_pipeline = mk_fs_pipe("composite-pipe", &composite_bgl, &comp_mod, "vs_composite", "fs_composite", surface_format, None);
+        let held_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/held_item.wgsl"));
+        let held_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("held-item-layout"),
+            bind_group_layouts: &[&global_bgl, &voxel_tex_bgl],
+            push_constant_ranges: &[],
+        });
+        let held_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("held-item-pipeline"),
+            layout: Some(&held_layout),
+            vertex: wgpu::VertexState {
+                module: &held_shader,
+                entry_point: Some("vs_held"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<ItemVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Uint32
+                    ],
+                }],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &held_shader,
+                entry_point: Some("fs_held"),
+                targets: &[Some(surface_format.into())],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+        let held_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("held-item-vertices"),
+            size: (1024 * std::mem::size_of::<ItemVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let held_ib = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("held-item-indices"),
+            size: (2048 * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         let global_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("global-bg"),
@@ -1214,6 +1281,9 @@ impl Renderer {
             bloom_down_pipeline,
             bloom_up_pipeline,
             composite_pipeline,
+            held_pipeline,
+            held_vb,
+            held_ib,
             chunks: FxHashMap::default(),
             uploaded_revs: FxHashMap::default(),
             entity_vb,
@@ -1429,7 +1499,9 @@ impl Renderer {
         biome_id: u32,
         entity_verts: &[EntityVertex],
         entity_indices: &[u32],
+        held_mesh: &ItemMesh,
         targeted_block: Option<IVec3>,
+        gate_signal: [f32; 4],
         weather: WeatherSample,
         submersion_mode: u32,
         settings: &Settings,
@@ -1441,6 +1513,12 @@ impl Renderer {
         let aspect = w as f32 / h as f32;
         let fov_rad = fov_deg.to_radians();
         let near = 0.1_f32;
+
+        let held_index_count = held_mesh.indices.len() as u32;
+        if held_index_count > 0 {
+            self.queue.write_buffer(&self.held_vb, 0, bytemuck::cast_slice(&held_mesh.vertices));
+            self.queue.write_buffer(&self.held_ib, 0, bytemuck::cast_slice(&held_mesh.indices));
+        }
 
         if !entity_verts.is_empty() && !entity_indices.is_empty() {
             if entity_verts.len() > self.entity_vb_cap {
@@ -1479,7 +1557,8 @@ impl Renderer {
 
         let sun_warmth = smoothstep(0.02, 0.55, sun_dir.y);
         let mut sun_col = Vec3::new(1.0, 0.44, 0.16).lerp(Vec3::new(1.0, 0.96, 0.86), sun_warmth);
-        let mut sun_intensity = 4.6 * daylight.max(0.02);
+        let horizon_warmth = 1.0 - smoothstep(0.04, 0.48, sun_dir.y);
+        let mut sun_intensity = (4.9 + horizon_warmth * 0.75) * daylight.max(0.02);
 
         let (mut zenith_col, mut horizon_col) = match settings.color_mood {
             crate::app::settings::ColorMood::WarmCinematic => (
@@ -1558,6 +1637,7 @@ impl Renderer {
                 settings.cloud_style as u8 as f32,
                 if settings.reduce_glare { 1.0 } else { 0.0 },
             ],
+            gate_signal,
         };
         self.queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));
 
@@ -1565,9 +1645,9 @@ impl Renderer {
         let splits = [28.0_f32, 86.0_f32, 220.0_f32];
         let cascade_count = if settings.shadow_quality >= 2 { 3 } else { 2 };
         let cascade_vp = [
-            compute_cascade_vp(cam_pos, cam_forward, cam_right, cam_up, sun_dir, fov_rad, aspect, near, splits[0], SHADOW_RES),
-            compute_cascade_vp(cam_pos, cam_forward, cam_right, cam_up, sun_dir, fov_rad, aspect, splits[0] * 0.8, splits[1], SHADOW_RES),
-            compute_cascade_vp(cam_pos, cam_forward, cam_right, cam_up, sun_dir, fov_rad, aspect, splits[1] * 0.8, splits[2], SHADOW_RES),
+            compute_cascade_vp(cam_pos, cam_forward, sun_dir, fov_rad, aspect, near, splits[0], SHADOW_RES),
+            compute_cascade_vp(cam_pos, cam_forward, sun_dir, fov_rad, aspect, splits[0] * 0.8, splits[1], SHADOW_RES),
+            compute_cascade_vp(cam_pos, cam_forward, sun_dir, fov_rad, aspect, splits[1] * 0.8, splits[2], SHADOW_RES),
         ];
 
         let shadow_u = ShadowUniform {
@@ -2032,6 +2112,62 @@ impl Renderer {
             self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, prims, &screen_desc);
         }
 
+        let draw_final = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView| {
+            let color = |load| [Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            })];
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("composite"),
+                color_attachments: &color(wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
+                ..Default::default()
+            });
+            let mut pass = pass.forget_lifetime();
+            pass.set_pipeline(&self.composite_pipeline);
+            pass.set_bind_group(0, &self.composite_bg, &[]);
+            pass.draw(0..3, 0..1);
+            if held_index_count == 0 {
+                if let Some((_, prims, _)) = egui_paint {
+                    self.egui_renderer.render(&mut pass, prims, &screen_desc);
+                }
+                return;
+            }
+            drop(pass);
+
+            // All scene effects have consumed depth by this point. Reuse the attachment
+            // with a fresh clear for the view model, then discard it until the next frame.
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("held-item"),
+                    color_attachments: &color(wgpu::LoadOp::Load),
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.targets.scene_depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.held_pipeline);
+                pass.set_bind_group(0, &self.global_bg, &[]);
+                pass.set_bind_group(1, &self.voxel_tex_bg, &[]);
+                pass.set_vertex_buffer(0, self.held_vb.slice(..));
+                pass.set_index_buffer(self.held_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..held_index_count, 0, 0..1);
+            }
+
+            if let Some((_, prims, _)) = egui_paint {
+                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hud"),
+                    color_attachments: &color(wgpu::LoadOp::Load),
+                    ..Default::default()
+                });
+                self.egui_renderer.render(&mut pass.forget_lifetime(), prims, &screen_desc);
+            }
+        };
+
         // Optional clean offscreen screenshot capture into surface_format -> converted to RGBA8
         let mut capture_staging: Option<(wgpu::Buffer, u32)> = None;
         if capture_rgba.is_some() {
@@ -2053,25 +2189,7 @@ impl Renderer {
                 view_formats: &[],
             });
             let cap_view = cap_tex.create_view(&Default::default());
-            {
-                let rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("composite-capture-native"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &cap_view,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: None,
-                    ..Default::default()
-                });
-                let mut rp_static = rp.forget_lifetime();
-                rp_static.set_pipeline(&self.composite_pipeline);
-                rp_static.set_bind_group(0, &self.composite_bg, &[]);
-                rp_static.draw(0..3, 0..1);
-                if let Some((_, prims, _)) = egui_paint {
-                    self.egui_renderer.render(&mut rp_static, prims, &screen_desc);
-                }
-            }
+            draw_final(&mut encoder, &cap_view);
             encoder.copy_texture_to_buffer(
                 cap_tex.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -2087,29 +2205,9 @@ impl Renderer {
             capture_staging = Some((buf, bytes_per_row));
         }
 
-        // Pass 7: Composite + egui UI to Swapchain
         let output = self.surface.get_current_texture()?;
         let swap_view = output.texture.create_view(&Default::default());
-        {
-            let rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("composite-swap"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &swap_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                ..Default::default()
-            });
-            let mut rp_static = rp.forget_lifetime();
-            rp_static.set_pipeline(&self.composite_pipeline);
-            rp_static.set_bind_group(0, &self.composite_bg, &[]);
-            rp_static.draw(0..3, 0..1);
-
-            if let Some((_, prims, _)) = egui_paint {
-                self.egui_renderer.render(&mut rp_static, prims, &screen_desc);
-            }
-        }
+        draw_final(&mut encoder, &swap_view);
 
         self.queue.submit(std::iter::once(encoder.finish()));
 
@@ -2169,8 +2267,6 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 fn compute_cascade_vp(
     cam_pos: Vec3,
     cam_fwd: Vec3,
-    cam_right: Vec3,
-    cam_up: Vec3,
     sun_dir: Vec3,
     fov_rad: f32,
     aspect: f32,
@@ -2178,50 +2274,23 @@ fn compute_cascade_vp(
     far: f32,
     shadow_res: u32,
 ) -> Mat4 {
-    let view = Mat4::look_to_rh(cam_pos, cam_fwd, cam_up);
-    let proj = Mat4::perspective_rh(fov_rad, aspect, near, far);
-    let inv = (proj * view).inverse();
-
-    let mut corners = [Vec3::ZERO; 8];
-    let mut center = Vec3::ZERO;
-    let mut idx = 0;
-    for &z in &[0.0_f32, 1.0_f32] {
-        for &y in &[-1.0_f32, 1.0_f32] {
-            for &x in &[-1.0_f32, 1.0_f32] {
-                let p = inv * Vec4::new(x, y, z, 1.0);
-                let wp = p.truncate() / p.w;
-                corners[idx] = wp;
-                center += wp;
-                idx += 1;
-            }
-        }
-    }
-    center /= 8.0;
-
-    let mut radius = 0.0_f32;
-    for c in &corners {
-        radius = radius.max((*c - center).length());
-    }
-    radius = (radius * 16.0).ceil() / 16.0;
-
-    let up_ref = if sun_dir.y.abs() > 0.95 {
-        Vec3::Z
-    } else {
-        Vec3::Y
-    };
-    let light_view = Mat4::look_to_rh(center + sun_dir * (radius + 140.0), -sun_dir, up_ref);
+    let center = cam_pos + cam_fwd * ((near + far) * 0.5);
+    let half_far_height = (fov_rad * 0.5).tan() * far;
+    let half_depth = (far - near) * 0.5;
+    let radius = (half_depth * half_depth + half_far_height.powi(2) * (1.0 + aspect * aspect)).sqrt();
+    let radius = (radius * 16.0).ceil() / 16.0 + 0.25;
+    let light_view = Mat4::look_to_rh(center + sun_dir * (radius + 140.0), -sun_dir, Vec3::Z);
 
     // Texel snapping eliminates shadow shimmering on camera movement
     let texel_size = (radius * 2.0) / shadow_res as f32;
-    let light_space_origin = (light_view * Vec4::from((center, 1.0))).truncate();
-    let snapped_x = (light_space_origin.x / texel_size).floor() * texel_size;
-    let snapped_y = (light_space_origin.y / texel_size).floor() * texel_size;
+    let light_space_origin = (light_view * Vec4::W).truncate();
+    let snapped_x = (light_space_origin.x / texel_size).round() * texel_size;
+    let snapped_y = (light_space_origin.y / texel_size).round() * texel_size;
     let dx = snapped_x - light_space_origin.x;
     let dy = snapped_y - light_space_origin.y;
     let snap_offset = Mat4::from_translation(Vec3::new(dx, dy, 0.0));
 
     let light_proj = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.5, radius * 2.0 + 280.0);
-    let _ = (cam_right, cam_up);
     light_proj * snap_offset * light_view
 }
 

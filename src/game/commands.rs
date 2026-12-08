@@ -1,14 +1,15 @@
 use crate::game::clock::WorldClock;
+use crate::game::items::{self, WorldMode, EQUIPMENT_AND_RESOURCES};
 use crate::game::entities::{EntityKind, EntityManager};
-use crate::game::player::{HotbarState, MovementMode, PlayerMovementState};
+use crate::game::player::{HotbarState, PlayerMovementState};
 use crate::game::weather::{WeatherController, WeatherPhase};
-use crate::world::block::{block_id, is_fluid, is_placeable, BlockRegistry};
+use crate::world::block::{block_id, is_fluid, BlockRegistry};
 use crate::world::dimension::DimensionId;
 use crate::world::fluids::FluidSimulator;
 use crate::world::structures::locate_nearest_structure;
 use crate::world::terrain::{locate_nearest_biome, Biome};
-use crate::world::types::{DVec3, IVec3, SectionCoord, WORLD_MAX_Y, WORLD_MIN_Y};
-use crate::world::world::World;
+use crate::world::types::{DVec3, IVec3, SectionCoord, WORLD_COORD_LIMIT, WORLD_MAX_Y, WORLD_MIN_Y};
+use crate::world::world::{BlockBatchStatus, BlockEdit, World, MAX_BATCH_CHANGES, MAX_BATCH_SECTIONS};
 use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -209,11 +210,6 @@ impl ChatState {
                     push_if(s);
                 }
             }
-            "/gamemode" | "/gm" if arg_idx == 1 => {
-                for s in ["creative", "survival", "walking", "flying"] {
-                    push_if(s);
-                }
-            }
             "/summon" if arg_idx == 1 => {
                 for k in EntityKind::ALL {
                     push_if(k.id_name());
@@ -244,11 +240,6 @@ impl ChatState {
             },
             "/gamerule" if arg_idx == 1 => {
                 for s in ["doDaylightCycle", "doWeatherCycle", "doMobSpawning", "doFluidFlow", "randomTickSpeed"] {
-                    push_if(s);
-                }
-            }
-            "/dimension" | "/dim" if arg_idx == 1 => {
-                for s in ["overworld", "ember", "aether"] {
                     push_if(s);
                 }
             }
@@ -328,6 +319,7 @@ pub struct CommandContext<'a> {
     pub fluids: &'a mut FluidSimulator,
     pub gamerules: &'a mut GameRules,
     pub dimension: DimensionId,
+    pub mode: WorldMode,
     pub custom_spawn: &'a mut Option<DVec3>,
     pub blocks: &'a BlockRegistry,
     pub eye_height: f64,
@@ -337,39 +329,29 @@ pub struct CommandContext<'a> {
 pub struct CommandExecOutcome {
     pub touched_coords: FxHashSet<SectionCoord>,
     pub notify_positions: Vec<IVec3>,
-    pub switch_dimension: Option<DimensionId>,
 }
 
 pub fn parse_coord(token: &str, base: f64) -> Result<f64, String> {
     let t = token.trim();
-    if t == "~" {
-        Ok(base)
+    let value = if t == "~" {
+        base
     } else if let Some(rest) = t.strip_prefix('~') {
         let delta: f64 = rest
             .parse()
             .map_err(|_| format!("잘못된 상대 좌표: '{t}'"))?;
-        Ok(base + delta)
+        base + delta
     } else {
         t.parse::<f64>()
-            .map_err(|_| format!("잘못된 좌표: '{t}'"))
+            .map_err(|_| format!("잘못된 좌표: '{t}'"))?
+    };
+    if !value.is_finite() || value.abs() > WORLD_COORD_LIMIT {
+        return Err(format!("좌표 범위를 벗어났습니다: '{t}'"));
     }
+    Ok(value)
 }
 
 fn parse_block_coord(token: &str, base: i32) -> Result<i32, String> {
     parse_coord(token, base as f64).map(|v| v.floor() as i32)
-}
-
-fn push_touched_with_borders(set: &mut FxHashSet<SectionCoord>, p: IVec3, c: SectionCoord) {
-    set.insert(c);
-    let lx = p.x.rem_euclid(32);
-    let ly = p.y.rem_euclid(32);
-    let lz = p.z.rem_euclid(32);
-    if lx == 0 { set.insert(SectionCoord::new(c.x - 1, c.y, c.z)); }
-    if lx == 31 { set.insert(SectionCoord::new(c.x + 1, c.y, c.z)); }
-    if ly == 0 { set.insert(SectionCoord::new(c.x, c.y - 1, c.z)); }
-    if ly == 31 { set.insert(SectionCoord::new(c.x, c.y + 1, c.z)); }
-    if lz == 0 { set.insert(SectionCoord::new(c.x, c.y, c.z - 1)); }
-    if lz == 31 { set.insert(SectionCoord::new(c.x, c.y, c.z + 1)); }
 }
 
 pub fn execute_chat_input(
@@ -398,6 +380,17 @@ pub fn execute_chat_input(
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
     let cmd = parts[0].to_lowercase();
     let args = &parts[1..];
+    if !ctx.mode.creative() && matches!(cmd.as_str(),
+        "/fly" | "/give" | "/setblock" | "/fill" | "/summon" | "/kill" | "/tp" | "/teleport"
+            | "/weather" | "/gamerule" | "/spawnpoint" | "/clear"
+    ) {
+        chat.push_msg("이 명령어는 크리에이티브 월드에서 사용할 수 있습니다.", ChatTone::Warning);
+        return outcome;
+    }
+    if !ctx.mode.creative() && cmd == "/time" && args.first().is_some_and(|s| !s.eq_ignore_ascii_case("query")) {
+        chat.push_msg("서바이벌에서는 현재 시간만 확인할 수 있습니다.", ChatTone::Warning);
+        return outcome;
+    }
 
     match cmd.as_str() {
         "/help" | "/?" => {
@@ -406,15 +399,16 @@ pub fn execute_chat_input(
                     "tp" => "사용법: /tp <x> <y> <z> | /tp spawn | /tp village (~ 상대좌표 지원)",
                     "time" => "사용법: /time set <day|noon|sunset|night|midnight|틱> | /time add <틱> | /time query",
                     "weather" => "사용법: /weather <clear|cloudy|rain|clearing>",
-                    "gamemode" | "gm" | "fly" => "사용법: /gamemode <creative|survival|walking|flying>",
-                    "give" => "사용법: /give <블록명> [슬롯 1~9]",
+                    "gamemode" | "gm" => "/gamemode로 현재 월드 모드를 확인합니다.",
+                    "fly" => "/fly로 크리에이티브 월드의 비행을 전환합니다.",
+                    "give" => "사용법: /give <아이템 이름> [슬롯 1~9]",
                     "setblock" => "사용법: /setblock <x> <y> <z> <블록> [keep|replace]",
                     "fill" => "사용법: /fill <x1> <y1> <z1> <x2> <y2> <z2> <블록> [hollow|outline|keep|replace]",
                     "summon" => "사용법: /summon <sheep|deer|fox|songbird|villager|ember_wisp|starlight_wisp> [x y z]",
                     "kill" => "사용법: /kill [엔티티종류|all]",
                     "locate" => "사용법: /locate structure <village|keep|pyramid|watchtower|...> | /locate biome <이름>",
                     "gamerule" => "사용법: /gamerule <doDaylightCycle|doWeatherCycle|doMobSpawning|doFluidFlow|randomTickSpeed> [값]",
-                    "dimension" | "dim" => "사용법: /dimension <overworld|ember|aether>",
+                    "dimension" | "dim" => "/dimension으로 현재 차원을 확인하고, 차원문에서 상호작용 키를 길게 눌러 이동하세요.",
                     _ => "사용 가능: /tp /time /weather /gamemode /give /setblock /fill /summon /kill /locate /gamerule /dimension /seed /spawnpoint /pos /clear",
                 };
                 chat.push_msg(msg, ChatTone::System);
@@ -424,7 +418,7 @@ pub fn execute_chat_input(
                     ChatTone::System,
                 );
                 chat.push_msg(
-                    "이동: /tp <x y z|spawn|village> · /dimension <overworld|ember|aether> · /spawnpoint · /pos",
+                    "이동: /tp <x y z|spawn|village> · /spawnpoint · /pos · /dimension으로 현재 차원 확인",
                     ChatTone::System,
                 );
                 chat.push_msg(
@@ -627,36 +621,17 @@ pub fn execute_chat_input(
             }
         }
 
-        "/gamemode" | "/gm" | "/fly" => {
-            let arg = args.first().map(|s| s.to_lowercase());
-            if cmd == "/fly" && arg.is_none() {
-                ctx.movement.toggle_mode();
-                chat.push_msg(
-                    format!("이동 모드: {}", ctx.movement.mode.label_ko()),
-                    ChatTone::Success,
-                );
-            } else if let Some(m) = arg.as_deref() {
-                match m {
-                    "creative" | "c" | "1" | "flying" | "fly" => {
-                        ctx.movement.mode = MovementMode::Flying;
-                        ctx.movement.vertical_velocity = 0.0;
-                        chat.push_msg("비행(크리에이티브) 모드로 전환했습니다.", ChatTone::Success);
-                    }
-                    "survival" | "s" | "0" | "walking" | "walk" => {
-                        ctx.movement.mode = MovementMode::Walking;
-                        ctx.movement.vertical_velocity = 0.0;
-                        chat.push_msg("걷기(서바이벌) 모드로 전환했습니다.", ChatTone::Success);
-                    }
-                    _ => chat.push_msg("사용법: /gamemode <creative|survival|walking|flying>", ChatTone::Error),
-                }
-            } else {
-                chat.push_msg("사용법: /gamemode <creative|survival|walking|flying>", ChatTone::Error);
-            }
+        "/gamemode" | "/gm" => {
+            chat.push_msg(format!("현재 월드 모드 · {}", ctx.mode.label()), ChatTone::System);
+        }
+        "/fly" => {
+            ctx.movement.toggle_mode();
+            chat.push_msg(format!("이동 모드 · {}", ctx.movement.mode.label_ko()), ChatTone::Success);
         }
 
         "/give" => {
             if args.is_empty() {
-                chat.push_msg("사용법: /give <블록이름> [슬롯 1~9]", ChatTone::Error);
+                chat.push_msg("사용법: /give <아이템 이름> [슬롯 1~9]", ChatTone::Error);
             } else {
                 let mut query = args[0].to_string();
                 let mut slot_opt: Option<usize> = None;
@@ -674,24 +649,14 @@ pub fn execute_chat_input(
                         }
                     }
                 }
-                if let Some(id) = ctx.blocks.find_fuzzy(&query) {
-                    if !is_placeable(id) {
-                        chat.push_msg("직접 소지할 수 없는 블록입니다 (양동이를 사용하세요!).", ChatTone::Warning);
-                    } else {
-                        let ok = match slot_opt {
-                            Some(s) => ctx.hotbar.assign_slot(s, id),
-                            None => ctx.hotbar.assign(id),
-                        };
-                        if ok {
-                            let def = ctx.blocks.get(id);
-                            chat.push_msg(
-                                format!("핫바 슬롯 {}에 '{}'({})을(를) 지급했습니다.", ctx.hotbar.selected + 1, def.display_ko, def.name),
-                                ChatTone::Success,
-                            );
-                        }
-                    }
+                let item = EQUIPMENT_AND_RESOURCES.iter()
+                    .find(|def| def.name.eq_ignore_ascii_case(&query) || def.label == query)
+                    .map(|def| def.id).or_else(|| ctx.blocks.find_fuzzy(&query));
+                if let Some(def) = item.and_then(|id| items::definition(id, ctx.blocks)) {
+                    ctx.hotbar.assign_slot(slot_opt.unwrap_or(ctx.hotbar.selected), def.id);
+                    chat.push_msg(format!("핫바 {}번에 {} 장착", ctx.hotbar.selected + 1, def.label), ChatTone::Success);
                 } else {
-                    chat.push_msg(format!("블록 '{query}'을(를) 찾을 수 없습니다."), ChatTone::Error);
+                    chat.push_msg(format!("아이템 '{query}'을(를) 찾을 수 없습니다."), ChatTone::Error);
                 }
             }
         }
@@ -734,11 +699,11 @@ pub fn execute_chat_input(
                             return outcome;
                         }
                         let pos = IVec3::new(x, y, z);
-                        if let Some(c) = ctx.world.set_block(x, y, z, id) {
-                            push_touched_with_borders(&mut outcome.touched_coords, pos, c);
+                        if ctx.world.set_block(x, y, z, id).is_some() {
+                            outcome.touched_coords.extend(SectionCoord::mesh_dependents(pos));
                             outcome.notify_positions.push(pos);
-                            for (cp, cc) in ctx.world.cascade_unsupported_around(pos) {
-                                push_touched_with_borders(&mut outcome.touched_coords, cp, cc);
+                            for (cp, _) in ctx.world.cascade_unsupported_around(pos) {
+                                outcome.touched_coords.extend(SectionCoord::mesh_dependents(cp));
                                 outcome.notify_positions.push(cp);
                             }
                             chat.push_msg(
@@ -788,10 +753,24 @@ pub fn execute_chat_input(
                     y1.max(y2).min(WORLD_MAX_Y),
                 );
                 let (z0, z1) = (z1.min(z2), z1.max(z2));
-                let vol = (x1 - x0 + 1) as i64 * (y1 - y0 + 1) as i64 * (z1 - z0 + 1) as i64;
-                if vol > 4096 {
+                if y0 > y1 {
+                    chat.push_msg("채우기 범위가 월드 높이를 벗어났습니다.", ChatTone::Error);
+                    return outcome;
+                }
+                let vol = i64::from(x1 - x0 + 1) * i64::from(y1 - y0 + 1) * i64::from(z1 - z0 + 1);
+                if vol > MAX_BATCH_CHANGES as i64 {
                     chat.push_msg(
-                        format!("채우기 영역({vol} 블록)이 최대 허용치 4096 블록을 초과했습니다."),
+                        format!("채우기 영역({vol} 블록)이 최대 허용치 {MAX_BATCH_CHANGES} 블록을 초과했습니다."),
+                        ChatTone::Error,
+                    );
+                    return outcome;
+                }
+                let first = SectionCoord::from_world_block(x0, y0, z0);
+                let last = SectionCoord::from_world_block(x1, y1, z1);
+                let sections = (last.x - first.x + 1) * (last.y - first.y + 1) * (last.z - first.z + 1);
+                if sections as usize > MAX_BATCH_SECTIONS {
+                    chat.push_msg(
+                        format!("한 번에 최대 {MAX_BATCH_SECTIONS}개 청크에 채울 수 있습니다."),
                         ChatTone::Error,
                     );
                     return outcome;
@@ -811,7 +790,7 @@ pub fn execute_chat_input(
                     return outcome;
                 };
                 let mode = args.get(7).map(|m| m.to_lowercase()).unwrap_or_else(|| "replace".into());
-                let mut count = 0_usize;
+                let mut edits = Vec::with_capacity(vol as usize);
                 for y in y0..=y1 {
                     for z in z0..=z1 {
                         for x in x0..=x1 {
@@ -830,27 +809,35 @@ pub fn execute_chat_input(
                                         block_id::AIR
                                     }
                                 }
-                                "keep" => {
-                                    if ctx.world.get_block(x, y, z, true) != block_id::AIR {
-                                        continue;
-                                    }
-                                    id
-                                }
                                 _ => id,
                             };
-                            if let Some(c) = ctx.world.set_block(x, y, z, write_id) {
-                                let p = IVec3::new(x, y, z);
-                                push_touched_with_borders(&mut outcome.touched_coords, p, c);
-                                if is_fluid(write_id) || write_id == block_id::AIR {
-                                    outcome.notify_positions.push(p);
-                                }
-                                count += 1;
+                            let expected = ctx.world.get_block(x, y, z, true);
+                            if expected != write_id && (mode != "keep" || expected == block_id::AIR) {
+                                edits.push(BlockEdit {
+                                    position: IVec3::new(x, y, z), expected, replacement: write_id,
+                                });
                             }
                         }
                     }
                 }
+                let result = ctx.world.apply_block_batch(&edits);
+                if !matches!(result.status, BlockBatchStatus::Applied | BlockBatchStatus::NoOp) {
+                    chat.push_msg("영역을 채우지 못했습니다. 다시 시도해 주세요.", ChatTone::Error);
+                    return outcome;
+                }
+                for edit in edits {
+                    let p = edit.position;
+                    outcome.touched_coords.extend(SectionCoord::mesh_dependents(p));
+                    if is_fluid(edit.expected) || is_fluid(edit.replacement) || edit.replacement == block_id::AIR {
+                        outcome.notify_positions.push(p);
+                    }
+                    for (removed, _) in ctx.world.cascade_unsupported_around(p) {
+                        outcome.touched_coords.extend(SectionCoord::mesh_dependents(removed));
+                        outcome.notify_positions.push(removed);
+                    }
+                }
                 chat.push_msg(
-                    format!("{count}개 블록을 채웠습니다."),
+                    format!("{}개 블록을 채웠습니다.", result.changed_blocks),
                     ChatTone::Success,
                 );
             }
@@ -937,6 +924,10 @@ pub fn execute_chat_input(
                         }
                     }
                     "biome" | "b" => {
+                        if ctx.dimension != DimensionId::Overworld {
+                            chat.push_msg("바이옴 검색은 지상 세계에서 사용할 수 있습니다.", ChatTone::Warning);
+                            return outcome;
+                        }
                         let q = args[1..].join(" ");
                         if let Some(biome) = Biome::from_name(&q) {
                             if let Some(p) = locate_nearest_biome(ctx.world.generator(), cur_i, biome) {
@@ -1027,28 +1018,14 @@ pub fn execute_chat_input(
             }
         }
 
-        "/dimension" | "/dim" => {
-            if let Some(d) = args.first() {
-                let target = match d.to_lowercase().as_str() {
-                    "overworld" | "ow" | "earth" | "지상" => Some(DimensionId::Overworld),
-                    "ember" | "emberdepths" | "nether" | "심연" => Some(DimensionId::EmberDepths),
-                    "aether" | "aetherisles" | "sky" | "천공" => Some(DimensionId::AetherIsles),
-                    _ => None,
-                };
-                if let Some(dim) = target {
-                    outcome.switch_dimension = Some(dim);
-                    chat.push_msg(format!("{} 차원으로 이동합니다...", dim.name_ko()), ChatTone::Success);
-                } else {
-                    chat.push_msg("사용법: /dimension <overworld|ember|aether>", ChatTone::Error);
-                }
-            } else {
-                chat.push_msg(format!("현재 차원: {}", ctx.dimension.name_ko()), ChatTone::System);
-            }
-        }
+        "/dimension" | "/dim" => chat.push_msg(
+            format!("현재 차원은 {}입니다. 차원문을 향해 상호작용 키를 누르고 문이 열리면 통과하세요.", ctx.dimension.name_ko()),
+            ChatTone::System,
+        ),
 
         "/clear" => {
             *ctx.hotbar = HotbarState::default();
-            ctx.hotbar.sanitize();
+            ctx.hotbar.sanitize(ctx.mode);
             chat.push_msg("핫바를 기본 슬롯으로 초기화했습니다.", ChatTone::Success);
         }
 

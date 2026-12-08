@@ -64,6 +64,11 @@ Do not use screen-space sun UVs, `stableSunScreen`, or pitch-stabilized sun coor
 
 ## Tone Mapping, Submersion & Swapchain Format
 
+- Terrain and entities share `sun_shadows.wgsl`. The PCF kernel uses fixed symmetric offsets with smooth depth transitions. The cascade projection snaps a world-origin reference to the shadow texel grid and takes its radius from the view frustum dimensions.
+- Volumetric sunlight uses view-space depth for cascade selection and blends between adjacent shadow maps. Sunset haze and the aureole still derive from the world-space sun angle.
+- `composite.wgsl` filters base HDR geometry edges before compositing atmospheric light and bloom. The same optical effects apply on both sides of every filtered edge.
+- An active gateway contributes a signed resonance at its world position. Its pane brightens and casts local color onto terrain within seven blocks.
 - Scene passes (`voxel.wgsl`, `entity.wgsl`, `sky.wgsl`, `clouds.wgsl`, `volumetrics.wgsl`, `water.wgsl`, `bloom.wgsl`) operate strictly in **linear HDR** (`Rgba16Float`), with a `0.85` highlight bloom threshold in `Renderer` / `bloom.wgsl`.
 - Multi-dimension sky/fog tinting (`Overworld`, `EmberDepths`, `AetherIsles`) adjusts atmospheric scattering palette, fixed `view_radius * 32.0` horizon distance (`atmo.post.y`), and volumetric cloud coverage in `Renderer::render_frame`, while strictly preserving world-space `dot(ray_dir, sun_dir)` without screen-space sun hacks.
 - `composite.wgsl` owns exposure + **AgX filmic tone mapping** + color mood grading (`WarmCinematic`, `NaturalPhotoreal`, `DreamySolas`) + water/molten-lava camera submersion tinting, outputting display-referred sRGB to a non-sRGB `Unorm` (`Bgra8Unorm` / `Rgba8Unorm`) swapchain so both the 3D AgX scene and `egui` frosted-glass UI blend with accurate gamma and crisp dark contrast.
+- `held_item.wgsl` projects the first-person arm and selected item in camera space using a fixed focal length. It draws after scene compositing with a fresh depth clear, before the HUD. The view model receives daylight and sun tint from the frame uniforms. Terrain, dropped items, and atmospheric effects use the world-space scene passes.

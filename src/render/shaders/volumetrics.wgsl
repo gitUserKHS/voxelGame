@@ -62,18 +62,7 @@ fn hg_phase(cos_theta: f32, g: f32) -> f32 {
     return (1.0 - g2) / (4.0 * 3.14159265 * pow(max(0.08, 1.0 + g2 - 2.0 * g * cos_theta), 1.5));
 }
 
-fn shadow_at_world(wp: vec3<f32>, dist: f32) -> f32 {
-    if frame.render_flags_0.x < 0.5 {
-        return 1.0;
-    }
-    let max_c = i32(shadow.cascade_splits.w) - 1;
-    var c = 0;
-    if dist > shadow.cascade_splits.x && max_c >= 1 {
-        c = 1;
-    }
-    if dist > shadow.cascade_splits.y && max_c >= 2 {
-        c = 2;
-    }
+fn volume_shadow_layer(wp: vec3<f32>, c: i32) -> f32 {
     let light_clip = shadow.cascade_vp[c] * vec4<f32>(wp, 1.0);
     let ndc = light_clip.xyz / max(light_clip.w, 0.0001);
     let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
@@ -86,6 +75,25 @@ fn shadow_at_world(wp: vec3<f32>, dist: f32) -> f32 {
         clamp(ndc.z, 0.0, 1.0),
     );
     return select(1.0, vis, valid);
+}
+
+fn shadow_at_world(wp: vec3<f32>, depth: f32) -> f32 {
+    if frame.render_flags_0.x < 0.5 {
+        return 1.0;
+    }
+    let last = i32(shadow.cascade_splits.w) - 1;
+    var layer = 0;
+    if depth >= shadow.cascade_splits.x { layer = 1; }
+    if depth >= shadow.cascade_splits.y { layer = last; }
+    let split = shadow.cascade_splits[layer];
+    if depth >= split { return 1.0; }
+    let near_vis = volume_shadow_layer(wp, layer);
+    let blend = smoothstep(split * 0.82, split, depth);
+    var far_vis = 1.0;
+    if layer < last && blend > 0.0 {
+        far_vis = volume_shadow_layer(wp, layer + 1);
+    }
+    return mix(near_vis, far_vis, blend);
 }
 
 @fragment
@@ -123,7 +131,7 @@ fn fs_volumetrics(in: FullscreenOut) -> @location(0) vec4<f32> {
 
     let steps = select(10, 16, godray_q > 1.5);
     let dt = max_dist / f32(steps);
-    let jitter = hash12(in.pos.xy + fract(frame.sun_dir_and_time.w) * 31.0);
+    let jitter = mix(0.30, 0.70, hash12(in.pos.xy));
 
     let cos_theta = dot(ray_dir, sun_dir);
     let phase = mix(0.08, 1.35, pow(max(cos_theta, 0.0), 4.0) * hg_phase(cos_theta, 0.72));
@@ -132,19 +140,20 @@ fn fs_volumetrics(in: FullscreenOut) -> @location(0) vec4<f32> {
     let weather_dim = mix(1.0, 0.40, clamp(atmo.weather.x, 0.0, 1.0));
 
     var accum = 0.0;
+    let to_view_depth = dot(ray_dir, frame.cam_forward.xyz);
     for (var i = 0; i < 16; i++) {
         if i >= steps {
             break;
         }
         let t = 0.5 + (f32(i) + jitter) * dt;
         let p = frame.cam_pos_and_day.xyz + ray_dir * t;
-        let vis = shadow_at_world(p, t);
+        let vis = shadow_at_world(p, t * to_view_depth);
         let height_density = exp(-max(p.y - 56.0, 0.0) * 0.015) * 0.75 + 0.25;
         accum += vis * height_density * dt;
     }
 
     let sun_col = frame.sun_color_and_intensity.rgb * frame.sun_color_and_intensity.w;
-    let golden_boost = mix(1.0, 1.45, 1.0 - smoothstep(0.05, 0.38, sun_dir.y));
+    let golden_boost = mix(1.0, 1.68, 1.0 - smoothstep(0.05, 0.40, sun_dir.y));
     let scatter = (accum / 135.0) * phase * sky_damp * sun_lift * day * weather_dim * glare_scale * atmo.lighting.z;
     return vec4<f32>(max(sun_col * scatter * 0.24 * golden_boost, vec3<f32>(0.0)), 1.0);
 }

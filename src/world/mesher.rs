@@ -204,6 +204,13 @@ pub fn build_section_mesh_with_world(
     let Some(center) = nb.center_section() else {
         return SectionMesh::default();
     };
+    if center.blocks.iter().all(|&id| id == block_id::AIR) {
+        return SectionMesh {
+            coord: center.coord,
+            revision: center.revision,
+            ..SectionMesh::default()
+        };
+    }
     let light: ChunkLight = compute_chunk_light_with_gen(nb, blocks, gen);
 
     let mut mesh = SectionMesh {
@@ -643,6 +650,9 @@ pub fn build_section_mesh_with_world(
                 let jx = ((((h >> 32) & 0xFF) as f32 / 255.0) - 0.5) * 0.22;
                 let jz = ((((h >> 40) & 0xFF) as f32 / 255.0) - 0.5) * 0.22;
                 let fh = match id {
+                    block_id::SUNGRAIN_SEEDLING => 0.30,
+                    block_id::SUNGRAIN_GREEN => 0.58,
+                    block_id::SUNGRAIN_RIPE => 0.92,
                     block_id::REED => 0.98,
                     block_id::TALL_GRASS | block_id::SAVANNA_TALL_GRASS => {
                         0.72 + (((h >> 48) & 0xFF) as f32 / 255.0) * 0.22

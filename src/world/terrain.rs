@@ -92,7 +92,7 @@ impl Biome {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TerrainPreset {
     Balanced,
     Highlands,
@@ -217,6 +217,31 @@ impl ColumnChunkData {
     #[inline]
     pub fn get(&self, px: usize, pz: usize) -> ColumnSample {
         self.cols[pz * (SECTION_SIZE + 2) + px]
+    }
+}
+
+fn interpolate_column(
+    a: ColumnSample,
+    b: ColumnSample,
+    c: ColumnSample,
+    d: ColumnSample,
+    tx: f64,
+    tz: f64,
+) -> ColumnSample {
+    let blend = |a, b, c, d| lerp(lerp(a, b, tx), lerp(c, d, tx), tz);
+    let biome = match (tx >= 0.5, tz >= 0.5) {
+        (false, false) => a.biome,
+        (true, false) => b.biome,
+        (false, true) => c.biome,
+        (true, true) => d.biome,
+    };
+    ColumnSample {
+        surface: blend(a.surface as f64, b.surface as f64, c.surface as f64, d.surface as f64)
+            .round() as i32,
+        biome,
+        river_distance: blend(a.river_distance, b.river_distance, c.river_distance, d.river_distance),
+        ravine_distance: blend(a.ravine_distance, b.ravine_distance, c.ravine_distance, d.ravine_distance),
+        overhang_strength: blend(a.overhang_strength, b.overhang_strength, c.overhang_strength, d.overhang_strength),
     }
 }
 
@@ -458,7 +483,7 @@ impl TerrainGenerator {
     }
 
     pub fn biome_at(&self, x: i32, z: i32) -> Biome {
-        self.classify_biome(&self.sample_climate(x, z))
+        self.generated_column(x, z).biome
     }
 
     fn column_from_climate(&self, x: i32, z: i32, c: &ClimateSample) -> ColumnSample {
@@ -571,20 +596,93 @@ impl TerrainGenerator {
         self.column_from_climate(x, z, &c)
     }
 
+    pub(crate) fn generated_column(&self, x: i32, z: i32) -> ColumnSample {
+        let sx = x.div_euclid(SECTION_SIZE_I32);
+        let sz = z.div_euclid(SECTION_SIZE_I32);
+        if let Some(data) = self.col_cache.read().get(&(sx, sz)) {
+            return data.get(
+                x.rem_euclid(SECTION_SIZE_I32) as usize + 1,
+                z.rem_euclid(SECTION_SIZE_I32) as usize + 1,
+            );
+        }
+        let x0 = x.div_euclid(4) * 4;
+        let z0 = z.div_euclid(4) * 4;
+        let tx = x.rem_euclid(4) as f64 * 0.25;
+        let tz = z.rem_euclid(4) as f64 * 0.25;
+        let a = self.sample_column(x0, z0);
+        if tx == 0.0 && tz == 0.0 {
+            return a;
+        }
+        let b = self.sample_column(x0 + 4, z0);
+        let c = self.sample_column(x0, z0 + 4);
+        let d = self.sample_column(x0 + 4, z0 + 4);
+        interpolate_column(a, b, c, d, tx, tz)
+    }
+
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
         match self.dimension {
-            DimensionId::Overworld => self.sample_column(x, z).surface,
+            DimensionId::Overworld => {
+                let col = self.generated_column(x, z);
+                self.overworld_surface(x, z, col)
+            }
             DimensionId::EmberDepths => {
                 // Solid volcanic cavern floor height estimate
                 let f = self.fbm2(x as f64 / 90.0, z as f64 / 90.0, 733, 3);
                 (46.0 + f * 14.0).round() as i32
             }
             DimensionId::AetherIsles => {
-                // Sky island meadow height estimate
-                let h = self.fbm2(x as f64 / 110.0, z as f64 / 110.0, 919, 3);
-                (108.0 + h * 16.0).round() as i32
+                self.aether_surface(x, z).unwrap_or(WORLD_MIN_Y)
             }
         }
+    }
+
+    fn overhang_noise(&self, x: f64, y: f64, z: f64) -> f64 {
+        self.noise3(x / 36.0, y / 22.0, z / 36.0, 521) * 14.0
+            + self.noise3(x / 17.0, y / 15.0, z / 17.0, 541) * 5.0
+    }
+
+    pub(crate) fn overworld_surface(&self, x: i32, z: i32, col: ColumnSample) -> i32 {
+        if col.overhang_strength <= 0.06 {
+            return col.surface;
+        }
+        let x0 = (x.div_euclid(4) * 4) as f64;
+        let z0 = (z.div_euclid(4) * 4) as f64;
+        let tx = x.rem_euclid(4) as f64 * 0.25;
+        let tz = z.rem_euclid(4) as f64 * 0.25;
+        let plane = |y: i32| {
+            let y = y as f64;
+            [
+                self.overhang_noise(x0, y, z0),
+                self.overhang_noise(x0 + 4.0, y, z0),
+                self.overhang_noise(x0, y, z0 + 4.0),
+                self.overhang_noise(x0 + 4.0, y, z0 + 4.0),
+            ]
+        };
+        let reach = (col.overhang_strength * 19.0).ceil() as i32;
+        let highest = (col.surface + reach.min(18)).min(WORLD_MAX_Y);
+        let lowest = (col.surface - reach.min(15)).max(WORLD_MIN_Y);
+        let mut y_grid = highest.div_euclid(4) * 4;
+        let mut upper = plane(y_grid + 4);
+        let mut lower = plane(y_grid);
+        for y in (lowest..=highest).rev() {
+            if y < y_grid {
+                y_grid -= 4;
+                upper = lower;
+                lower = plane(y_grid);
+            }
+            if y < col.surface - 14 {
+                return y;
+            }
+            let ov = trilerp(
+                lower[0], lower[1], upper[0], upper[1],
+                lower[2], lower[3], upper[2], upper[3],
+                tx, (y - y_grid) as f64 * 0.25, tz,
+            );
+            if (col.surface - y) as f64 + col.overhang_strength * ov >= 0.0 {
+                return y;
+            }
+        }
+        lowest
     }
 
     /// Cached 34x34 column height & biome grid with 11x11 coarse world-locked bilinear climate interpolation.
@@ -603,21 +701,13 @@ impl TerrainGenerator {
         let base_wx = ox - 4;
         let base_wz = oz - 4;
 
-        let mut coarse_c = Vec::with_capacity(CG * CG);
-        let mut coarse_h = Vec::with_capacity(CG * CG);
-        let mut coarse_biome = Vec::with_capacity(CG * CG);
-        let mut coarse_overhang = Vec::with_capacity(CG * CG);
+        let mut coarse = Vec::with_capacity(CG * CG);
 
         for gz in 0..CG {
             let wz = base_wz + (gz as i32) * 4;
             for gx in 0..CG {
                 let wx = base_wx + (gx as i32) * 4;
-                let clim = self.sample_climate(wx, wz);
-                let col = self.column_from_climate(wx, wz, &clim);
-                coarse_c.push(clim);
-                coarse_h.push(col.surface as f64);
-                coarse_biome.push(col.biome);
-                coarse_overhang.push(col.overhang_strength);
+                coarse.push(self.sample_column(wx, wz));
             }
         }
 
@@ -642,39 +732,10 @@ impl TerrainGenerator {
                 let i01 = i00 + CG;
                 let i11 = i01 + 1;
 
-                let surf = lerp(
-                    lerp(coarse_h[i00], coarse_h[i10], tx),
-                    lerp(coarse_h[i01], coarse_h[i11], tx),
-                    tz,
-                )
-                .round() as i32;
-
-                let overhang = lerp(
-                    lerp(coarse_overhang[i00], coarse_overhang[i10], tx),
-                    lerp(coarse_overhang[i01], coarse_overhang[i11], tx),
-                    tz,
-                );
-                let river_distance = lerp(
-                    lerp(coarse_c[i00].river_distance, coarse_c[i10].river_distance, tx),
-                    lerp(coarse_c[i01].river_distance, coarse_c[i11].river_distance, tx),
-                    tz,
-                );
-
-                // Pick nearest coarse point for categorical biome (smoothly transitions with zero extra noise!)
-                let bi_x = gx + usize::from(tx >= 0.5);
-                let bi_z = gz + usize::from(tz >= 0.5);
-                let biome = coarse_biome[bi_z * CG + bi_x];
-
-                max_surf = max_surf.max(surf + (overhang * 18.0) as i32);
-                min_surf = min_surf.min(surf);
-
-                cols.push(ColumnSample {
-                    surface: surf.clamp(WORLD_MIN_Y + 2, WORLD_MAX_Y - 12),
-                    biome,
-                    river_distance,
-                    ravine_distance: 1.0,
-                    overhang_strength: overhang,
-                });
+                let col = interpolate_column(coarse[i00], coarse[i10], coarse[i01], coarse[i11], tx, tz);
+                max_surf = max_surf.max(col.surface + (col.overhang_strength * 19.0).ceil() as i32);
+                min_surf = min_surf.min(col.surface);
+                cols.push(col);
             }
         }
 
@@ -705,15 +766,32 @@ impl TerrainGenerator {
         }
     }
 
-    pub fn generate_section(&self, coord: SectionCoord) -> Arc<Section> {
+    pub(crate) fn cached_column_y_range(&self, sx: i32, sz: i32) -> Option<(i32, i32)> {
         match self.dimension {
-            DimensionId::Overworld => self.generate_overworld_section(coord),
-            DimensionId::EmberDepths => self.generate_ember_section(coord),
-            DimensionId::AetherIsles => self.generate_aether_section(coord),
+            DimensionId::Overworld => self.col_cache.read().get(&(sx, sz)).map(|col| (
+                (col.min_surf - 64).min(0).max(WORLD_MIN_Y),
+                (col.max_surf + 36).min(WORLD_MAX_Y),
+            )),
+            DimensionId::EmberDepths => Some((0, 160)),
+            DimensionId::AetherIsles => Some((40, 188)),
         }
     }
 
-    fn generate_overworld_section(&self, coord: SectionCoord) -> Arc<Section> {
+    pub fn generate_section(&self, coord: SectionCoord) -> Arc<Section> {
+        self.generate_section_with_clearance(coord, |_, _, _| false)
+    }
+
+    pub(crate) fn generate_section_with_clearance(
+        &self, coord: SectionCoord, reserved: impl Fn(i32, i32, i32) -> bool,
+    ) -> Arc<Section> {
+        match self.dimension {
+            DimensionId::Overworld => self.generate_overworld_section(coord, &reserved),
+            DimensionId::EmberDepths => self.generate_ember_section(coord),
+            DimensionId::AetherIsles => self.generate_aether_section(coord, &reserved),
+        }
+    }
+
+    fn generate_overworld_section(&self, coord: SectionCoord, reserved: &impl Fn(i32, i32, i32) -> bool) -> Arc<Section> {
         let mut out = Section::new(coord);
         out.state = SectionState::Generating;
         let ox = coord.x * SECTION_SIZE_I32;
@@ -722,6 +800,7 @@ impl TerrainGenerator {
 
         let col_data = self.column_chunk(coord.x, coord.z);
         if oy > col_data.max_surf + 48 {
+            populate_section_features(self, &mut out, ox, oy, oz, reserved);
             out.state = SectionState::CpuReady;
             out.revision = 1;
             return Arc::new(out);
@@ -768,9 +847,7 @@ impl TerrainGenerator {
                             patch_grid[gi] = self.noise3(wxf / 34.0, wyf / 28.0, wzf / 34.0, 241);
                         }
                         if has_overhangs {
-                            overhang_grid[gi] =
-                                self.noise3(wxf / 36.0, wyf / 22.0, wzf / 36.0, 521) * 14.0
-                                    + self.noise3(wxf / 17.0, wyf / 15.0, wzf / 17.0, 541) * 5.0;
+                            overhang_grid[gi] = self.overhang_noise(wxf, wyf, wzf);
                         }
                     }
                 }
@@ -797,14 +874,26 @@ impl TerrainGenerator {
                 let hz1 = col_data.cols[(z + 2) * PAD + (x + 1)].surface;
                 let slope = ((hx1 - hx0).abs().max((hz1 - hz0).abs())) as f64 * 0.5;
 
-                let top_reach = surface + (col.overhang_strength * 18.0).ceil() as i32;
+                let top_reach = surface + (col.overhang_strength * 19.0).ceil() as i32;
                 if oy > top_reach.max(SEA_LEVEL) {
                     continue;
                 }
 
                 let wx = ox + x as i32;
                 let wz = oz + z as i32;
-                let mut above_solid = oy + SECTION_SIZE_I32 <= surface;
+                let above_y = oy + SECTION_SIZE_I32;
+                let mut above_solid = above_y <= surface;
+                if has_overhangs && col.overhang_strength > 0.06
+                    && (surface - 14..=surface + 18).contains(&above_y)
+                {
+                    let i = cx + G * (cz + G * (G - 1));
+                    let ov = lerp(
+                        lerp(overhang_grid[i], overhang_grid[i + 1], tx),
+                        lerp(overhang_grid[i + G], overhang_grid[i + G + 1], tx),
+                        tz,
+                    );
+                    above_solid = (surface - above_y) as f64 + col.overhang_strength * ov >= 0.0;
+                }
 
                 for y in (0..SECTION_SIZE).rev() {
                     let wy = oy + y as i32;
@@ -1053,7 +1142,7 @@ impl TerrainGenerator {
             }
         }
 
-        populate_section_features(self, &mut out, ox, oy, oz);
+        populate_section_features(self, &mut out, ox, oy, oz, reserved);
         populate_section_flora(self, &mut out, coord, false);
 
         out.state = SectionState::CpuReady;
@@ -1076,15 +1165,15 @@ impl TerrainGenerator {
 
         const G: usize = 9;
         let mut density = [0.0_f64; G * G * G];
-        for gy in 0..G {
-            let wy = (oy + (gy as i32) * 4) as f64;
-            for gz in 0..G {
-                let wz = (oz + (gz as i32) * 4) as f64;
-                for gx in 0..G {
-                    let wx = (ox + (gx as i32) * 4) as f64;
-                    let floor_n = self.fbm2(wx / 90.0, wz / 90.0, 733, 3) * 14.0;
-                    let ceil_n = self.fbm2(wx / 96.0, wz / 96.0, 739, 3) * 16.0;
-                    let pillar_n = self.fbm2(wx / 38.0, wz / 38.0, 751, 2);
+        for gz in 0..G {
+            let wz = (oz + (gz as i32) * 4) as f64;
+            for gx in 0..G {
+                let wx = (ox + (gx as i32) * 4) as f64;
+                let floor_n = self.fbm2(wx / 90.0, wz / 90.0, 733, 3) * 14.0;
+                let ceil_n = self.fbm2(wx / 96.0, wz / 96.0, 739, 3) * 16.0;
+                let pillar_n = self.fbm2(wx / 38.0, wz / 38.0, 751, 2);
+                for gy in 0..G {
+                    let wy = (oy + (gy as i32) * 4) as f64;
                     let cave3 = self.noise3(wx / 28.0, wy / 24.0, wz / 28.0, 761) * 10.0;
 
                     let floor_d = (46.0 + floor_n) - wy;
@@ -1162,7 +1251,58 @@ impl TerrainGenerator {
         Arc::new(out)
     }
 
-    fn generate_aether_section(&self, coord: SectionCoord) -> Arc<Section> {
+    fn aether_column_shape(&self, x: f64, z: f64) -> (f64, f64, f64) {
+        let island = self.fbm2(x / 170.0, z / 170.0, 911, 3);
+        let core = ((island - 0.04) * 3.2).clamp(-1.0, 1.0);
+        let top = 108.0 + self.fbm2(x / 90.0, z / 90.0, 919, 3) * 14.0;
+        (core, top, top - 6.0 - core.max(0.0) * 34.0)
+    }
+
+    fn aether_density(&self, x: f64, y: f64, z: f64, shape: (f64, f64, f64)) -> f64 {
+        let (core, top, bottom) = shape;
+        if core <= 0.0 {
+            -20.0 + core * 30.0
+        } else if y > top {
+            top - y
+        } else if y < bottom {
+            y - bottom + self.noise3(x / 34.0, y / 22.0, z / 34.0, 929) * 7.0 * 0.4
+        } else {
+            12.0 * core - ((y - (top + bottom) * 0.5).abs() * 0.15)
+        }
+    }
+
+    /// Highest solid voxel in the same interpolated island field used by the section generator.
+    pub(crate) fn aether_surface(&self, x: i32, z: i32) -> Option<i32> {
+        let x0 = (x.div_euclid(4) * 4) as f64;
+        let z0 = (z.div_euclid(4) * 4) as f64;
+        let tx = x.rem_euclid(4) as f64 * 0.25;
+        let tz = z.rem_euclid(4) as f64 * 0.25;
+        let corners = [(x0, z0), (x0 + 4.0, z0), (x0, z0 + 4.0), (x0 + 4.0, z0 + 4.0)]
+            .map(|(x, z)| (x, z, self.aether_column_shape(x, z)));
+        if corners.iter().all(|&(_, _, (core, _, _))| core <= 0.0) {
+            return None;
+        }
+        let density_plane = |y: i32| {
+            corners.map(|(x, z, shape)| self.aether_density(x, y as f64, z, shape))
+        };
+        let mut upper = density_plane(128);
+        for y in (56..128).step_by(4).rev() {
+            let lower = density_plane(y);
+            if lerp(lerp(lower[0], lower[1], tx), lerp(lower[2], lower[3], tx), tz) >= 0.0 {
+                return (0..4).rev().map(|dy| y + dy).find(|wy| {
+                    trilerp(
+                        lower[0], lower[1], upper[0], upper[1],
+                        lower[2], lower[3], upper[2], upper[3],
+                        tx, (*wy - y) as f64 * 0.25, tz,
+                    ) >= 0.0
+                });
+            }
+            upper = lower;
+        }
+        None
+    }
+
+    fn generate_aether_section(&self, coord: SectionCoord, reserved: &impl Fn(i32, i32, i32) -> bool) -> Arc<Section> {
         let mut out = Section::new(coord);
         out.state = SectionState::Generating;
         let ox = coord.x * SECTION_SIZE_I32;
@@ -1177,29 +1317,14 @@ impl TerrainGenerator {
 
         const G: usize = 9;
         let mut density = [0.0_f64; G * G * G];
-        for gy in 0..G {
-            let wy = (oy + (gy as i32) * 4) as f64;
-            for gz in 0..G {
-                let wz = (oz + (gz as i32) * 4) as f64;
-                for gx in 0..G {
-                    let wx = (ox + (gx as i32) * 4) as f64;
-                    let island = self.fbm2(wx / 170.0, wz / 170.0, 911, 3);
-                    let top_n = self.fbm2(wx / 90.0, wz / 90.0, 919, 3) * 14.0;
-                    let hill_top = 108.0 + top_n;
-                    let arch3 = self.noise3(wx / 34.0, wy / 22.0, wz / 34.0, 929) * 7.0;
-
-                    let core = ((island - 0.04) * 3.2).clamp(-1.0, 1.0);
-                    let bottom = hill_top - 6.0 - core.max(0.0) * 34.0;
-                    let d = if core <= 0.0 {
-                        -20.0 + core * 30.0
-                    } else if wy > hill_top {
-                        hill_top - wy
-                    } else if wy < bottom {
-                        wy - bottom + arch3 * 0.4
-                    } else {
-                        12.0 * core - ((wy - (hill_top + bottom) * 0.5).abs() * 0.15)
-                    };
-                    density[gx + G * (gz + G * gy)] = d;
+        for gz in 0..G {
+            let wz = (oz + (gz as i32) * 4) as f64;
+            for gx in 0..G {
+                let wx = (ox + (gx as i32) * 4) as f64;
+                let shape = self.aether_column_shape(wx, wz);
+                for gy in 0..G {
+                    let wy = (oy + (gy as i32) * 4) as f64;
+                    density[gx + G * (gz + G * gy)] = self.aether_density(wx, wy, wz, shape);
                 }
             }
         }
@@ -1213,7 +1338,12 @@ impl TerrainGenerator {
                 let wx = ox + x as i32;
                 let wz = oz + z as i32;
 
-                let mut above_solid = false;
+                let above = cx + G * (cz + G * (G - 1));
+                let mut above_solid = (56..=172).contains(&(oy + SECTION_SIZE_I32)) && lerp(
+                    lerp(density[above], density[above + 1], tx),
+                    lerp(density[above + G], density[above + G + 1], tx),
+                    tz,
+                ) >= 0.0;
                 for y in (0..SECTION_SIZE).rev() {
                     let wy = oy + y as i32;
                     let cy = y >> 2;
@@ -1261,7 +1391,7 @@ impl TerrainGenerator {
             }
         }
 
-        populate_aether_features(self, &mut out, ox, oy, oz);
+        populate_aether_features(self, &mut out, ox, oy, oz, reserved);
         populate_section_flora(self, &mut out, coord, true);
 
         out.state = SectionState::CpuReady;
@@ -1472,10 +1602,8 @@ pub fn find_dimension_spawn(
             let gen = TerrainGenerator::new_with_dimension(seed, preset, dim);
             for gz in (-320..=320).step_by(24) {
                 for gx in (-320..=320).step_by(24) {
-                    let island = gen.fbm2(gx as f64 / 170.0, gz as f64 / 170.0, 911, 3);
-                    if island > 0.30 {
-                        let top_n = gen.fbm2(gx as f64 / 90.0, gz as f64 / 90.0, 919, 3) * 14.0;
-                        let ty = (108.0 + top_n).round() as i32;
+                    if gen.fbm2(gx as f64 / 170.0, gz as f64 / 170.0, 911, 3) > 0.30 {
+                        let Some(ty) = gen.aether_surface(gx, gz) else { continue };
                         return ScenicSpawn {
                             position: DVec3::new(gx as f64 + 0.5, ty as f64 + 8.0, gz as f64 + 0.5),
                             yaw: 0.35,
@@ -1501,19 +1629,21 @@ pub fn locate_nearest_biome(
 ) -> Option<crate::world::types::IVec3> {
     let step = 32_i32;
     let max_rings = 75_i32; // up to 2400 blocks
+    let x0 = origin.x.div_euclid(4) * 4;
+    let z0 = origin.z.div_euclid(4) * 4;
     for r in 0..=max_rings {
         for dz in -r..=r {
             for dx in -r..=r {
                 if dx.abs() != r && dz.abs() != r {
                     continue;
                 }
-                let wx = origin.x + dx * step;
-                let wz = origin.z + dz * step;
-                let col = gen.sample_column(wx, wz);
+                let wx = x0 + dx * step;
+                let wz = z0 + dz * step;
+                let col = gen.generated_column(wx, wz);
                 if col.biome == target {
                     return Some(crate::world::types::IVec3::new(
                         wx,
-                        col.surface.max(SEA_LEVEL + 1),
+                        gen.overworld_surface(wx, wz, col).max(SEA_LEVEL + 1),
                         wz,
                     ));
                 }

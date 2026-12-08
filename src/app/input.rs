@@ -16,6 +16,8 @@ pub enum Action {
     OpenChat,
     ToggleHud,
     ToggleInventory,
+    Interact,
+    DropItem,
     ToggleJournal,
     TogglePhotoMode,
     CapturePhoto,
@@ -28,7 +30,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 19] = [
+    pub const ALL: [Action; 21] = [
         Action::MoveForward,
         Action::MoveBackward,
         Action::MoveLeft,
@@ -39,6 +41,8 @@ impl Action {
         Action::OpenChat,
         Action::ToggleHud,
         Action::ToggleInventory,
+        Action::Interact,
+        Action::DropItem,
         Action::ToggleJournal,
         Action::TogglePhotoMode,
         Action::CapturePhoto,
@@ -61,7 +65,9 @@ impl Action {
             Action::Sprint => "달리기 / 빠른 비행",
             Action::OpenChat => "채팅 / 명령어 열기",
             Action::ToggleHud => "HUD 숨김 전환",
-            Action::ToggleInventory => "블록 인벤토리",
+            Action::ToggleInventory => "인벤토리",
+            Action::Interact => "차원문 / 주민 / 가축 상호작용",
+            Action::DropItem => "선택한 아이템 버리기",
             Action::ToggleJournal => "탐험 일지",
             Action::TogglePhotoMode => "포토 모드",
             Action::CapturePhoto => "스크린샷 촬영",
@@ -93,6 +99,8 @@ impl Default for ControlsConfig {
         b.insert(Action::OpenChat, "KeyT".into());
         b.insert(Action::ToggleHud, "F1".into());
         b.insert(Action::ToggleInventory, "KeyE".into());
+        b.insert(Action::Interact, "KeyF".into());
+        b.insert(Action::DropItem, "KeyQ".into());
         b.insert(Action::ToggleJournal, "KeyJ".into());
         b.insert(Action::TogglePhotoMode, "F6".into());
         b.insert(Action::CapturePhoto, "F2".into());

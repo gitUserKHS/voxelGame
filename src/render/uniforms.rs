@@ -29,9 +29,11 @@ pub struct FrameUniform {
     pub render_flags_0: [f32; 4],
     /// x = color_mood (0..2), y = bloom_strength, z = cloud_style (0=vol,1=vox,2=off), w = reduce_glare (0/1)
     pub render_flags_1: [f32; 4],
+    /// World position and signed resonance of the one active or charging gateway.
+    pub gate_signal: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<FrameUniform>() == 16 * 4 * 3 + 16 * 11);
+const _: () = assert!(std::mem::size_of::<FrameUniform>() == 16 * 4 * 3 + 16 * 12);
 
 /// 3-Cascade CSM Shadow uniform buffer.
 #[repr(C)]

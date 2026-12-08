@@ -72,7 +72,7 @@ pub fn compute_chunk_light_with_gen(
                     DimensionId::EmberDepths => 0,
                     DimensionId::AetherIsles => 15,
                     DimensionId::Overworld => {
-                        let surf = g.surface_height(center_wx + lx, center_wz + lz);
+                        let surf = g.generated_column(center_wx + lx, center_wz + lz).surface;
                         if center_wy + 63 < surf - 6 {
                             0
                         } else {

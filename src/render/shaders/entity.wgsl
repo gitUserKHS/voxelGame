@@ -93,18 +93,7 @@ fn fs_entity(in: EntityOut) -> FragmentOut {
     let sky_col = frame.sky_zenith_and_fog.rgb;
     let horizon_col = frame.sky_horizon_and_exposure.rgb;
 
-    // Simple 1-tap shadow lookup for entities
-    var csm_vis = 1.0;
-    if frame.render_flags_0.x > 0.5 && daylight > 0.04 {
-        let c_idx = i32(select(1, 0, in.view_depth < shadow.cascade_splits.x));
-        let bias_wp = in.world_pos + n * 0.06;
-        let lclip = shadow.cascade_vp[c_idx] * vec4<f32>(bias_wp, 1.0);
-        let ndc = lclip.xyz / max(lclip.w, 0.0001);
-        let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        let in_bounds = suv.x > 0.002 && suv.x < 0.998 && suv.y > 0.002 && suv.y < 0.998 && ndc.z > 0.0 && ndc.z < 1.0;
-        let tap = textureSampleCompareLevel(shadow_map, shadow_sampler, clamp(suv, vec2<f32>(0.001), vec2<f32>(0.999)), c_idx, clamp(ndc.z - 0.0005, 0.0, 1.0));
-        csm_vis = select(1.0, tap, in_bounds);
-    }
+    let csm_vis = sun_shadow(in.world_pos, n, sun_dir, in.view_depth);
 
     let ndl = max(dot(n, sun_dir), 0.0);
     let direct = (albedo / PI) * sun_col * ndl * csm_vis * smoothstep(-0.02, 0.12, sun_dir.y);

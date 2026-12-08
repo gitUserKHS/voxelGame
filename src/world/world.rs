@@ -1,13 +1,12 @@
 use crate::world::adventure::{apply_landmarks_to_section, LandmarkManifest};
 use crate::world::block::{
-    block_id, has_valid_ground_support, is_flora, is_fluid, is_lava, is_water,
-    is_water_or_waterlogged, needs_support, BlockRegistry,
+    block_id, has_valid_ground_support, is_fluid, is_lava, is_water_or_waterlogged, needs_support,
+    BlockRegistry,
 };
 use crate::world::dimension::DimensionId;
 use crate::world::storage::RegionStorage;
 use crate::world::structures::{
-    apply_procedural_grid_structures, apply_structures_to_section,
-    procedural_village_centers_near, StructureManifest,
+    apply_structures_to_section, village_centers_near, GridStructures, StructureManifest,
 };
 use crate::world::terrain::{TerrainGenerator, TerrainPreset};
 use crate::world::types::{
@@ -123,7 +122,7 @@ impl World {
     pub fn nearby_village_centers(&self, pos: DVec3) -> Vec<IVec3> {
         let mut out = self.village_centers().to_vec();
         let center_i = IVec3::new(pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32);
-        for c in procedural_village_centers_near(&self.generator, center_i, 420) {
+        for c in village_centers_near(&self.generator, self.structures.as_deref(), center_i, 420) {
             if !out.contains(&c) {
                 out.push(c);
             }
@@ -156,11 +155,7 @@ impl World {
         }
 
         // Striped C2ME-style generation lock prevents duplicate worker synthesis on the same coord
-        let stripe = ((coord.x as u64).wrapping_mul(73856093)
-            ^ (coord.y as u64).wrapping_mul(19349663)
-            ^ (coord.z as u64).wrapping_mul(83492791)) as usize
-            & 63;
-        let _guard = self.gen_locks[stripe].lock();
+        let _guard = self.section_lock(coord).lock();
 
         {
             let map = self.sections.read();
@@ -171,7 +166,15 @@ impl World {
 
         let mut loaded = self.storage.as_ref().and_then(|s| s.load_now(coord));
         if loaded.is_none() {
-            let mut gen_sec = self.generator.generate_section(coord);
+            let grid = GridStructures::collect(coord, &self.generator, self.structures.as_deref());
+            let mut gen_sec = self.generator.generate_section_with_clearance(coord, |x, y, z| {
+                grid.reserves_tree(x, y, z)
+                    || self.structures.as_ref().is_some_and(|m| m.reserves_tree(x, y, z))
+                    || self.landmarks.as_ref().is_some_and(|m| m.landmarks.iter().any(|lm| {
+                        lm.anchor.x.abs_diff(x) <= 25 && lm.anchor.z.abs_diff(z) <= 25
+                            && lm.anchor.y.abs_diff(y) <= 32
+                    }))
+            });
             if let Some(manifest) = &self.landmarks {
                 let sec_mut = Arc::make_mut(&mut gen_sec);
                 apply_landmarks_to_section(sec_mut, manifest);
@@ -180,16 +183,43 @@ impl World {
                 let sec_mut = Arc::make_mut(&mut gen_sec);
                 apply_structures_to_section(sec_mut, st_manifest);
             }
-            {
-                let sec_mut = Arc::make_mut(&mut gen_sec);
-                apply_procedural_grid_structures(sec_mut, &self.generator);
-            }
+            grid.stamp(Arc::make_mut(&mut gen_sec));
             loaded = Some(gen_sec);
         }
         let generated = loaded.unwrap();
 
         let mut map = self.sections.write();
         Arc::clone(map.entry(coord).or_insert(generated))
+    }
+
+    fn section_lock(&self, coord: SectionCoord) -> &Mutex<()> {
+        let stripe = ((coord.x as u64).wrapping_mul(73856093)
+            ^ (coord.y as u64).wrapping_mul(19349663)
+            ^ (coord.z as u64).wrapping_mul(83492791)) as usize & 63;
+        &self.gen_locks[stripe]
+    }
+
+    pub(crate) fn save_dirty_section(&self, coord: SectionCoord) -> std::io::Result<bool> {
+        // Serialize disk writes for this coordinate and acquire the snapshot after taking the lock.
+        let _guard = self.section_lock(coord).lock();
+        let Some(section) = self.get_section(coord).filter(|s| s.state == SectionState::Dirty) else {
+            return Ok(false);
+        };
+        let storage = self.storage.as_ref().ok_or_else(|| {
+            std::io::Error::other("world region storage is unavailable")
+        })?;
+        storage.save_now(&section)?;
+        let revision = section.revision;
+        drop(section);
+        self.mark_saved(coord, revision);
+        Ok(true)
+    }
+
+    pub(crate) fn neighborhood_revisions_match(&self, coord: SectionCoord, revisions: &[u64; 27]) -> bool {
+        let map = self.sections.read();
+        neighborhood_coords(coord).zip(revisions).all(|(c, &revision)| {
+            revision == 0 || map.get(&c).is_some_and(|s| s.revision == revision)
+        })
     }
 
     /// Synchronously ensures chunks around `(desired_eye.x, desired_eye.z)` exist and guarantees
@@ -203,30 +233,21 @@ impl World {
     ) -> DVec3 {
         let bx = desired_eye.x.floor() as i32;
         let bz = desired_eye.z.floor() as i32;
-        let csx = floor_div(bx, SECTION_SIZE_I32);
-        let csz = floor_div(bz, SECTION_SIZE_I32);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                for sy in -1..=6 {
-                    let _ = self.ensure_section(SectionCoord::new(csx + dx, sy, csz + dz));
-                }
-            }
-        }
-
         let is_clear_space = |b: BlockId| {
-            b == block_id::AIR
-                || b == block_id::RIFT_PORTAL
-                || b == block_id::AETHER_PORTAL
-                || is_flora(b)
+            !blocks.get(b).collidable
+                && !is_water_or_waterlogged(b)
+                && !is_lava(b)
+                && b != block_id::RIFT_PORTAL
+                && b != block_id::AETHER_PORTAL
         };
 
         let find_column_stand_y = |qx: i32, qz: i32| -> Option<i32> {
             match self.dimension() {
                 DimensionId::EmberDepths => {
                     for wy in 36..=122 {
-                        let b = self.get_block(qx, wy, qz, false);
+                        let b = self.get_block(qx, wy, qz, true);
                         if blocks.get(b).collidable && b != block_id::MAGMA && !is_lava(b) {
-                            let ok = (1..=3).all(|dy| is_clear_space(self.get_block(qx, wy + dy, qz, false)));
+                            let ok = (1..=2).all(|dy| is_clear_space(self.get_block(qx, wy + dy, qz, true)));
                             if ok {
                                 return Some(wy);
                             }
@@ -235,11 +256,14 @@ impl World {
                     None
                 }
                 DimensionId::Overworld | DimensionId::AetherIsles => {
-                    for wy in (SEA_LEVEL - 4..=WORLD_MAX_Y - 6).rev() {
-                        let b = self.get_block(qx, wy, qz, false);
+                    let c = SectionCoord::from_world_block(qx, 0, qz);
+                    let (_, terrain_top) = self.generator.estimate_column_y_range(c.x, c.z);
+                    let start_y = terrain_top.max(desired_eye.y.ceil() as i32).min(WORLD_MAX_Y);
+                    for wy in (SEA_LEVEL - 4..=start_y).rev() {
+                        let b = self.get_block(qx, wy, qz, true);
                         let def = blocks.get(b);
-                        if def.collidable && !def.is_leaf && !is_water(b) && !is_lava(b) {
-                            let ok = (1..=3).all(|dy| is_clear_space(self.get_block(qx, wy + dy, qz, false)));
+                        if def.collidable && !def.is_leaf && b != block_id::MAGMA {
+                            let ok = (1..=2).all(|dy| is_clear_space(self.get_block(qx, wy + dy, qz, true)));
                             if ok {
                                 return Some(wy);
                             }
@@ -257,6 +281,9 @@ impl World {
             'spiral: for r in 1..=6_i32 {
                 for dz in -r..=r {
                     for dx in -r..=r {
+                        if dx.abs() != r && dz.abs() != r {
+                            continue;
+                        }
                         if let Some(sy) = find_column_stand_y(bx + dx, bz + dz) {
                             found = Some((bx + dx, sy, bz + dz));
                             break 'spiral;
@@ -274,31 +301,26 @@ impl World {
             })
         };
 
-        let out_x = if best_x != bx || best_z != bz {
-            best_x as f64 + 0.5
-        } else {
-            desired_eye.x
-        };
-        let out_z = if best_x != bx || best_z != bz {
-            best_z as f64 + 0.5
-        } else {
-            desired_eye.z
-        };
-
-        let is_span_blocked = |eye: f64| -> bool {
+        let is_span_blocked = |x: f64, eye: f64, z: f64| -> bool {
             let feet_y = (eye - eye_height).floor() as i32;
             let head_y = (eye + 0.3).floor() as i32;
-            (feet_y..=head_y).any(|y| {
-                let b = self.get_block(best_x, y, best_z, false);
-                blocks.get(b).collidable || b == block_id::MAGMA || is_lava(b)
-            })
+            for qz in (z - 0.3).floor() as i32..=(z + 0.3).floor() as i32 {
+                for qx in (x - 0.3).floor() as i32..=(x + 0.3).floor() as i32 {
+                    if (feet_y..=head_y).any(|y| !is_clear_space(self.get_block(qx, y, qz, true))) {
+                        return true;
+                    }
+                }
+            }
+            false
         };
 
         let min_safe_eye = stand_y as f64 + 1.05 + eye_height;
         let mut eye_y = match self.dimension() {
             DimensionId::EmberDepths => {
                 // Keep inside the lit cavern (below bedrock ceiling y=122)
-                if prefer_ground || desired_eye.y > 118.0 || desired_eye.y < min_safe_eye || is_span_blocked(desired_eye.y) {
+                if prefer_ground || desired_eye.y > 118.0 || desired_eye.y < min_safe_eye
+                    || is_span_blocked(desired_eye.x, desired_eye.y, desired_eye.z)
+                {
                     min_safe_eye
                 } else {
                     desired_eye.y
@@ -318,9 +340,15 @@ impl World {
             }
         };
 
-        // Verify the exact eye + head span has zero collidable/magma blocks
+        let (out_x, out_z) = if best_x == bx && best_z == bz && !prefer_ground
+            && !is_span_blocked(desired_eye.x, eye_y, desired_eye.z)
+        {
+            (desired_eye.x, desired_eye.z)
+        } else {
+            (best_x as f64 + 0.5, best_z as f64 + 0.5)
+        };
         for _ in 0..24 {
-            if !is_span_blocked(eye_y) {
+            if !is_span_blocked(out_x, eye_y, out_z) {
                 break;
             }
             eye_y += 1.0;
@@ -711,6 +739,14 @@ impl World {
         out
     }
 
+    pub(crate) fn dirty_coords(&self, excluded: &FxHashSet<SectionCoord>, limit: usize) -> Vec<SectionCoord> {
+        self.sections.read().values()
+            .filter(|s| s.state == SectionState::Dirty && !excluded.contains(&s.coord))
+            .take(limit)
+            .map(|s| s.coord)
+            .collect()
+    }
+
     pub fn all_dirty_snapshots(&self) -> Vec<Arc<Section>> {
         let map = self.sections.read();
         map.values()
@@ -735,7 +771,10 @@ impl World {
             }
             let clean =
                 sec.state == SectionState::CpuReady || sec.state == SectionState::GpuReady;
-            if !retained.contains(&coord) && clean && Arc::strong_count(sec) == 1 {
+            if clean && Arc::strong_count(sec) == 1
+                && !retained.contains(&coord)
+                && !neighborhood_coords(coord).any(|c| retained.contains(&c))
+            {
                 to_remove.push(coord);
             }
         }
@@ -767,24 +806,16 @@ impl World {
         }
     }
 
-    /// Ensures the immediate 6 face neighbors (+ above) exist if needed for accurate boundary AO/lighting.
+    /// Pins a one-section halo for AO and lighting. Empty sections only need their own revision.
     pub fn ensure_neighborhood_for_meshing(&self, coord: SectionCoord) -> ChunkNeighborhood {
-        let center = self.ensure_section(coord);
         let mut secs: [Option<Arc<Section>>; 27] = std::array::from_fn(|_| None);
+        let center = self.ensure_section(coord);
+        let empty = center.blocks.iter().all(|&id| id == block_id::AIR);
         secs[13] = Some(center);
-        for dy in -1..=1_i32 {
-            for dz in -1..=1_i32 {
-                for dx in -1..=1_i32 {
-                    if dx == 0 && dy == 0 && dz == 0 {
-                        continue;
-                    }
-                    let c = SectionCoord::new(coord.x + dx, coord.y + dy, coord.z + dz);
-                    let wy = c.y * SECTION_SIZE_I32;
-                    if wy > WORLD_MAX_Y || wy + SECTION_SIZE_I32 - 1 < WORLD_MIN_Y {
-                        continue;
-                    }
-                    let idx = ((dy + 1) * 9 + (dz + 1) * 3 + (dx + 1)) as usize;
-                    secs[idx] = Some(self.ensure_section(c));
+        if !empty {
+            for (slot, c) in secs.iter_mut().zip(neighborhood_coords(coord)) {
+                if c != coord && (WORLD_MIN_Y / SECTION_SIZE_I32..=WORLD_MAX_Y / SECTION_SIZE_I32).contains(&c.y) {
+                    *slot = Some(self.ensure_section(c));
                 }
             }
         }
@@ -793,6 +824,14 @@ impl World {
             sections: secs,
         }
     }
+}
+
+fn neighborhood_coords(c: SectionCoord) -> impl Iterator<Item = SectionCoord> {
+    (-1..=1).flat_map(move |dy| {
+        (-1..=1).flat_map(move |dz| {
+            (-1..=1).map(move |dx| SectionCoord::new(c.x + dx, c.y + dy, c.z + dz))
+        })
+    })
 }
 
 pub struct ChunkNeighborhood {

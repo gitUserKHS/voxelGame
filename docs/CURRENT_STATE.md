@@ -4,7 +4,7 @@ Last updated: 2026-12-08
 
 ## Project Goal
 
-KoaVoxel is a 100% pure Rust Windows voxel sandbox (`wgpu` on Vulkan/DX12 + `WGSL` + `winit` + `egui` + `cpal`). The target is a warm-cinematic, photorealistic voxel landscape with responsive creative building/flying, wide visibility, smooth streaming, and high-FPS play on RTX 4060 8GB-class hardware.
+KoaVoxel is a 100% pure Rust Windows voxel sandbox (`wgpu` on Vulkan/DX12 + `WGSL` + `winit` + `egui` + `cpal`). The target is a warm-cinematic, photorealistic voxel landscape with Creative building and Survival exploration, wide visibility, smooth streaming, and high-FPS play on RTX 4060 8GB-class hardware.
 
 The repository does not bundle Mojang/Minecraft assets, names, code, shader code, resource-pack contents, or seed-compatible generation.
 
@@ -29,29 +29,46 @@ cargo build --release
 .\target\release\koa_voxel.exe --verify-screenshots verify_shots
 ```
 
-Latest verified results (2026-12-08):
-- `cargo test --release`: 26/26 tests in `tests/core_tests.rs` passed (`0.23s`), zero compiler warnings.
-- `cargo build --release`: clean zero-warning Release build.
-- `--verify-screenshots`: exited `0` with zero `wgpu` validation errors, rendering 1684–1799 chunks at 254.9–589.1 FPS (`1.74–8.85 ms`) on NVIDIA GeForce RTX 4060 (Vulkan) across morning (real breakable flora), organic village + waterfall, sunset, night aurora, Ember Depths dimension, Aether Isles dimension, 3D Isometric Inventory UI + flora/buckets, and pitch check.
-- ~20-second normal launch smoke test: `smoke samples=9 notResponding=0 exitedEarly=False`.
+Verified on 2026-12-08.
+
+- `cargo test --release` passed 36 integration tests and one audio mixer test. The release build completed without compiler warnings.
+- `--verify-screenshots` captured fourteen 1600×900 scenes, including world mode selection, the Survival inventory and crafting list, the held sword and a world drop, and the empty Creative hand. The Vulkan run on an RTX 4060 exited cleanly. The log recorded the driver's present-mode warning and zero `wgpu` validation errors.
+- A fresh Survival launch and reload passed 12 window responsiveness checks and closed with exit code 0. The save retained Survival mode, the reload restored walking, and the inventory cleared an unowned hotbar slot. The stereo device initialized normally.
 
 ## Major Implemented Systems
 
+### 플레이 가이드
+
+- **월드 모드**는 생성 화면에서 골라. 크리에이티브에서는 `Space`를 두 번 눌러 비행하고 `E`에서 전체 아이템을 골라 무제한으로 설치할 수 있어. 기존 월드는 크리에이티브로 열려. 서바이벌에서는 빈손으로 시작하고 비행이 잠겨. 좌클릭을 길게 눌러 자원을 캐고, 떨어진 아이템에 다가가면 주워. `Q`로 손에 든 아이템을 하나 버릴 수 있어.
+- **제작**은 서바이벌의 `E` → 제작에서 해. 통나무로 판자를 만들고, 판자로 곡괭이를 만들어. 곡괭이로 캐 얻은 조약돌은 괭이, 검, 도끼, 양동이 재료로 사용해. 핫바 슬롯을 고른 뒤 아이템 목록에서 아이템을 누르면 손에 들어.
+- **농사**는 `E`에서 괭이를 골라 지상 세계의 흙에 우클릭하면 시작할 수 있어. 씨앗을 들고 밭에 심어. 익은 햇곡을 우클릭하면 다시 자라는 밭과 햇곡 3개, 씨앗 1개를 얻어. 가까운 물이나 비가 성장을 빠르게 해. 들풀을 베어서도 씨앗을 얻을 수 있어.
+- **목축**은 햇곡을 들고 양에게 우클릭으로 먹이면 돼. 가까운 두 마리가 먹이를 먹으면 새끼가 태어나고, 자란 양의 양털은 `F`로 거둘 수 있어. 먹이를 준 양과 성장 상태는 월드 저장에 함께 기록돼.
+- **거래**는 주민을 바라보고 `F`나 우클릭으로 열어. 햇곡과 양털을 주화로 바꾸고, 주화로 씨앗과 곡물빵을 살 수 있어. 마을 의뢰는 햇곡과 양털을 함께 받고 일출마다 갱신돼.
+- **전투**는 좌클릭으로 공격하고 검을 든 채 우클릭을 길게 눌러 전방을 방어해. 서바이벌에서는 달리기, 점프, 공격과 방어에 기력이 들고, 곡물빵을 들고 우클릭하면 체력과 기력이 회복돼. 패배하거나 공허에 떨어지면 현재 차원의 시작점에서 다시 일어나.
+- **차원문**은 완성된 입구를 가까이서 바라보고 `F`를 약 1.35초 동안 눌러 열어. 문이 열린 12초 안에 통과하면 돼. 화산 심연과 하늘섬의 차원문은 지상 세계로 돌아가는 길이야. 기본 상호작용 키는 설정에서 바꿀 수 있어.
+
 ### World, Dimensions, Fluids, Random Ticks, Structures, Lighting & Streaming (`src/world/`)
-- 96 append-only `BlockId`s (`0..=95`, keeping `0..=83` save-compatible; adds `MAGMA`, `OBSIDIAN`, `RIFT_PORTAL`, `AETHER_PORTAL`, stepped flowing `WATER_FLOW_1..=7`/`WATER_FALLING`/`LAVA`/`LAVA_FLOW_1..=7`/`LAVA_FALLING`, `BUCKET_EMPTY`/`BUCKET_WATER`/`BUCKET_LAVA`, and 12 real flora voxels `84..=95` `TALL_GRASS`..`PETAL_CARPET`) with 91 texture layers (`0..=90`) and PBR metadata.
+- 100 append-only block IDs include garden soil and three Sungrain growth stages at IDs 96–99. Region storage accepts existing block IDs and writes crop stages as part of the voxel data.
 - **Real Breakable Flora & Support Cascades (`src/world/trees.rs`, `mesher.rs`, `world.rs`)**: All surface grass, wildflowers, ferns, reeds, shrubs, mushrooms, lily pads, kelp, and petal carpets are real stored `BlockId`s (`populate_section_flora`) rather than phantom mesher quads. Breaking ground support (`GRASS`, `WATER`, `SAND`/`CACTUS`) triggers `World::cascade_unsupported_around` so flora and stacked cacti break cleanly without reviving upon ground replacement.
 - **Living World Random Ticks (`src/world/random_tick.rs`)**: Configurable `randomTickSpeed` drives lit `GRASS`/`SAVANNA_GRASS` spreading onto nearby `DIRT` (`dx,dz in -1..=1, dy in -3..=1`), dark covered-grass decay back to `DIRT`, heat-source `ICE` melting, `REED`/`CACTUS`/`KELP` growth, wet moss cobblestone weathering, and mud-to-clay baking.
 - **Authentic Flowing Fluids & Bucket Mechanics (`src/world/fluids.rs`, `mesher.rs`)**: Fluids ignore solid-block break/place (`RaycastMode::SolidOnly`) and are collected/placed with Empty/Water/Lava Buckets. Cellular simulation supports steepest-descent BFS downhill routing, draining, 2×2 infinite water sources, flora washing, and water+lava reactions (`OBSIDIAN`, `COBBLESTONE`, `STONE`).
-- **Noisium / C2ME-inspired fast terrain pipeline (`src/world/terrain.rs`)**: Column-cached `ColumnChunkData` (`11×11` coarse climate bilinear grid), `9×9×9` 3D density trilinear interpolation, direct section slice writes, 14 Earth-inspired biomes, deep-cave floor estimation `(min_surf - 64).min(0)` with underground lava pools, `find_dimension_spawn`, and `locate_nearest_biome`.
-- **Organic Procedural Villages & Varied Structures (`src/world/structures.rs`, `adventure.rs`)**: Villages generate seed-unique branching/curved road networks, water bridges, 7 biome palettes, and non-overlapping street-facing buildings (`VillagePlan`). All standalone structures (`StoneKeep`, `DesertPyramid`, `AlpineWatchtower`, `EmberRiftGate`, `AetherSkyGate`, `EmberCitadel`, `AetherPavilion`) and all 6 landmark archetypes (`adventure.rs`) vary by seed & cardinal rotation, with `locate_nearest_structure` and `384×384` infinite grid placement.
-- Safe spawn guarantee (`World::ensure_safe_spawn_position`): synchronously validates standable solid non-fluid ground and open head clearance, starting fresh worlds in `MovementMode::Walking`.
+- The **terrain generator** uses cached bilinear columns and world-aligned trilinear density grids for terrain, biome lookup, and feature elevations. Surface material checks include the voxel layer above section boundaries. Ember and Aether generation reuse horizontal noise across density layers.
+- Trees use the same root height and full crown reach in every section. Structure and road footprints reserve clearance for entire trees before stamping. Fallen logs require four consecutive supported ground cells. These generation fixes apply when a section is generated.
+- **Village** road centerlines connect to the plaza with one-block elevation steps. Parcels reserve the rotated foundation, roof, and windmill clearance, with paths from entrances to streets. Starter gateways sit outside village bounds. Procedural placement and `/locate` use the same reservations, and Aether pavilions require island ground below the center and corners.
+- `World::ensure_safe_spawn_position` loads sections as ground and body clearance are checked. Fresh worlds start in `MovementMode::Walking`.
 - Padded `34×34×34` skylight + emissive blocklight BFS solver (`compute_chunk_light_with_gen` sealing deep caves from surface skylight leaks) & neighbor-aware greedy mesher (`build_section_mesh_with_world`) rendering ONLY real stored voxels with 4-corner smooth AO + sky/block lighting and waterlogged `KELP`.
-- Background `WorldStreamer` thread pool (`(n-1).clamp(4, 12)` workers, `crossbeam-channel`, 64-way `World::gen_locks` deduplication) with expanded `d2 <= 36` full-depth underground loading (`s_lo <= 0`), eye/below-horizon vertical section prioritization (eliminating cave X-ray), frustum-first + velocity look-ahead ordering, and atomic `KOAV` v1 RLE region storage per dimension.
+- **Streaming** covers the full build height (Y -64 through 319) in nearby columns. Workers generate column metadata, and the frame loop uses cached bounds as they become available. Empty sections skip neighbor generation, lighting, and meshing. CPU eviction retains the neighboring data needed by active meshes, and upload checks the revisions used for lighting and geometry. Fluid, random-tick, command, and neighboring edit rebuilds share the bounded background queue.
+- **Region storage** loads existing `KOAV` v1 sections. Autosave and exit flush serialize writes of the latest dirty revision per section and replace the destination atomically. Failed saves keep the active world's dirty sections available for retry. Unsaved sections use the revised generator, so old and new generated features can meet at region boundaries.
+- **World metadata** stores the Creative or Survival choice at creation. Saves that predate this field load as Creative. Seeds above the TOML signed integer range are stored as decimal strings, and existing integer seeds load directly.
 
 ### Living Voxel Entities, Combat, Chat & Authentic Controls (`src/game/`)
 - **Entity Combat & AI (`src/game/entities.rs`)**: 7 articulated voxel species (`MeadowSheep`, `WoodlandDeer`, `ForestFox`, `SkySongbird`, `Villager`, `EmberWisp`, `StarlightWisp`) with `raycast_entity`, `damage_entity` knockback/hurt-flash/panic flee/topple death animation, mini HP bar below crosshair, `/summon`, and `/kill`.
-- **Chat & Minecraft Commands (`src/game/commands.rs`, `src/app/state.rs`, `src/render/ui.rs`)**: `ScreenState::Chat` (`T` / `/` to open, world keeps ticking while typing, `Tab` autocompletion, command history) supporting `/help`, `/tp` (with `~` relative coords, `spawn`, `village`), `/time`, `/weather`, `/gamemode`/`/fly`, `/give`, `/setblock`, `/fill`, `/summon`, `/kill`, `/locate <structure|biome>`, `/gamerule` (`doDaylightCycle`, `doWeatherCycle`, `doMobSpawning`, `doFluidFlow`, `randomTickSpeed`), `/dimension`, `/seed`, `/spawnpoint`, `/pos`, `/clear`, `/clearchat`.
-- **Minecraft-style Player Controls (`src/game/player.rs`, `src/app/input.rs`)**: Double-tap `Space` flight toggle (`Walking <-> Flying`) with automatic landing on ground contact, `Left Shift` sneaking (smooth `-0.35` crouch offset + ledge edge-guard), fluid swimming & buoyancy, view bobbing + sprint FOV boost, hold-to-break/place repeat timers, `G` time preset cycling, and `F1` HUD hide toggle.
+- The spawn cycle populates villages as players approach their loaded terrain.
+- Living entities resolve body collisions with nearby entities and the local player. Ember wisps approach and strike players. Damage, stamina, guard direction, recovery food, and same-dimension respawn are part of the single-player simulation.
+- `Homestead` stores cultivated plots, managed sheep, health, and trade commissions. The unified `Inventory` stores item counts and hotbar assignments. Existing saved pouch contents migrate into it on load. Drops retain their dimension and motion in the session save and expire after five minutes of active gameplay.
+- **Chat and commands** support `Tab` completion and command history. Creative enables world-editing, item, flight and time-changing commands. Survival supports inspection commands such as `/pos`, `/seed`, `/locate` and `/time query`. `/gamemode` reports the mode saved in world metadata.
+- **Player controls** share crouching with ledge protection, swimming, view bobbing, and sprint FOV. Creative enables double-tap `Space` flight and time presets. Survival adds stamina and the elapsed mining time for the targeted block and selected tool. `F1` hides the HUD.
+- Coordinate arguments must be finite and within ±8,000,000 blocks. `/fill` validates the 4,096-block and 64-section limits before applying its block batch and updating affected lighting, fluids, and dependent plants. The HUD, journal, and `/locate biome` report Overworld biomes only in the Overworld.
 
 ### Photorealistic `wgpu`/WGSL Render Graph (`src/render/`)
 1. **3-Cascade CSM Shadow Maps (`shadow.wgsl`, `entity_shadow.wgsl`)**: Texel-snapped cascades covering both terrain/flora cutouts and living entities.
@@ -60,4 +77,10 @@ Latest verified results (2026-12-08):
 4. **Half-Res 3D Volumetric Clouds (`clouds.wgsl`) & Volumetric God-Rays (`volumetrics.wgsl`)**: Depth-clipped 3D Perlin-Worley clouds at `Y = 215..295` with golden-hour silver lining + boosted 3D CSM-marched volumetric god-ray shafts.
 5. **Translucent Water, Flowing Lava, Portals, Particles & Block Wireframe (`water.wgsl`, `particles.wgsl`, `wireframe.wgsl`)**: Depth-guarded water caustics & ripples, animated molten lava veins & cooling basalt crusts, swirling portals, 384 world-anchored GPU particles, and targeted block wireframe highlight.
 6. **5-Mip Karis Bloom (`bloom.wgsl`)**: Lowered `0.85` HDR bloom threshold for vivid sun/lava/portal glow.
-7. **Final Composite (`composite.wgsl`) + 3D Isometric Icon & Metallic Bucket `egui` UI (`icons.rs`, `ui.rs`) + Procedural Audio (`audio/mod.rs`)**: Exposure + AgX tone mapping + water/lava submersion tint + FXAA, **48×48 software-rendered 3D isometric voxel block & metallic bucket icons** across the 6-column Creative Inventory and 9-slot Hotbar, `F1` HUD toggle, Dimension badge & Journal quick-travel buttons, compass strip, biome banner, and `cpal` procedural audio.
+7. **Final compositing** filters geometry edges before bloom and atmospheric effects, then applies exposure, AgX grading, and submersion tint. The first-person view renders the arm and selected item after compositing and before the HUD. The searchable inventory shares tool, resource, and block icons with the hotbar. Survival HUD shows health, stamina, and mining progress.
+
+### Procedural audio
+
+- The stereo mixer adds differentiated grass, gravel, wood, stone, snow, and water foley, plus cues for impact, defense, digging, harvesting, feeding, trade, and gateway resonance.
+- Weather, daylight, terrain shelter, depth, and dimension shape the ambience. Overworld wildlife, Ember Depths rumble, and Aether Isles wind share a smoothly changing stereo mix with an original procedural bell motif. Immersion damps the mix and nearby active gateways hum.
+- A bounded event queue feeds the fixed voice pool. The output stream supports floating-point and common integer device formats and falls back to silence when the device is unavailable.

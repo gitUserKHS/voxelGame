@@ -110,7 +110,7 @@ fn agx_tonemap(color: vec3<f32>) -> vec3<f32> {
     return clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-fn sample_graded_hdr(uv: vec2<f32>) -> vec3<f32> {
+fn sample_graded_hdr(uv: vec2<f32>, scene: vec3<f32>) -> vec3<f32> {
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let ray_dir = normalize(
         frame.cam_forward.xyz
@@ -120,7 +120,7 @@ fn sample_graded_hdr(uv: vec2<f32>) -> vec3<f32> {
 
     let px = clamp(vec2<i32>(uv * frame.screen_size_and_inv.xy), vec2<i32>(0), vec2<i32>(frame.screen_size_and_inv.xy) - 1);
     let depth = textureLoad(scene_depth, px, 0);
-    var color = textureSampleLevel(hdr_color, linear_sampler, uv, 0.0).rgb;
+    var color = scene;
 
     // Gentle GTAO modulation on opaque terrain
     if depth > 0.00001 {
@@ -191,57 +191,40 @@ fn color_grade(ldr: vec3<f32>, mood: f32) -> vec3<f32> {
     return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-fn post_pixel(uv: vec2<f32>) -> vec3<f32> {
-    let hdr = sample_graded_hdr(uv);
-    let exposure = pow(2.0, frame.sky_horizon_and_exposure.w) * 1.15;
-    let ldr = agx_tonemap(hdr * exposure);
-    return color_grade(ldr, frame.render_flags_1.x);
+fn scene_sample(uv: vec2<f32>) -> vec3<f32> {
+    return textureSampleLevel(hdr_color, linear_sampler, uv, 0.0).rgb;
 }
 
-fn post_pixel_fast(uv: vec2<f32>) -> vec3<f32> {
-    var color = textureSampleLevel(hdr_color, linear_sampler, uv, 0.0).rgb;
-    if frame.render_flags_1.z < 0.5 {
-        let cloud = textureSampleLevel(cloud_tex, linear_sampler, uv, 0.0);
-        color = color * cloud.a + cloud.rgb;
+fn scene_luma(color: vec3<f32>) -> f32 {
+    return log2(1.0 + dot(max(color, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722)));
+}
+
+fn filter_scene_edge(uv: vec2<f32>) -> vec3<f32> {
+    let inv = frame.screen_size_and_inv.zw;
+    let c = scene_sample(uv);
+    let lc = scene_luma(c);
+    let ln = scene_luma(scene_sample(uv - vec2<f32>(0.0, inv.y)));
+    let ls = scene_luma(scene_sample(uv + vec2<f32>(0.0, inv.y)));
+    let lw = scene_luma(scene_sample(uv - vec2<f32>(inv.x, 0.0)));
+    let le = scene_luma(scene_sample(uv + vec2<f32>(inv.x, 0.0)));
+    let low = min(lc, min(min(ln, ls), min(lw, le)));
+    let high = max(lc, max(max(ln, ls), max(lw, le)));
+    if high - low < max(0.045, high * 0.12) {
+        return c;
     }
-    let exposure = pow(2.0, frame.sky_horizon_and_exposure.w) * 1.15;
-    let ldr = agx_tonemap(color * exposure);
-    return color_grade(ldr, frame.render_flags_1.x);
-}
-
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    return pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
+    let tangent = vec2<f32>(ln - ls, le - lw);
+    let step_uv = tangent / max(max(abs(tangent.x), abs(tangent.y)), 0.0001) * inv * 0.72;
+    let neighbors = (scene_sample(uv - step_uv) + scene_sample(uv + step_uv)) * 0.5;
+    return mix(c, neighbors, 0.36);
 }
 
 @fragment
 fn fs_composite(in: FullscreenOut) -> @location(0) vec4<f32> {
-    let inv = frame.screen_size_and_inv.zw;
-
-    let c = post_pixel(in.uv);
-    let n = post_pixel_fast(in.uv + vec2<f32>(0.0, -inv.y));
-    let s = post_pixel_fast(in.uv + vec2<f32>(0.0,  inv.y));
-    let w = post_pixel_fast(in.uv + vec2<f32>(-inv.x, 0.0));
-    let e = post_pixel_fast(in.uv + vec2<f32>( inv.x, 0.0));
-
-    let lc = dot(c, vec3<f32>(0.299, 0.587, 0.114));
-    let ln = dot(n, vec3<f32>(0.299, 0.587, 0.114));
-    let ls = dot(s, vec3<f32>(0.299, 0.587, 0.114));
-    let lw = dot(w, vec3<f32>(0.299, 0.587, 0.114));
-    let le = dot(e, vec3<f32>(0.299, 0.587, 0.114));
-
-    let l_min = min(lc, min(min(ln, ls), min(lw, le)));
-    let l_max = max(lc, max(max(ln, ls), max(lw, le)));
-    let contrast = l_max - l_min;
-
-    var final_col = c;
-    if contrast > max(0.06, l_max * 0.14) {
-        let dir = vec2<f32>(-((ln + ls) * 0.5 - lc), (lw + le) * 0.5 - lc);
-        let dir_n = clamp(dir / max(max(abs(dir.x), abs(dir.y)), 1e-4), vec2<f32>(-1.5), vec2<f32>(1.5)) * inv * 0.75;
-        let s1 = post_pixel_fast(clamp(in.uv - dir_n, vec2<f32>(0.001), vec2<f32>(0.999)));
-        let s2 = post_pixel_fast(clamp(in.uv + dir_n, vec2<f32>(0.001), vec2<f32>(0.999)));
-        final_col = mix(c, (s1 + s2) * 0.5, 0.45);
-    }
-
+    // Filter the scene once before all optical effects so AA cannot darken bright halos.
+    let scene = filter_scene_edge(in.uv);
+    let hdr = sample_graded_hdr(in.uv, scene);
+    let exposure = pow(2.0, frame.sky_horizon_and_exposure.w) * 1.15;
+    var final_col = color_grade(agx_tonemap(hdr * exposure), frame.render_flags_1.x);
     // Gentle cinematic vignette
     let vig = 1.0 - smoothstep(0.45, 1.35, length(in.uv - vec2<f32>(0.5))) * 0.14;
     final_col *= vig;

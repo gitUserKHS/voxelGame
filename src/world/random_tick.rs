@@ -3,33 +3,10 @@ use crate::world::block::{
 };
 use crate::world::fluids::FluidSimulator;
 use crate::world::types::{
-    pos_mod, DVec3, IVec3, SectionCoord, SECTION_SIZE_I32, WORLD_MAX_Y, WORLD_MIN_Y,
+    DVec3, IVec3, SectionCoord, SECTION_SIZE_I32, WORLD_MAX_Y, WORLD_MIN_Y,
 };
 use crate::world::world::World;
 use rustc_hash::FxHashSet;
-
-#[inline]
-fn mark_touched_with_borders(touched: &mut FxHashSet<SectionCoord>, p: IVec3, c: SectionCoord) {
-    touched.insert(c);
-    let lx = pos_mod(p.x, SECTION_SIZE_I32);
-    let ly = pos_mod(p.y, SECTION_SIZE_I32);
-    let lz = pos_mod(p.z, SECTION_SIZE_I32);
-    if lx == 0 {
-        touched.insert(SectionCoord::new(c.x - 1, c.y, c.z));
-    } else if lx == SECTION_SIZE_I32 - 1 {
-        touched.insert(SectionCoord::new(c.x + 1, c.y, c.z));
-    }
-    if ly == 0 {
-        touched.insert(SectionCoord::new(c.x, c.y - 1, c.z));
-    } else if ly == SECTION_SIZE_I32 - 1 {
-        touched.insert(SectionCoord::new(c.x, c.y + 1, c.z));
-    }
-    if lz == 0 {
-        touched.insert(SectionCoord::new(c.x, c.y, c.z - 1));
-    } else if lz == SECTION_SIZE_I32 - 1 {
-        touched.insert(SectionCoord::new(c.x, c.y, c.z + 1));
-    }
-}
 
 /// Minecraft-inspired random-tick world simulation engine:
 /// - Grass / Savanna Grass spreads onto lit adjacent Dirt (`dx,dz in -1..=1`, `dy in -3..=1`)
@@ -166,8 +143,8 @@ impl RandomTicker {
             block_id::GRASS | block_id::SAVANNA_GRASS => {
                 let above = world.get_block(pos.x, pos.y + 1, pos.z, false);
                 if blocks.get(above).opaque || is_fluid(above) {
-                    if let Some(c) = world.set_block(pos.x, pos.y, pos.z, block_id::DIRT) {
-                        mark_touched_with_borders(touched, pos, c);
+                    if world.set_block(pos.x, pos.y, pos.z, block_id::DIRT).is_some() {
+                        touched.extend(SectionCoord::mesh_dependents(pos));
                     }
                     return;
                 }
@@ -191,8 +168,8 @@ impl RandomTicker {
                     if world.get_block(tp.x, tp.y, tp.z, false) == block_id::DIRT {
                         let t_above = world.get_block(tp.x, tp.y + 1, tp.z, false);
                         if !blocks.get(t_above).opaque && !is_fluid(t_above) {
-                            if let Some(c) = world.set_block(tp.x, tp.y, tp.z, id) {
-                                mark_touched_with_borders(touched, tp, c);
+                            if world.set_block(tp.x, tp.y, tp.z, id).is_some() {
+                                touched.extend(SectionCoord::mesh_dependents(tp));
                             }
                         }
                     }
@@ -201,8 +178,8 @@ impl RandomTicker {
 
             block_id::ICE => {
                 if has_nearby_light(world, blocks, pos, 3, 12) {
-                    if let Some(c) = world.set_block(pos.x, pos.y, pos.z, block_id::WATER) {
-                        mark_touched_with_borders(touched, pos, c);
+                    if world.set_block(pos.x, pos.y, pos.z, block_id::WATER).is_some() {
+                        touched.extend(SectionCoord::mesh_dependents(pos));
                         fluids.notify_neighbors(pos, world);
                     }
                 }
@@ -225,8 +202,8 @@ impl RandomTicker {
                         });
                         if near_water {
                             let gp = IVec3::new(pos.x, pos.y + 1, pos.z);
-                            if let Some(c) = world.set_block(gp.x, gp.y, gp.z, block_id::REED) {
-                                mark_touched_with_borders(touched, gp, c);
+                            if world.set_block(gp.x, gp.y, gp.z, block_id::REED).is_some() {
+                                touched.extend(SectionCoord::mesh_dependents(gp));
                             }
                         }
                     }
@@ -249,8 +226,8 @@ impl RandomTicker {
                         });
                         if side_clear {
                             let gp = IVec3::new(pos.x, pos.y + 1, pos.z);
-                            if let Some(c) = world.set_block(gp.x, gp.y, gp.z, block_id::CACTUS) {
-                                mark_touched_with_borders(touched, gp, c);
+                            if world.set_block(gp.x, gp.y, gp.z, block_id::CACTUS).is_some() {
+                                touched.extend(SectionCoord::mesh_dependents(gp));
                             }
                         }
                     }
@@ -270,8 +247,8 @@ impl RandomTicker {
                     }
                     if height < 5 {
                         let gp = IVec3::new(pos.x, pos.y + 1, pos.z);
-                        if let Some(c) = world.set_block(gp.x, gp.y, gp.z, block_id::KELP) {
-                            mark_touched_with_borders(touched, gp, c);
+                        if world.set_block(gp.x, gp.y, gp.z, block_id::KELP).is_some() {
+                            touched.extend(SectionCoord::mesh_dependents(gp));
                         }
                     }
                 }
@@ -289,8 +266,8 @@ impl RandomTicker {
                         let (dx, dz) = dirs[self.next_range(4) as usize];
                         let tp = IVec3::new(pos.x + dx, pos.y, pos.z + dz);
                         if world.get_block(tp.x, tp.y, tp.z, false) == block_id::COBBLESTONE {
-                            if let Some(c) = world.set_block(tp.x, tp.y, tp.z, block_id::MOSS_BRICK) {
-                                mark_touched_with_borders(touched, tp, c);
+                            if world.set_block(tp.x, tp.y, tp.z, block_id::MOSS_BRICK).is_some() {
+                                touched.extend(SectionCoord::mesh_dependents(tp));
                             }
                         }
                     }
@@ -305,8 +282,8 @@ impl RandomTicker {
                         is_lava(b) || b == block_id::MAGMA
                     });
                 if hot && self.next_range(4) == 0 {
-                    if let Some(c) = world.set_block(pos.x, pos.y, pos.z, block_id::CLAY) {
-                        mark_touched_with_borders(touched, pos, c);
+                    if world.set_block(pos.x, pos.y, pos.z, block_id::CLAY).is_some() {
+                        touched.extend(SectionCoord::mesh_dependents(pos));
                     }
                 }
             }

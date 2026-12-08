@@ -125,6 +125,8 @@ fn fs_sky(in: SkyOut) -> SkyFragOut {
     // Warm apricot/coral/gold golden-hour twilight band toward the sun
     let sunset_fwd = pow(sun_dot, 3.2);
     sky += vec3<f32>(1.0, 0.36, 0.14) * twilight * horizon_band * (0.22 + sunset_fwd * 0.72);
+    let dusk_upper = exp(-pow((ray_dir.y - 0.24) * 3.8, 2.0));
+    sky += vec3<f32>(0.31, 0.12, 0.31) * twilight * dusk_upper * (0.36 + sunset_fwd * 0.30);
 
     // Overcast storm blend
     let overcast_col = mix(vec3<f32>(0.24, 0.30, 0.38), vec3<f32>(0.34, 0.40, 0.48), upward);
@@ -134,9 +136,10 @@ fn fs_sky(in: SkyOut) -> SkyFragOut {
     let sun_vis = smoothstep(-0.04, 0.10, sun_lift);
     let sun_disk = smoothstep(0.99945, 0.99985, sun_dot) * sun_vis;
     let sun_aureole = pow(sun_dot, 48.0) * sun_vis;
+    let forward_haze = pow(sun_dot, 13.0) * sun_vis * (1.0 - smoothstep(0.12, 0.53, sun_lift));
     let sun_col = mix(vec3<f32>(1.0, 0.46, 0.20), vec3<f32>(1.0, 0.95, 0.84), smoothstep(0.02, 0.55, sun_lift));
     let weather_trans = mix(1.0, 0.28, overcast);
-    sky += sun_col * (sun_disk * 7.5 + sun_aureole * 0.42) * weather_trans;
+    sky += sun_col * (sun_disk * 8.2 + sun_aureole * 0.57 + forward_haze * 0.20) * weather_trans;
 
     // World-space moon & soft halo
     let moon_vis = night * smoothstep(-0.02, 0.12, moon_dir.y);

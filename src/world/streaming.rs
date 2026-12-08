@@ -1,46 +1,46 @@
 use crate::world::block::BlockRegistry;
 use crate::world::mesher::{build_section_mesh_with_world, SectionMesh};
-use crate::world::types::{
-    floor_div, Section, SectionCoord, SectionState, SECTION_SIZE_I32, WORLD_MAX_Y, WORLD_MIN_Y,
-};
+use crate::world::types::{floor_div, SectionCoord, SEA_LEVEL, SECTION_SIZE_I32, WORLD_MAX_Y, WORLD_MIN_Y};
 use crate::world::world::World;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 pub struct MeshResult {
     pub coord: SectionCoord,
     pub mesh: SectionMesh,
+    revisions: [u64; 27],
 }
 
 enum WorkerTask {
-    BuildMesh {
-        coord: SectionCoord,
-        min_rev: u64,
-    },
-    SaveSection(Arc<Section>),
+    BuildMesh(SectionCoord),
+    SaveSection(SectionCoord),
 }
 
 pub struct WorldStreamer {
     task_tx: Option<Sender<WorkerTask>>,
     mesh_rx: Receiver<MeshResult>,
-    save_rx: Receiver<(SectionCoord, u64, bool)>,
+    save_rx: Receiver<SectionCoord>,
     shutdown: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
     in_flight: FxHashSet<SectionCoord>,
+    rebuild_pending: FxHashSet<SectionCoord>,
+    saving: FxHashSet<SectionCoord>,
     wanted: FxHashSet<SectionCoord>,
     keep_wanted: FxHashSet<SectionCoord>,
     col_y_cache: FxHashMap<(i32, i32), (i32, i32)>,
     continuous_loaded_radius: f32,
+    last_prune: Instant,
 }
 
 impl WorldStreamer {
     pub fn new(world: Arc<World>, blocks: Arc<BlockRegistry>) -> Self {
         let (task_tx, task_rx) = unbounded::<WorkerTask>();
         let (mesh_tx, mesh_rx) = unbounded::<MeshResult>();
-        let (save_tx, save_rx) = unbounded::<(SectionCoord, u64, bool)>();
+        let (save_tx, save_rx) = unbounded::<SectionCoord>();
         let shutdown = Arc::new(AtomicBool::new(false));
 
         let num_threads = std::thread::available_parallelism()
@@ -67,24 +67,19 @@ impl WorldStreamer {
                             break;
                         }
                         match task {
-                            WorkerTask::BuildMesh { coord, min_rev } => {
+                            WorkerTask::BuildMesh(coord) => {
                                 let nb = w.ensure_neighborhood_for_meshing(coord);
-                                let rev = nb.center_section().map(|s| s.revision).unwrap_or(0);
-                                if rev >= min_rev {
-                                    let mesh = build_section_mesh_with_world(&nb, &b, Some(w.generator()));
-                                    let _ = m_tx.send(MeshResult { coord, mesh });
-                                }
+                                let revisions = std::array::from_fn(|i| {
+                                    nb.sections[i].as_ref().map_or(0, |s| s.revision)
+                                });
+                                let mesh = build_section_mesh_with_world(&nb, &b, Some(w.generator()));
+                                let _ = m_tx.send(MeshResult { coord, mesh, revisions });
                             }
-                            WorkerTask::SaveSection(sec) => {
-                                let ok = if let Some(storage) = w.storage() {
-                                    storage.save_now(&sec).is_ok()
-                                } else {
-                                    true
-                                };
-                                if ok {
-                                    w.mark_saved(sec.coord, sec.revision);
+                            WorkerTask::SaveSection(coord) => {
+                                if let Err(err) = w.save_dirty_section(coord) {
+                                    log::error!("Could not save region {coord}: {err}");
                                 }
-                                let _ = s_tx.send((sec.coord, sec.revision, ok));
+                                let _ = s_tx.send(coord);
                             }
                         }
                     }
@@ -100,10 +95,13 @@ impl WorldStreamer {
             shutdown,
             workers,
             in_flight: FxHashSet::default(),
+            rebuild_pending: FxHashSet::default(),
+            saving: FxHashSet::default(),
             wanted: FxHashSet::default(),
             keep_wanted: FxHashSet::default(),
             col_y_cache: FxHashMap::default(),
             continuous_loaded_radius: 64.0,
+            last_prune: Instant::now(),
         }
     }
 
@@ -116,8 +114,10 @@ impl WorldStreamer {
         uploaded_revs: &FxHashMap<SectionCoord, u64>,
         world: &World,
     ) {
-        let min_sy = (WORLD_MIN_Y / SECTION_SIZE_I32).max(-2);
-        let max_sy = (WORLD_MAX_Y / SECTION_SIZE_I32).min(7);
+        let min_sy = WORLD_MIN_Y / SECTION_SIZE_I32;
+        let max_sy = WORLD_MAX_Y / SECTION_SIZE_I32;
+        let radius_xz = radius_xz.max(1);
+        let center_sy = center.y.clamp(min_sy, max_sy);
 
         if self.col_y_cache.len() > 4096 {
             self.col_y_cache.clear();
@@ -138,7 +138,9 @@ impl WorldStreamer {
         let keep_r = radius_xz + 1;
         let gen = world.generator();
         let mut ring_counts = vec![(0u32, 0u32); (radius_xz.max(1) + 1) as usize];
-        let mut desired: Vec<(f32, SectionCoord, u64)> = Vec::new();
+        let mut desired: Vec<(f32, SectionCoord)> = Vec::new();
+        let max_queue = self.workers.len() * 2;
+        let slots = max_queue.saturating_sub(self.in_flight.len());
 
         for dz in -keep_r..=keep_r {
             for dx in -keep_r..=keep_r {
@@ -153,15 +155,19 @@ impl WorldStreamer {
                 let (col_min_sy, col_max_sy) = if d2 <= 36 {
                     (min_sy, max_sy)
                 } else {
-                    let (y_lo, y_hi) = *self
-                        .col_y_cache
-                        .entry((sx, sz))
-                        .or_insert_with(|| gen.estimate_column_y_range(sx, sz));
+                    let (y_lo, y_hi) = if let Some(&range) = self.col_y_cache.get(&(sx, sz)) {
+                        range
+                    } else if let Some(range) = gen.cached_column_y_range(sx, sz) {
+                        self.col_y_cache.insert((sx, sz), range);
+                        range
+                    } else {
+                        // Workers generate the column metadata. Use a provisional band until then.
+                        (WORLD_MIN_Y, SEA_LEVEL + 36)
+                    };
                     let s_lo = floor_div(y_lo, SECTION_SIZE_I32).clamp(min_sy, 0);
                     let s_hi = floor_div(y_hi, SECTION_SIZE_I32).clamp(min_sy, max_sy);
-                    // Also keep player's current subterranean band if underground
-                    if center.y < s_lo && d2 <= 49 {
-                        (center.y.saturating_sub(1).max(min_sy), s_hi)
+                    if d2 <= 49 {
+                        (s_lo.min(center_sy - 1).max(min_sy), s_hi.max(center_sy + 1).min(max_sy))
                     } else {
                         (s_lo, s_hi)
                     }
@@ -195,21 +201,19 @@ impl WorldStreamer {
                         ring_counts[ring_idx].1 += 1;
                     }
 
-                    let world_rev = world.revision_of(c).unwrap_or(0);
-                    let needs_build = match gpu_rev {
-                        None => true,
-                        Some(gr) => world_rev > gr,
-                    };
-                    if needs_build && !self.in_flight.contains(&c) {
+                    if slots > 0 && !self.in_flight.contains(&c) && (
+                        self.rebuild_pending.contains(&c)
+                            || gpu_rev.is_none_or(|gr| world.revision_of(c).is_some_and(|rev| rev > gr))
+                    ) {
                         // Load eye-level & underground sections before canopy/sky sections so caves never flicker/X-ray
-                        let vert_pen = ((sy - center.y).abs() as f32) * 0.45
-                            + if sy > center.y { 0.85 } else { 0.0 };
+                        let vert_pen = ((sy - center_sy).abs() as f32) * 0.45
+                            + if sy > center_sy { 0.85 } else { 0.0 };
                         let score = if r <= 2.2 {
                             -20.0 + r + vert_pen * 0.5
                         } else {
                             r_look - dot_fwd * 2.4 + vert_pen
                         };
-                        desired.push((score, c, world_rev));
+                        desired.push((score, c));
                     }
                 }
             }
@@ -232,16 +236,26 @@ impl WorldStreamer {
             }
         }
         self.continuous_loaded_radius =
-            (loaded_rings * SECTION_SIZE_I32 as f32).clamp(56.0, (radius_xz * SECTION_SIZE_I32) as f32);
+            (loaded_rings * SECTION_SIZE_I32 as f32)
+                .max(56.0)
+                .min((radius_xz * SECTION_SIZE_I32) as f32);
 
-        let max_queue = (self.workers.len() * 6).clamp(32, 72);
-        let slots = max_queue.saturating_sub(self.in_flight.len());
+        self.rebuild_pending.retain(|c| self.keep_wanted.contains(c));
         if slots > 0 && !desired.is_empty() {
-            desired.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let by_priority = |a: &(f32, SectionCoord), b: &(f32, SectionCoord)| {
+                a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+            };
+            if desired.len() > slots {
+                desired.select_nth_unstable_by(slots, by_priority);
+                desired.truncate(slots);
+            }
+            desired.sort_unstable_by(by_priority);
             if let Some(tx) = &self.task_tx {
-                for (_, coord, min_rev) in desired.into_iter().take(slots) {
-                    self.in_flight.insert(coord);
-                    let _ = tx.send(WorkerTask::BuildMesh { coord, min_rev });
+                for (_, coord) in desired {
+                    if tx.send(WorkerTask::BuildMesh(coord)).is_ok() {
+                        self.in_flight.insert(coord);
+                        self.rebuild_pending.remove(&coord);
+                    }
                 }
             }
         }
@@ -263,11 +277,14 @@ impl WorldStreamer {
         self.in_flight.len()
     }
 
-    pub fn request_rebuild(&mut self, coord: SectionCoord, min_rev: u64) {
-        if let Some(tx) = &self.task_tx {
-            if self.in_flight.insert(coord) {
-                let _ = tx.send(WorkerTask::BuildMesh { coord, min_rev });
-            }
+    pub fn request_rebuild(&mut self, coord: SectionCoord) {
+        self.rebuild_pending.insert(coord);
+    }
+
+    pub fn prune_cpu_sections(&mut self, world: &World) {
+        if self.last_prune.elapsed() >= Duration::from_millis(120) {
+            world.unload_clean_sections_except(&self.keep_wanted, 256);
+            self.last_prune = Instant::now();
         }
     }
 
@@ -277,13 +294,19 @@ impl WorldStreamer {
         build_section_mesh_with_world(&nb, blocks, Some(world.generator()))
     }
 
-    pub fn poll_meshes(&mut self, max_per_frame: usize) -> Vec<MeshResult> {
+    pub fn poll_meshes(&mut self, world: &World, max_per_frame: usize) -> Vec<MeshResult> {
         let mut out = Vec::new();
         while out.len() < max_per_frame {
             match self.mesh_rx.try_recv() {
                 Ok(res) => {
                     self.in_flight.remove(&res.coord);
-                    out.push(res);
+                    if self.keep_wanted.contains(&res.coord) {
+                        if world.neighborhood_revisions_match(res.coord, &res.revisions) {
+                            out.push(res);
+                        } else {
+                            self.rebuild_pending.insert(res.coord);
+                        }
+                    }
                 }
                 Err(_) => break,
             }
@@ -291,39 +314,29 @@ impl WorldStreamer {
         out
     }
 
-    pub fn enqueue_dirty_saves(&self, world: &World, max_count: usize) -> usize {
-        let dirty = world.dirty_section_snapshots(max_count);
-        let count = dirty.len();
+    pub fn enqueue_dirty_saves(&mut self, world: &World, max_count: usize) {
+        while let Ok(coord) = self.save_rx.try_recv() {
+            self.saving.remove(&coord);
+        }
         if let Some(tx) = &self.task_tx {
-            for sec in dirty {
-                if sec.state == SectionState::Dirty {
-                    let _ = tx.send(WorkerTask::SaveSection(sec));
+            let slots = max_count.saturating_sub(self.saving.len());
+            for coord in world.dirty_coords(&self.saving, slots) {
+                if tx.send(WorkerTask::SaveSection(coord)).is_ok() {
+                    self.saving.insert(coord);
                 }
             }
         }
-        count
     }
 
-    pub fn flush_all_dirty_sync(&self, world: &World) -> usize {
-        let dirty = world.all_dirty_snapshots();
-        let mut saved = 0;
-        if let Some(storage) = world.storage() {
-            for sec in dirty {
-                if storage.save_now(&sec).is_ok() {
-                    world.mark_saved(sec.coord, sec.revision);
-                    saved += 1;
-                }
+    pub fn flush_all_dirty_sync(&self, world: &World) -> bool {
+        let mut ok = true;
+        for coord in world.dirty_coords(&FxHashSet::default(), usize::MAX) {
+            if let Err(err) = world.save_dirty_section(coord) {
+                log::error!("Could not save region {coord}: {err}");
+                ok = false;
             }
         }
-        saved
-    }
-
-    pub fn drain_save_acks(&self) -> Vec<(SectionCoord, u64, bool)> {
-        let mut out = Vec::new();
-        while let Ok(ack) = self.save_rx.try_recv() {
-            out.push(ack);
-        }
-        out
+        ok
     }
 }
 

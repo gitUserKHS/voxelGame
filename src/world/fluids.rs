@@ -3,7 +3,7 @@ use crate::world::block::{
     is_water_source, is_waterlogged, lava_block_for_level, water_block_for_level, BlockRegistry,
 };
 use crate::world::dimension::DimensionId;
-use crate::world::types::{pos_mod, BlockId, IVec3, SectionCoord, SECTION_SIZE_I32, WORLD_MAX_Y, WORLD_MIN_Y};
+use crate::world::types::{BlockId, IVec3, SectionCoord, WORLD_MAX_Y, WORLD_MIN_Y};
 use crate::world::world::World;
 use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
@@ -157,26 +157,8 @@ impl FluidSimulator {
         if cur == new_id {
             return false;
         }
-        if let Some(c) = world.set_block(p.x, p.y, p.z, new_id) {
-            touched.insert(c);
-            let lx = pos_mod(p.x, SECTION_SIZE_I32);
-            let ly = pos_mod(p.y, SECTION_SIZE_I32);
-            let lz = pos_mod(p.z, SECTION_SIZE_I32);
-            if lx == 0 {
-                touched.insert(SectionCoord::new(c.x - 1, c.y, c.z));
-            } else if lx == SECTION_SIZE_I32 - 1 {
-                touched.insert(SectionCoord::new(c.x + 1, c.y, c.z));
-            }
-            if ly == 0 {
-                touched.insert(SectionCoord::new(c.x, c.y - 1, c.z));
-            } else if ly == SECTION_SIZE_I32 - 1 {
-                touched.insert(SectionCoord::new(c.x, c.y + 1, c.z));
-            }
-            if lz == 0 {
-                touched.insert(SectionCoord::new(c.x, c.y, c.z - 1));
-            } else if lz == SECTION_SIZE_I32 - 1 {
-                touched.insert(SectionCoord::new(c.x, c.y, c.z + 1));
-            }
+        if world.set_block(p.x, p.y, p.z, new_id).is_some() {
+            touched.extend(SectionCoord::mesh_dependents(p));
             true
         } else {
             false

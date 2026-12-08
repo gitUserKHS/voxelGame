@@ -104,7 +104,11 @@ pub mod block_id {
     pub const LILY_PAD: BlockId = 93;
     pub const KELP: BlockId = 94;
     pub const PETAL_CARPET: BlockId = 95;
-    pub const BLOCK_COUNT: usize = 96;
+    pub const GARDEN_SOIL: BlockId = 96;
+    pub const SUNGRAIN_SEEDLING: BlockId = 97;
+    pub const SUNGRAIN_GREEN: BlockId = 98;
+    pub const SUNGRAIN_RIPE: BlockId = 99;
+    pub const BLOCK_COUNT: usize = 100;
 }
 
 pub mod tex_layer {
@@ -217,7 +221,11 @@ pub const fn is_bucket(id: BlockId) -> bool {
 
 #[inline]
 pub const fn is_flora(id: BlockId) -> bool {
-    id >= block_id::TALL_GRASS && id <= block_id::PETAL_CARPET
+    (id >= block_id::TALL_GRASS && id <= block_id::PETAL_CARPET) || is_sungrain(id)
+}
+
+pub const fn is_sungrain(id: BlockId) -> bool {
+    id >= block_id::SUNGRAIN_SEEDLING && id <= block_id::SUNGRAIN_RIPE
 }
 
 #[inline]
@@ -249,6 +257,7 @@ pub const fn needs_support(id: BlockId) -> bool {
 
 pub fn has_valid_ground_support(id: BlockId, below: BlockId) -> bool {
     match id {
+        block_id::SUNGRAIN_SEEDLING..=block_id::SUNGRAIN_RIPE => below == block_id::GARDEN_SOIL,
         block_id::TALL_GRASS
         | block_id::WILDFLOWER_GOLD
         | block_id::WILDFLOWER_BLUE
@@ -363,6 +372,10 @@ pub const fn is_adventure_decoration(id: BlockId) -> bool {
 pub const fn is_placeable(id: BlockId) -> bool {
     id != block_id::AIR
         && id != block_id::BEDROCK
+        && id != block_id::RIFT_PORTAL
+        && id != block_id::AETHER_PORTAL
+        && id != block_id::GARDEN_SOIL
+        && !is_sungrain(id)
         && !is_fluid(id)
         && (id as usize) < block_id::BLOCK_COUNT
 }
@@ -1772,8 +1785,8 @@ impl BlockRegistry {
             roughness: 0.12,
             metallic: 0.0,
             specular: 0.90,
-            emission: 3.8,
-            light_level: 12,
+            emission: 0.0,
+            light_level: 0,
             top_layer: tex_layer::RIFT_PORTAL,
             side_layer: tex_layer::RIFT_PORTAL,
             bottom_layer: tex_layer::RIFT_PORTAL,
@@ -1794,8 +1807,8 @@ impl BlockRegistry {
             roughness: 0.10,
             metallic: 0.0,
             specular: 0.92,
-            emission: 3.8,
-            light_level: 12,
+            emission: 0.0,
+            light_level: 0,
             top_layer: tex_layer::AETHER_PORTAL,
             side_layer: tex_layer::AETHER_PORTAL,
             bottom_layer: tex_layer::AETHER_PORTAL,
@@ -1983,6 +1996,23 @@ impl BlockRegistry {
             });
         }
 
+        drop(push);
+        blocks.push(BlockDefinition {
+            id: GARDEN_SOIL, name: "garden_soil", display_ko: "고른 밭흙", display_en: "Garden Soil",
+            swatch_rgb: [105, 65, 40],
+            ..blocks[DIRT as usize].clone()
+        });
+        for (id, name, ko, en, texture, swatch) in [
+            (SUNGRAIN_SEEDLING, "sungrain_seedling", "햇곡 싹", "Sungrain Sprout", FLORA_TALL_GRASS, [111, 170, 76]),
+            (SUNGRAIN_GREEN, "sungrain_green", "자라는 햇곡", "Young Sungrain", FLORA_REED, [154, 174, 82]),
+            (SUNGRAIN_RIPE, "sungrain_ripe", "익은 햇곡", "Ripe Sungrain", FLORA_SAVANNA_GRASS, [225, 184, 89]),
+        ] {
+            blocks.push(BlockDefinition {
+                id, name, display_ko: ko, display_en: en, swatch_rgb: swatch,
+                top_layer: texture, side_layer: texture, bottom_layer: texture,
+                ..blocks[TALL_GRASS as usize].clone()
+            });
+        }
         Self { blocks }
     }
 

@@ -4,11 +4,13 @@ use crate::app::state::ScreenState;
 use crate::app::world_catalog::WorldMeta;
 use crate::game::clock::WorldClock;
 use crate::game::commands::{ChatState, ChatTone};
+use crate::game::homestead::{Homestead, MAX_HEALTH, MAX_STAMINA, OFFERS};
+use crate::game::items::{self, item, ItemCategory, ItemDefinition, WorldMode, EQUIPMENT_AND_RESOURCES, RECIPES};
 use crate::game::photo::PhotoModeState;
 use crate::game::player::{HotbarState, MovementMode};
 use crate::game::weather::{WeatherController, WeatherPhase, WeatherSample};
 use crate::world::adventure::JournalState;
-use crate::world::block::{BlockCategory, BlockRegistry};
+use crate::world::block::{block_id, BlockRegistry};
 use crate::world::dimension::DimensionId;
 use crate::world::terrain::{Biome, TerrainPreset};
 use crate::world::types::DVec3;
@@ -23,11 +25,13 @@ pub enum UiCommand {
     SaveAndReturnTitle,
     SaveAndQuit,
     SwitchWorld(String),
-    SwitchDimension(DimensionId),
+    Craft(usize),
+    Trade(usize),
     CreateWorld {
         name: String,
         seed: String,
         preset: TerrainPreset,
+        mode: WorldMode,
     },
     CapturePhoto,
     ToggleFullscreen,
@@ -46,15 +50,18 @@ pub enum SettingsTab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InventoryFilter {
     All,
-    Nature,
-    Building,
-    Decorative,
+    Blocks,
+    Tools,
+    Resources,
 }
 
 pub struct UiState {
     pub settings_tab: SettingsTab,
     pub inv_filter: InventoryFilter,
     pub inv_search: String,
+    pub show_recipes: bool,
+    pub world_mode_filter: Option<WorldMode>,
+    pub new_world_mode: WorldMode,
     pub new_world_name: String,
     pub new_world_seed: String,
     pub new_world_preset: TerrainPreset,
@@ -72,6 +79,9 @@ impl Default for UiState {
             settings_tab: SettingsTab::GraphicsShader,
             inv_filter: InventoryFilter::All,
             inv_search: String::new(),
+            show_recipes: false,
+            world_mode_filter: None,
+            new_world_mode: WorldMode::Creative,
             new_world_name: "새 모험 월드".into(),
             new_world_seed: String::new(),
             new_world_preset: TerrainPreset::Balanced,
@@ -83,6 +93,15 @@ impl Default for UiState {
             chat: ChatState::default(),
         }
     }
+}
+
+pub struct AdventureUi<'a> {
+    pub mode: WorldMode,
+    pub homestead: &'a Homestead,
+    pub stamina: f32,
+    pub dawn: u64,
+    pub prompt: Option<&'a str>,
+    pub mining: f32,
 }
 
 impl UiState {
@@ -179,6 +198,7 @@ pub fn build_ui(
     settings: &mut Settings,
     controls: &mut ControlsConfig,
     hotbar: &mut HotbarState,
+    adventure: AdventureUi<'_>,
     clock: &mut WorldClock,
     weather_ctrl: &mut WeatherController,
     weather_sample: WeatherSample,
@@ -195,7 +215,7 @@ pub fn build_ui(
     is_swimming: bool,
     hide_hud: bool,
     player_pos: DVec3,
-    biome: Biome,
+    biome: Option<Biome>,
     yaw: f64,
     sun_azimuth: f64,
     is_day: bool,
@@ -291,15 +311,21 @@ pub fn build_ui(
                         });
                     });
                     ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut ui_state.world_mode_filter, None, "전체");
+                        for mode in WorldMode::ALL {
+                            ui.selectable_value(&mut ui_state.world_mode_filter, Some(mode), mode.label());
+                        }
+                    });
 
                     egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                        for w in worlds {
+                        for w in worlds.iter().filter(|w| ui_state.world_mode_filter.is_none_or(|m| m == w.mode)) {
                             let active = w.id == active_world_id;
                             ui.horizontal(|ui| {
                                 let label = if active {
-                                    format!("★ {}  [{}]  (시드: {})", w.name, w.preset.label_ko(), w.seed)
+                                    format!("★ {}  ·  {}  ·  {}", w.name, w.mode.label(), w.preset.label_ko())
                                 } else {
-                                    format!("   {}  [{}]  (시드: {})", w.name, w.preset.label_ko(), w.seed)
+                                    format!("{}  ·  {}  ·  {}", w.name, w.mode.label(), w.preset.label_ko())
                                 };
                                 if ui.selectable_label(active, label).clicked() {
                                     cmd = UiCommand::SwitchWorld(w.id.clone());
@@ -325,12 +351,24 @@ pub fn build_ui(
                             ui.selectable_value(&mut ui_state.new_world_preset, preset, preset.label_ko());
                         }
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("게임 모드");
+                        for mode in WorldMode::ALL {
+                            ui.selectable_value(&mut ui_state.new_world_mode, mode, mode.label());
+                        }
+                    });
+                    ui.label(if ui_state.new_world_mode.creative() {
+                        "자유 비행과 전체 아이템 목록을 사용할 수 있어."
+                    } else {
+                        "빈손으로 시작해. 자원을 직접 모으며 체력과 기력을 관리해."
+                    });
                     ui.add_space(6.0);
                     if ui.button("✨ 새 월드 생성 및 입장").clicked() {
                         cmd = UiCommand::CreateWorld {
                             name: ui_state.new_world_name.clone(),
                             seed: ui_state.new_world_seed.clone(),
                             preset: ui_state.new_world_preset,
+                            mode: ui_state.new_world_mode,
                         };
                     }
                 });
@@ -396,14 +434,16 @@ pub fn build_ui(
                                     movement_mode.label_ko().to_string()
                                 };
                                 let pause_mark = if clock.paused { " (일시정지)" } else { "" };
+                                let biome_label = biome.map(|b| format!("  |  {}", b.name_ko()))
+                                    .unwrap_or_default();
                                 ui.label(
                                     RichText::new(format!(
-                                        "🕒 {}{}  |  {}  |  {}  |  {}  |  {}",
+                                        "🕒 {}{}  |  {}  |  {}{}  |  {}",
                                         clock.formatted_time(),
                                         pause_mark,
                                         weather_sample.phase.label_ko(),
                                         dimension.name_ko(),
-                                        biome.name_ko(),
+                                        biome_label,
                                         mode_text
                                     ))
                                     .size(13.0)
@@ -452,14 +492,18 @@ pub fn build_ui(
                     .show(ctx, |ui| {
                         pill_frame().show(ui, |ui| {
                             ui.label(
-                                RichText::new("Space×2 비행 · Shift 웅크리기 · T 채팅 · E 인벤 · J 일지 · F1 HUD · F10 셰이더")
+                                RichText::new(if adventure.mode.creative() {
+                                    "Space×2 비행 · Shift 하강/웅크리기 · E 인벤토리 · J 일지"
+                                } else {
+                                    "Space 점프 · Ctrl 달리기 · Q 버리기 · E 인벤토리 · J 일지"
+                                })
                                     .size(12.0)
                                     .color(Color32::from_rgb(205, 215, 228)),
                             );
                         });
                     });
 
-                draw_hotbar(ctx, hotbar, blocks, block_icons);
+                draw_hotbar(ctx, hotbar, blocks, block_icons, adventure.mode);
 
                 // Passive fading chat overlay in Playing mode
                 if screen == ScreenState::Playing {
@@ -635,7 +679,7 @@ pub fn build_ui(
                             cmd = UiCommand::OpenScreen(ScreenState::Settings);
                         }
                         ui.add_space(6.0);
-                        if ui.add_sized(bs, egui::Button::new("🧱  블록 인벤토리 (E)")).clicked() {
+                        if ui.add_sized(bs, egui::Button::new("인벤토리 (E)")).clicked() {
                             cmd = UiCommand::OpenScreen(ScreenState::Inventory);
                         }
                         ui.add_space(6.0);
@@ -783,120 +827,135 @@ pub fn build_ui(
         }
 
         ScreenState::Inventory => {
-            egui::Window::new("creative_inventory")
-                .title_bar(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .frame(glass_frame())
+            egui::Window::new("inventory")
+                .title_bar(false).resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
                 .show(ctx, |ui| {
-                    ui.set_width(636.0);
+                    ui.set_width(604.0_f32.min((ctx.screen_rect().width() - 35.0).max(220.0)));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("크리에이티브 블록 인벤토리").size(20.0).strong().color(Color32::from_rgb(252, 224, 152)));
+                        ui.label(RichText::new("인벤토리").size(22.0).strong().color(Color32::from_rgb(252, 224, 152)));
+                        ui.label(adventure.mode.label());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("닫기 (E / Esc)").clicked() {
-                                cmd = UiCommand::Resume;
-                            }
+                            if ui.button("닫기").clicked() { cmd = UiCommand::Resume; }
                         });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut ui_state.inv_filter, InventoryFilter::All, "전체");
-                        ui.selectable_value(&mut ui_state.inv_filter, InventoryFilter::Nature, "자연");
-                        ui.selectable_value(&mut ui_state.inv_filter, InventoryFilter::Building, "건축");
-                        ui.selectable_value(&mut ui_state.inv_filter, InventoryFilter::Decorative, "장식/발광");
-                        ui.add_space(10.0);
-                        ui.label("검색:");
-                        ui.text_edit_singleline(&mut ui_state.inv_search);
                     });
                     ui.separator();
-
-                    let q = ui_state.inv_search.trim().to_lowercase();
-                    let items: Vec<_> = blocks
-                        .placeable_blocks()
-                        .filter(|b| match ui_state.inv_filter {
+                    ui.horizontal_wrapped(|ui| {
+                        for (filter, label) in [(InventoryFilter::All, "전체"), (InventoryFilter::Blocks, "블록"),
+                            (InventoryFilter::Tools, "도구"), (InventoryFilter::Resources, "재료")]
+                        {
+                            ui.selectable_value(&mut ui_state.inv_filter, filter, label);
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut ui_state.inv_search)
+                            .desired_width(136.0).hint_text("이름으로 검색"));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("핫바");
+                        for slot in 0..hotbar.slots.len() {
+                            let owned = items::definition(hotbar.slots[slot], blocks).map_or("빈손", |d| d.label);
+                            if ui.selectable_label(hotbar.selected == slot, (slot + 1).to_string()).on_hover_text(owned).clicked() {
+                                hotbar.select(slot);
+                            }
+                        }
+                        ui.label(format!("{}번 슬롯에 장착", hotbar.selected + 1));
+                        if ui.small_button("비우기").clicked() { hotbar.assign(items::EMPTY); }
+                    });
+                    let query = ui_state.inv_search.trim().to_lowercase();
+                    let items = if adventure.mode.creative() {
+                        blocks.placeable_blocks().filter_map(|def| items::definition(def.id, blocks))
+                            .chain(EQUIPMENT_AND_RESOURCES).collect::<Vec<_>>()
+                    } else {
+                        let mut owned: Vec<_> = hotbar.contents().iter().filter_map(|stack| items::definition(stack.item, blocks)).collect();
+                        owned.sort_by_key(|def| def.id);
+                        owned
+                    };
+                    let visible: Vec<_> = items.into_iter().filter(|def| {
+                        let category = match ui_state.inv_filter {
                             InventoryFilter::All => true,
-                            InventoryFilter::Nature => b.category == BlockCategory::Nature,
-                            InventoryFilter::Building => b.category == BlockCategory::Building,
-                            InventoryFilter::Decorative => b.category == BlockCategory::Decorative,
-                        })
-                        .filter(|b| {
-                            q.is_empty()
-                                || b.display_ko.to_lowercase().contains(&q)
-                                || b.display_en.to_lowercase().contains(&q)
-                                || b.name.to_lowercase().contains(&q)
-                        })
-                        .collect();
-
-                    egui::ScrollArea::vertical().max_height(356.0).show(ui, |ui| {
-                        egui::Grid::new("inv_grid").spacing(Vec2::new(8.0, 8.0)).show(ui, |ui| {
-                            for (i, b) in items.iter().enumerate() {
-                                let col = Color32::from_rgb(b.swatch_rgb[0], b.swatch_rgb[1], b.swatch_rgb[2]);
-                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(92.0, 82.0), egui::Sense::click());
-                                let selected_now = hotbar.selected_block() == b.id;
-                                let hovered = resp.hovered();
-                                let p = ui.painter();
-                                p.rect_filled(
-                                    rect,
-                                    CornerRadius::same(8),
-                                    if selected_now {
-                                        Color32::from_rgba_unmultiplied(64, 54, 34, 235)
-                                    } else if hovered {
-                                        Color32::from_rgba_unmultiplied(46, 52, 68, 225)
-                                    } else {
-                                        Color32::from_rgba_unmultiplied(28, 32, 44, 205)
-                                    },
-                                );
-                                p.rect_stroke(
-                                    rect,
-                                    CornerRadius::same(8),
-                                    if selected_now {
-                                        Stroke::new(2.0_f32, Color32::from_rgb(255, 214, 118))
-                                    } else if hovered {
-                                        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(210, 220, 240, 170))
-                                    } else {
-                                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 35))
-                                    },
-                                    egui::StrokeKind::Inside,
-                                );
-                                if let Some(tex) = block_icons.get(b.id as usize) {
-                                    let icon_rect = egui::Rect::from_center_size(
-                                        rect.center_top() + Vec2::new(0.0, 29.0),
-                                        Vec2::splat(44.0),
-                                    );
-                                    p.image(
-                                        tex.id(),
-                                        icon_rect,
-                                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                                        Color32::WHITE,
-                                    );
-                                } else {
-                                    let icon_rect = egui::Rect::from_center_size(
-                                        rect.center_top() + Vec2::new(0.0, 29.0),
-                                        Vec2::splat(34.0),
-                                    );
-                                    p.rect_filled(icon_rect, CornerRadius::same(5), col);
+                            InventoryFilter::Blocks => matches!(def.category, ItemCategory::Nature | ItemCategory::Building | ItemCategory::Decoration),
+                            InventoryFilter::Tools => def.category == ItemCategory::Tool,
+                            InventoryFilter::Resources => def.category == ItemCategory::Resource,
+                        };
+                        category && (query.is_empty() || def.label.contains(&query) || def.name.contains(&query))
+                    }).collect();
+                    ui.separator();
+                    if visible.is_empty() {
+                        ui.label(if hotbar.contents().is_empty() && !adventure.mode.creative() && query.is_empty() {
+                            "빈 인벤토리야. 나무를 길게 눌러 부순 뒤 가까이 가서 통나무를 주워."
+                        } else { "조건에 맞는 아이템이 없어." });
+                    }
+                    let columns = ((ui.available_width() + 6.0) / 87.0).floor().clamp(2.0, 7.0) as usize;
+                    egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() * 0.37).min(310.0)).show(ui, |ui| {
+                        egui::Grid::new("unified_item_grid").spacing(Vec2::new(6.0, 6.0)).show(ui, |ui| {
+                            for (index, def) in visible.iter().copied().enumerate() {
+                                if draw_item_tile(ui, def, adventure.mode, hotbar, block_icons) {
+                                    hotbar.assign(def.id);
                                 }
-                                p.text(
-                                    rect.center_bottom() - Vec2::new(0.0, 12.0),
-                                    Align2::CENTER_CENTER,
-                                    &b.display_ko,
-                                    egui::FontId::proportional(11.0),
-                                    Color32::from_rgb(238, 242, 248),
-                                );
-                                let clicked = resp
-                                    .on_hover_text(format!("{} ({})", b.display_ko, b.display_en))
-                                    .clicked();
-                                if clicked {
-                                    hotbar.assign(b.id);
-                                    ui_state.show_toast(format!("슬롯 {}에 '{}' 배치됨", hotbar.selected + 1, b.display_ko));
-                                }
-                                if (i + 1) % 6 == 0 {
-                                    ui.end_row();
-                                }
+                                if (index + 1) % columns == 0 { ui.end_row(); }
                             }
                         });
                     });
+                    if !adventure.mode.creative() {
+                        ui.separator();
+                        ui.toggle_value(&mut ui_state.show_recipes, "제작");
+                        if ui_state.show_recipes {
+                            let mut recipes: Vec<_> = RECIPES.iter().enumerate()
+                                .filter(|(_, recipe)| recipe.result.item != block_id::OAK_PLANKS
+                                    || recipe.inputs[0].0 == block_id::LOG
+                                    || hotbar.count(recipe.inputs[0].0) > 0)
+                                .map(|(index, recipe)| (index, recipe, hotbar.can_exchange(recipe.inputs, recipe.result)))
+                                .collect();
+                            recipes.sort_by_key(|&(_, _, ready)| !ready);
+                            egui::ScrollArea::vertical().id_salt("recipes").max_height(170.0).show(ui, |ui| {
+                                for (index, recipe, enough) in recipes {
+                                    let Some(result) = items::definition(recipe.result.item, blocks) else { continue };
+                                    let cost = recipe.inputs.iter().filter_map(|&(id, count)| {
+                                        items::definition(id, blocks).map(|def| format!("{} {}/{}", def.label, hotbar.count(id), count))
+                                    }).collect::<Vec<_>>().join(" + ");
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.add_enabled(enough, egui::Button::new(format!("{} ×{}", result.label, recipe.result.count))).clicked() {
+                                            cmd = UiCommand::Craft(index);
+                                        }
+                                        ui.small(cost);
+                                    });
+                                }
+                            });
+                        }
+                    }
                 });
-            draw_hotbar(ctx, hotbar, blocks, block_icons);
+            draw_hotbar(ctx, hotbar, blocks, block_icons, adventure.mode);
+        }
+
+        ScreenState::Trade => {
+            egui::Window::new("village_trade")
+                .title_bar(false).resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
+                .show(ctx, |ui| {
+                    ui.set_width(474.0_f32.min(ctx.screen_rect().width() - 35.0));
+                    ui.horizontal(|ui| {
+                        ui.heading("마을 거래소");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("닫기").clicked() { cmd = UiCommand::Resume; }
+                        });
+                    });
+                    ui.label(format!("보유 주화 {}개 · 완료한 의뢰 {}건",
+                        hotbar.count(item::TOKEN), adventure.homestead.commissions));
+                    ui.add_space(8.0);
+                    for (index, offer) in OFFERS.into_iter().enumerate() {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            let cost = offer.cost.iter().map(|&(item, count)| format!("{} {count}", items::definition(item, blocks).map_or("아이템", |d| d.label)))
+                                .collect::<Vec<_>>().join(" + ");
+                            let (item, count) = offer.reward;
+                            ui.label(format!("{cost}  →  {} {count}", items::definition(item, blocks).map_or("아이템", |d| d.label)));
+                            let completed = offer.commission && adventure.homestead.commission_dawn == Some(adventure.dawn);
+                            let label = if completed { "오늘 완료" } else if offer.commission { "오늘의 의뢰" } else { "교환" };
+                            if ui.add_enabled(adventure.homestead.can_trade(hotbar, offer, adventure.dawn), egui::Button::new(label)).clicked() {
+                                cmd = UiCommand::Trade(index);
+                            }
+                        });
+                    }
+                });
         }
 
         ScreenState::Journal => {
@@ -917,7 +976,9 @@ pub fn build_ui(
                     });
                     ui.separator();
                     ui.label(format!("• 현재 차원: {} ({})", dimension.name_ko(), dimension.name_en()));
-                    ui.label(format!("• 현재 바이옴: {}", biome.name_ko()));
+                    if let Some(biome) = biome {
+                        ui.label(format!("• 현재 바이옴: {}", biome.name_ko()));
+                    }
                     ui.label(format!("• 발견한 바이옴: {} / {}", journal.discovered_biomes.len(), Biome::COUNT));
                     ui.label(format!("• 발견한 랜드마크: {} / 12", journal.discovered_landmarks.len()));
                     ui.label(format!("• 설치한 블록: {}   |   부순 블록: {}", journal.blocks_placed, journal.blocks_broken));
@@ -925,19 +986,8 @@ pub fn build_ui(
                     ui.label(format!("• 저장된 포토: {} 장", journal.photos.len()));
                     ui.add_space(10.0);
                     ui.separator();
-                    ui.label(RichText::new("차원 포탈 빠른 이동 (또는 월드 내 포탈 게이트 통과):").strong());
-                    ui.horizontal(|ui| {
-                        for dim in [DimensionId::Overworld, DimensionId::EmberDepths, DimensionId::AetherIsles] {
-                            let label = if dim == dimension {
-                                format!("★ {}", dim.name_ko())
-                            } else {
-                                dim.name_ko().to_string()
-                            };
-                            if ui.selectable_label(dim == dimension, label).clicked() && dim != dimension {
-                                cmd = UiCommand::SwitchDimension(dim);
-                            }
-                        }
-                    });
+                    ui.label("차원문을 바라보고 상호작용 키를 길게 눌러 공명시켜.");
+                    ui.label("화산 심연과 하늘섬의 차원문은 지상 세계로 돌아와.");
                 });
         }
 
@@ -981,6 +1031,9 @@ pub fn build_ui(
         }
     }
 
+    if !hide_hud && matches!(screen, ScreenState::Playing | ScreenState::Chat) {
+        draw_adventure_hud(ctx, &adventure);
+    }
     if let Some(msg) = &ui_state.toast_text {
         egui::Area::new("toast".into())
             .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 22.0))
@@ -994,60 +1047,110 @@ pub fn build_ui(
     cmd
 }
 
+fn draw_adventure_hud(ctx: &egui::Context, state: &AdventureUi<'_>) {
+    if !state.mode.creative() {
+        egui::Area::new("adventure_vitals".into())
+            .anchor(Align2::LEFT_BOTTOM, Vec2::new(17.0, -20.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                pill_frame().show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.add(egui::ProgressBar::new(state.homestead.health / MAX_HEALTH).desired_width(120.0)
+                            .fill(Color32::from_rgb(201, 83, 91)).text(format!("체력 {:.0}/20", state.homestead.health)));
+                        ui.add(egui::ProgressBar::new(state.stamina / MAX_STAMINA).desired_width(120.0)
+                            .fill(Color32::from_rgb(84, 158, 126)).text("기력"));
+                    });
+                });
+            });
+    }
+    if let Some(prompt) = state.prompt {
+        egui::Area::new("adventure_context".into())
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -100.0))
+            .interactable(false)
+            .show(ctx, |ui| { pill_frame().show(ui, |ui| { ui.label(prompt); }); });
+    }
+    if state.mining > 0.0 {
+        egui::Area::new("mining_progress".into())
+            .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, 46.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.add(egui::ProgressBar::new(state.mining).desired_width(106.0)
+                    .fill(Color32::from_rgb(222, 177, 98)));
+            });
+    }
+}
+
+fn paint_item_icon(painter: &egui::Painter, rect: egui::Rect, def: ItemDefinition, icons: &[egui::TextureHandle]) {
+    if let Some(tex) = crate::render::icons::icon_index(def.id).and_then(|i| icons.get(i)) {
+        painter.image(tex.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+    } else {
+        painter.rect_filled(rect.shrink(6.0), 4.0, Color32::from_rgb(def.color[0], def.color[1], def.color[2]));
+    }
+}
+
+fn draw_item_tile(
+    ui: &mut egui::Ui, def: ItemDefinition, mode: WorldMode,
+    inventory: &HotbarState, icons: &[egui::TextureHandle],
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(81.0, 70.0), egui::Sense::click());
+    let equipped = inventory.selected_item() == def.id;
+    let painter = ui.painter();
+    let bg = if equipped { Color32::from_rgb(68, 55, 32) } else if response.hovered() {
+        Color32::from_rgb(48, 57, 70)
+    } else { Color32::from_rgb(29, 35, 48) };
+    painter.rect_filled(rect, 7.0, bg);
+    painter.rect_stroke(rect, 7.0, Stroke::new(1.0_f32, if equipped { Color32::GOLD } else {
+        Color32::from_white_alpha(33)
+    }), egui::StrokeKind::Inside);
+    let icon = egui::Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 25.0), Vec2::splat(39.0));
+    paint_item_icon(painter, icon, def, icons);
+    let font = egui::FontId::proportional(11.0);
+    painter.text(rect.center_bottom() - Vec2::new(0.0, 12.0), Align2::CENTER_CENTER,
+        def.label, font.clone(), Color32::from_rgb(238, 242, 248));
+    if !mode.creative() {
+        painter.text(rect.right_top() + Vec2::new(-5.0, 4.0), Align2::RIGHT_TOP,
+            inventory.count(def.id), font, Color32::from_rgb(255, 224, 156));
+    }
+    response.on_hover_text(format!("{}
+{}", def.label, def.hint)).clicked()
+}
+
 fn draw_hotbar(
     ctx: &egui::Context,
     hotbar: &HotbarState,
     blocks: &BlockRegistry,
-    block_icons: &[egui::TextureHandle],
+    icons: &[egui::TextureHandle],
+    mode: WorldMode,
 ) {
-    let selected_def = blocks.get(hotbar.selected_block());
+    let name = items::definition(hotbar.selected_item(), blocks).map_or("빈손", |item| item.label);
     egui::Area::new("hotbar".into())
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -16.0))
         .show(ctx, |ui| {
             ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(format!("{}  ({})", selected_def.display_ko, selected_def.display_en))
-                        .size(13.0)
-                        .strong()
-                        .color(Color32::from_rgb(252, 240, 200)),
-                );
+                ui.label(RichText::new(name).size(13.0).strong().color(Color32::from_rgb(252, 240, 200)));
                 ui.add_space(4.0);
                 pill_frame().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (idx, &blk_id) in hotbar.slots.iter().enumerate() {
-                            let def = blocks.get(blk_id);
+                        let size = (ctx.screen_rect().width() * 0.085).clamp(27.0, 46.0);
+                        for (idx, &id) in hotbar.slots.iter().enumerate() {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
                             let selected = idx == hotbar.selected;
-                            let sw = Color32::from_rgb(def.swatch_rgb[0], def.swatch_rgb[1], def.swatch_rgb[2]);
-                            let border = if selected {
-                                Stroke::new(2.4_f32, Color32::from_rgb(255, 214, 118))
-                            } else {
-                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 50))
+                        let border = if selected { Stroke::new(2.2_f32, Color32::GOLD) } else {
+                                Stroke::new(1.0_f32, Color32::from_white_alpha(47))
                             };
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(46.0), egui::Sense::click());
-                            if resp.clicked() {
-                                // Handled via 1..9 or scroll
-                            }
                             let p = ui.painter();
-                            p.rect_filled(rect, CornerRadius::same(8), Color32::from_rgba_unmultiplied(26, 30, 40, 200));
-                            if let Some(tex) = block_icons.get(blk_id as usize) {
-                                let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(36.0));
-                                p.image(
-                                    tex.id(),
-                                    icon_rect,
-                                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                            } else {
-                                p.rect_filled(rect.shrink(7.0), CornerRadius::same(5), sw);
+                            p.rect_filled(rect, 7.0, Color32::from_rgba_unmultiplied(26, 30, 40, 200));
+                            p.rect_stroke(rect, 7.0, border, egui::StrokeKind::Inside);
+                            if let Some(def) = items::definition(id, blocks) {
+                                paint_item_icon(p, rect.shrink(4.0), def, icons);
+                                if !mode.creative() {
+                                    p.text(rect.right_bottom() - Vec2::splat(4.0), Align2::RIGHT_BOTTOM,
+                                        hotbar.count(id), egui::FontId::proportional(11.0),
+                                        Color32::from_rgb(255, 229, 168));
+                                }
                             }
-                            p.rect_stroke(rect, CornerRadius::same(8), border, egui::StrokeKind::Inside);
-                            p.text(
-                                rect.left_top() + Vec2::new(4.0, 2.0),
-                                Align2::LEFT_TOP,
-                                format!("{}", idx + 1),
-                                egui::FontId::proportional(10.0),
-                                Color32::from_rgba_unmultiplied(245, 245, 245, 200),
-                            );
+                            p.text(rect.left_top() + Vec2::new(4.0, 2.0), Align2::LEFT_TOP,
+                                idx + 1, egui::FontId::proportional(10.0), Color32::from_white_alpha(200));
                         }
                     });
                 });

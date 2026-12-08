@@ -1,13 +1,18 @@
 use koa_voxel::app::settings::{ColorMood, GraphicsPreset, Settings};
+use koa_voxel::app::world_catalog::WorldMeta;
 use koa_voxel::game::clock::{world_daylight_from_ticks, world_sun_direction_from_ticks, WorldClock};
-use koa_voxel::game::commands::{execute_chat_input, ChatState, CommandContext, GameRules};
+use koa_voxel::game::commands::{execute_chat_input, parse_coord, ChatState, CommandContext, GameRules};
 use koa_voxel::game::entities::{EntityKind, EntityManager};
+use koa_voxel::game::gates::{gateway_destination, Gate, GateResonance, CHARGE_SECONDS};
+use koa_voxel::game::drops::DroppedItems;
+use koa_voxel::game::homestead::{Homestead, OFFERS};
+use koa_voxel::game::items::{self, item, Inventory, ItemStack, WorldMode, RECIPES};
 use koa_voxel::game::player::{
     move_player_with_collisions, player_overlaps_block, CollisionCell, HotbarState, MovementMode,
     PlayerCollisionConfig, PlayerMovementState,
 };
 use koa_voxel::game::weather::{WeatherController, WeatherPhase};
-use koa_voxel::render::icons::{generate_block_icon_images, ICON_SIZE};
+use koa_voxel::render::icons::{generate_block_icon_images, generate_equipment_icons, icon_index, ICON_SIZE};
 use koa_voxel::render::textures::{generate_procedural_textures, CLOUD_3D_SIZE, TEX_SIZE};
 use koa_voxel::world::adventure::{apply_landmarks_to_section, LandmarkManifest};
 use koa_voxel::world::block::{block_id, is_flora, is_placeable, is_water, tex_layer, BlockRegistry};
@@ -18,7 +23,8 @@ use koa_voxel::world::random_tick::RandomTicker;
 use koa_voxel::world::storage::RegionStorage;
 use koa_voxel::world::streaming::WorldStreamer;
 use koa_voxel::world::structures::{
-    generate_village_plan, procedural_village_centers_near, StructureKind, StructureManifest,
+    generate_village_plan, locate_nearest_structure, procedural_village_centers_near, StructureKind,
+    StructureManifest, StructurePlacement,
 };
 use koa_voxel::world::terrain::{find_dimension_spawn, find_scenic_spawn, Biome, TerrainGenerator, TerrainPreset};
 use koa_voxel::world::types::{DVec3, IVec3, Section, SectionCoord, SEA_LEVEL};
@@ -28,10 +34,199 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 #[test]
+fn farm_harvest_and_trade_respect_inventory_and_irrigation() {
+    let world = World::new(177, TerrainPreset::Balanced, None, None);
+    let wet = IVec3::new(0, 250, 0);
+    let dry = IVec3::new(12, 250, 0);
+    let mut farm = Homestead::default();
+    let mut inventory = Inventory::empty();
+    inventory.collect(ItemStack::new(item::SEED, 2));
+    for p in [wet, dry] {
+        world.set_block(p.x, p.y, p.z, block_id::DIRT);
+        assert!(Homestead::till(&world, p));
+        assert!(farm.plant(&world, p));
+        assert!(inventory.spend(item::SEED, 1));
+        assert!(!farm.plant(&world, p));
+    }
+    world.set_block(0, wet.y, 2, block_id::WATER);
+    let player = DVec3::new(0.5, 253.0, 0.5);
+    for _ in 0..32 { farm.grow(&world, player, 1.0, false); }
+    assert_eq!(world.get_block(0, 251, 0, false), block_id::SUNGRAIN_RIPE);
+    assert_eq!(world.get_block(12, 251, 0, false), block_id::SUNGRAIN_SEEDLING);
+    assert!(farm.harvest(&world, IVec3::new(0, 251, 0)));
+    for stack in items::block_drops(block_id::SUNGRAIN_RIPE, items::EMPTY) {
+        inventory.collect(stack);
+    }
+    assert_eq!(inventory.count(item::GRAIN), 3);
+    assert!(farm.trade(&mut inventory, OFFERS[0], 3));
+    assert!(!farm.trade(&mut inventory, OFFERS[0], 3));
+    assert_eq!(inventory.count(item::TOKEN), 2);
+    inventory.add(ItemStack::new(item::GRAIN, 10));
+    inventory.add(ItemStack::new(item::FLEECE, 4));
+    assert!(farm.trade(&mut inventory, OFFERS[4], 3));
+    assert!(!farm.trade(&mut inventory, OFFERS[4], 3));
+    let restored: Homestead = toml::from_str(&toml::to_string(&farm).unwrap()).unwrap();
+    let stock: Inventory = toml::from_str(&toml::to_string(&inventory).unwrap()).unwrap();
+    assert_eq!(stock.count(item::TOKEN), 10);
+    assert!(restored.can_trade(&stock, OFFERS[4], 4));
+}
+
+#[test]
+fn survival_collects_delayed_drops_and_crafts_into_the_same_inventory() {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Stock {
+        inventory: Inventory,
+        drops: DroppedItems,
+    }
+    let world = World::new(177, TerrainPreset::Balanced, None, None);
+    let blocks = BlockRegistry::new();
+    let feet = DVec3::new(0.5, 251.0, 0.5);
+    world.set_block(0, 250, 0, block_id::STONE);
+    let mut stock = Stock { inventory: Inventory::empty(), drops: DroppedItems::default() };
+    let log = items::block_drops(block_id::LOG, items::EMPTY)[0];
+    assert!(stock.drops.spawn(
+        DimensionId::Overworld, feet + DVec3::new(0.0, 0.4, 0.0), log,
+        DVec3::new(0.0, 0.0, 0.0), 0.10,
+    ));
+    assert_eq!(stock.inventory.count(block_id::LOG), 0);
+    let stored = toml::to_string(&stock).unwrap();
+    let mut stock: Stock = toml::from_str(&stored).unwrap();
+    assert_eq!(stock.drops.step(&world, &blocks, &mut stock.inventory, feet, 0.05), 0);
+    assert_eq!(stock.drops.step(&world, &blocks, &mut stock.inventory, feet, 0.05), 1);
+    assert_eq!(stock.drops.nearby(DimensionId::Overworld, feet).count(), 0);
+    assert_eq!(stock.inventory.selected_item(), block_id::LOG);
+    assert!(stock.inventory.exchange(RECIPES[0].inputs, RECIPES[0].result));
+    assert_eq!(stock.inventory.count(block_id::LOG), 0);
+    assert!(!stock.inventory.exchange(
+        &[(block_id::OAK_PLANKS, 3), (block_id::OAK_PLANKS, 2)],
+        ItemStack::new(item::PICKAXE, 1),
+    ));
+    assert_eq!(stock.inventory.count(block_id::OAK_PLANKS), 4);
+    let pickaxe = RECIPES.iter().find(|recipe| recipe.result.item == item::PICKAXE).unwrap();
+    assert!(stock.inventory.exchange(pickaxe.inputs, pickaxe.result));
+    assert_eq!(stock.inventory.selected_item(), item::PICKAXE);
+    assert_eq!(items::block_drops(block_id::STONE, items::EMPTY)[0].count, 0);
+    assert_eq!(items::block_drops(block_id::STONE, item::PICKAXE)[0], ItemStack::new(block_id::COBBLESTONE, 1));
+    assert!(!stock.inventory.can_use(WorldMode::Survival, item::SWORD));
+    assert!(stock.inventory.can_use(WorldMode::Creative, item::SWORD));
+}
+
+#[test]
+fn gate_requires_an_intact_frame_and_uninterrupted_resonance() {
+    let world = World::new(177, TerrainPreset::Balanced, None, None);
+    let center = IVec3::new(32, 253, 0);
+    for y in 251..=256 {
+        for x in 30..=34 {
+            let id = if (31..=33).contains(&x) && (252..=255).contains(&y) {
+                block_id::RIFT_PORTAL
+            } else { block_id::OBSIDIAN };
+            world.set_block(x, y, 0, id);
+        }
+    }
+    let gate = Gate::from_cell(&world, center).unwrap();
+    assert_eq!(Gate::from_cell(&world, IVec3::new(31, 255, 0)), Some(gate));
+    let mut resonance = GateResonance::default();
+    assert!(!resonance.update(Some(gate), true, CHARGE_SECONDS * 0.8));
+    assert!(!resonance.update(Some(gate), false, 0.03));
+    assert!(!resonance.update(Some(gate), true, CHARGE_SECONDS * 0.8));
+    assert!(resonance.update(Some(gate), true, CHARGE_SECONDS * 0.3));
+    assert!(resonance.is_open(gate));
+    resonance.update(None, false, 12.1);
+    assert!(!resonance.is_open(gate));
+    world.set_block(34, 254, 0, block_id::AIR);
+    assert!(Gate::from_cell(&world, center).is_none());
+    assert_eq!(gateway_destination(DimensionId::EmberDepths, block_id::RIFT_PORTAL), Some(DimensionId::Overworld));
+    assert_eq!(gateway_destination(DimensionId::EmberDepths, block_id::AETHER_PORTAL), None);
+    assert_eq!(gateway_destination(DimensionId::AetherIsles, block_id::RIFT_PORTAL), None);
+}
+
+#[test]
+fn fed_sheep_breed_and_living_entities_stop_player_movement() {
+    let world = World::new(177, TerrainPreset::Balanced, None, None);
+    let blocks = BlockRegistry::new();
+    for x in -2..=6 {
+        for z in -3..=3 { world.set_block(x, 249, z, block_id::DIRT); }
+    }
+    let mut animals = EntityManager::new(177);
+    let a = animals.summon(EntityKind::MeadowSheep, DVec3::new(0.5, 250.0, 0.5));
+    let b = animals.summon(EntityKind::MeadowSheep, DVec3::new(3.5, 250.0, 0.5));
+    let p = DVec3::new(-0.8, 251.62, 0.5);
+    let (step, _) = animals.constrain_player(p, DVec3::new(1.6, 0.0, 0.0), &PlayerCollisionConfig::default());
+    assert!(step.x < 0.8);
+    assert!(animals.feed_sheep(a));
+    assert!(!animals.feed_sheep(a));
+    assert!(animals.feed_sheep(b));
+    animals.update_with_spawning(0.05, p, &world, &blocks, false);
+    let herd = animals.livestock();
+    assert_eq!(herd.len(), 3);
+    assert_eq!(herd.iter().filter(|animal| animal.young > 0.0).count(), 1);
+    assert!(!animals.collect_fleece(a));
+    let mut reloaded = EntityManager::new(177);
+    reloaded.restore_livestock(&herd);
+    assert_eq!(reloaded.count(), 3);
+}
+
+#[test]
+fn structure_clearance_removes_the_whole_tree_across_section_borders() {
+    let seed = 424242;
+    let preset = TerrainPreset::Balanced;
+    let gen = TerrainGenerator::new(seed, preset);
+    let spawn = find_scenic_spawn(seed, preset).position;
+    let start = SectionCoord::from_world_block(spawn.x as i32, spawn.y as i32, spawn.z as i32);
+    let mut trunk = None;
+    'search: for dz in -3..=3 {
+        for dx in -3..=3 {
+            for sy in 2..=5 {
+                let coord = SectionCoord::new(start.x + dx, sy, start.z + dz);
+                let section = gen.generate_section(coord);
+                for z in 0..32 {
+                    for x in 0..32 {
+                        let wx = coord.x * 32 + x as i32;
+                        let wz = coord.z * 32 + z as i32;
+                        let ground = gen.surface_height(wx, wz);
+                        let wy = ground + 4;
+                        if wy.div_euclid(32) == sy && matches!(section.get(x, wy.rem_euclid(32) as usize, z),
+                            block_id::LOG | block_id::PINE_LOG | block_id::BIRCH_LOG | block_id::CHERRY_LOG
+                                | block_id::ACACIA_LOG | block_id::PALM_LOG)
+                        {
+                            trunk = Some(IVec3::new(wx, ground, wz));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let root = trunk.expect("the scenic world contains a generated trunk");
+    let center = IVec3::new(root.x - 7, root.y, root.z);
+    let manifest = StructureManifest {
+        dimension: DimensionId::Overworld,
+        placements: vec![StructurePlacement {
+            kind: StructureKind::EmberRiftGate, anchor: center,
+            radius: StructureKind::EmberRiftGate.max_radius(), seed, rot: 0,
+        }],
+        village_centers: Vec::new(), village_plans: Vec::new(),
+    };
+    let world = World::new_with_dimension(seed, preset, DimensionId::Overworld, None, Some(Arc::new(manifest)), None);
+    assert_eq!(world.get_block(center.x, center.y + 3, center.z, true), block_id::RIFT_PORTAL);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            for dy in 4..=20 {
+                let block = world.get_block(root.x + dx, root.y + dy, root.z + dz, true);
+                assert!(!matches!(block,
+                    block_id::PINE_LEAVES | block_id::BIRCH_LEAVES | block_id::LEAVES
+                    | block_id::LOG | block_id::PINE_LOG | block_id::BIRCH_LOG | block_id::CHERRY_LOG),
+                    "tree voxel {block} above {root:?} at offset ({dx}, {dy}, {dz})");
+            }
+        }
+    }
+}
+
+#[test]
 fn test_block_registry_and_placeable() {
     let reg = BlockRegistry::new();
     assert_eq!(reg.all().len(), block_id::BLOCK_COUNT);
-    assert_eq!(block_id::BLOCK_COUNT, 96);
+    assert_eq!(block_id::BLOCK_COUNT, 100);
     assert_eq!(tex_layer::TEXTURE_LAYER_COUNT, 91);
     for id in block_id::TALL_GRASS..=block_id::PETAL_CARPET {
         assert!(is_flora(id));
@@ -51,8 +246,8 @@ fn test_block_registry_and_placeable() {
     assert!(is_placeable(block_id::CLEAR_GLASS));
     assert!(is_placeable(block_id::MAGMA));
     assert!(is_placeable(block_id::OBSIDIAN));
-    assert!(is_placeable(block_id::RIFT_PORTAL));
-    assert!(is_placeable(block_id::AETHER_PORTAL));
+    assert!(!is_placeable(block_id::RIFT_PORTAL));
+    assert!(!is_placeable(block_id::AETHER_PORTAL));
     assert_eq!(reg.find("amber_lantern"), block_id::AMBER_LANTERN);
     assert_eq!(reg.find("cherry_leaves"), block_id::CHERRY_LEAVES);
     assert_eq!(reg.find("basalt"), block_id::BASALT);
@@ -91,7 +286,113 @@ fn test_storage_koav_roundtrip() {
     assert_eq!(loaded.get(3, 4, 5), block_id::AMBER_LANTERN);
     assert_eq!(loaded.get(31, 31, 31), block_id::GLOW_CRYSTAL);
     assert_eq!(loaded.get(0, 0, 0), block_id::AIR);
+    sec.set(3, 4, 5, block_id::PRISM_TILE);
+    storage.save_now(&sec).unwrap();
+    assert_eq!(storage.load_now(coord).unwrap().get(3, 4, 5), block_id::PRISM_TILE);
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn world_metadata_preserves_full_unsigned_seed_range() {
+    for seed in [42, i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX] {
+        let meta = WorldMeta {
+            id: "seed-test".into(),
+            name: "Seed test".into(),
+            seed,
+            preset: TerrainPreset::Balanced,
+            mode: WorldMode::Survival,
+            last_played_secs: 0,
+        };
+        let stored = toml::to_string(&meta).unwrap();
+        let restored: WorldMeta = toml::from_str(&stored).unwrap();
+        assert_eq!(restored.seed, seed);
+        assert_eq!(restored.mode, WorldMode::Survival);
+        let legacy = stored.lines().filter(|line| !line.starts_with("mode")).collect::<Vec<_>>().join("\n");
+        assert_eq!(toml::from_str::<WorldMeta>(&legacy).unwrap().mode, WorldMode::Creative);
+    }
+}
+
+#[test]
+fn queued_autosave_and_flush_keep_latest_revision() {
+    let tmp = std::env::temp_dir().join(format!("koa_save_revisions_{}", std::process::id()));
+    let storage = Arc::new(RegionStorage::new(tmp.clone(), 77).unwrap());
+    let world = Arc::new(World::new(77, TerrainPreset::Balanced, None, Some(storage.clone())));
+    let mut streamer = WorldStreamer::new(world.clone(), Arc::new(BlockRegistry::new()));
+    let coord = world.set_block(1, 300, 1, block_id::AMBER_LANTERN).unwrap();
+    streamer.enqueue_dirty_saves(&world, 16);
+    world.set_block(1, 300, 1, block_id::PRISM_TILE).unwrap();
+    assert!(streamer.flush_all_dirty_sync(&world));
+    drop(streamer);
+    assert!(world.all_dirty_snapshots().is_empty());
+    assert_eq!(storage.load_now(coord).unwrap().get(1, 12, 1), block_id::PRISM_TILE);
+    std::fs::remove_file(storage.path_for(coord)).unwrap();
+    std::fs::remove_dir(tmp).unwrap();
+}
+
+#[test]
+fn streaming_includes_world_ceiling_and_keeps_neighbor_halo() {
+    let world = Arc::new(World::new(12345, TerrainPreset::Balanced, None, None));
+    let mut streamer = WorldStreamer::new(world.clone(), Arc::new(BlockRegistry::new()));
+    streamer.update_wanted(SectionCoord::new(0, 9, 0), (1.0, 0.0), (0.0, 0.0), 1,
+        &FxHashMap::default(), &world);
+    assert!(streamer.wanted_set().contains(&SectionCoord::new(0, 9, 0)));
+    drop(streamer);
+    let center = SectionCoord::new(-4, 8, 3);
+    let halo = SectionCoord::new(-5, 9, 4);
+    let distant = SectionCoord::new(-6, 8, 3);
+    world.ensure_section(halo);
+    world.ensure_section(distant);
+    world.unload_clean_sections_except(&[center].into_iter().collect(), usize::MAX);
+    assert!(world.get_section(halo).is_some());
+    assert!(world.get_section(distant).is_none());
+    assert!(SectionCoord::mesh_dependents(IVec3::new(0, 65, 0))
+        .any(|c| c == SectionCoord::new(-1, 1, -1)));
+}
+
+#[test]
+fn structure_lookup_matches_aether_ground() {
+    let gen = TerrainGenerator::new_with_dimension(
+        424242, TerrainPreset::Balanced, DimensionId::AetherIsles,
+    );
+    let (_, anchor) = locate_nearest_structure(&gen, None, IVec3::new(0, 100, 0), "pavilion").unwrap();
+    let blocks = BlockRegistry::new();
+    for (dx, dz) in [(0, 0), (-7, -7), (-7, 7), (7, -7), (7, 7)] {
+        let (x, z) = (anchor.x + dx, anchor.z + dz);
+        let y = gen.surface_height(x, z);
+        assert!((anchor.y - y).abs() <= 5);
+        let section = gen.generate_section(SectionCoord::from_world_block(x, y, z));
+        assert!(blocks.get(section.get(x.rem_euclid(32) as usize, y.rem_euclid(32) as usize,
+            z.rem_euclid(32) as usize)).collidable);
+    }
+}
+
+#[test]
+fn village_roads_have_walkable_connections_to_plaza() {
+    let manifest = StructureManifest::generate(
+        424242, TerrainPreset::Balanced, DimensionId::Overworld, (0, 0),
+    );
+    let plan = &manifest.village_plans[0];
+    let mut levels: FxHashMap<_, _> = plan.roads.iter().map(|r| ((r.x, r.z), r.y)).collect();
+    let mut reachable = vec![(plan.center.x, plan.center.z, plan.center.y)];
+    for z in plan.center.z - 5..=plan.center.z + 5 {
+        for x in plan.center.x - 5..=plan.center.x + 5 {
+            reachable.push((x, z, plan.center.y));
+        }
+    }
+    while let Some((x, z, y)) = reachable.pop() {
+        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let next = (x + dx, z + dz);
+            if levels.get(&next).is_some_and(|h| (h - y).abs() <= 1) {
+                reachable.push((next.0, next.1, levels.remove(&next).unwrap()));
+            }
+        }
+    }
+    assert!(levels.is_empty(), "disconnected road tiles: {levels:?}");
+    for gate in manifest.placements.iter().filter(|st| {
+        matches!(st.kind, StructureKind::EmberRiftGate | StructureKind::AetherSkyGate)
+    }) {
+        assert!(gate.anchor.x + gate.radius < plan.min_x || gate.anchor.x - gate.radius > plan.max_x);
+    }
 }
 
 #[test]
@@ -428,6 +729,11 @@ fn test_isometric_block_icons_generation() {
         .pixels
         .iter()
         .any(|p| p.a() > 200));
+    let equipment: Vec<_> = generate_equipment_icons(&reg).collect();
+    for id in [item::HOE, item::SWORD, item::SEED, item::GRAIN] {
+        let index = icon_index(id).unwrap() - block_id::BLOCK_COUNT;
+        assert!(equipment[index].pixels.iter().any(|p| p.a() > 200));
+    }
 }
 
 #[test]
@@ -654,6 +960,10 @@ fn test_organic_procedural_village_variety_and_no_overlap() {
 
 #[test]
 fn test_chat_commands_and_gamerules() {
+    assert!(parse_coord("NaN", 0.0).is_err());
+    assert!(parse_coord("~inf", 0.0).is_err());
+    assert!(parse_coord("2147483647", 0.0).is_err());
+    assert_eq!(parse_coord("~-32.5", 4.0).unwrap(), -28.5);
     let blocks = BlockRegistry::new();
     let spawn = find_dimension_spawn(424242, TerrainPreset::Balanced, DimensionId::Overworld);
     let manifest = StructureManifest::generate(
@@ -683,6 +993,7 @@ fn test_chat_commands_and_gamerules() {
     let mut fl = FluidSimulator::new();
     let mut gr = GameRules::default();
     let mut custom_sp = None;
+    let mut world_mode = WorldMode::Creative;
 
     macro_rules! run_cmd {
         ($line:expr) => {{
@@ -691,6 +1002,7 @@ fn test_chat_commands_and_gamerules() {
                 yaw: &mut yaw,
                 pitch: &mut pitch,
                 movement: &mut mv,
+                mode: world_mode,
                 hotbar: &mut hb,
                 clock: &mut clk,
                 weather: &mut w,
@@ -734,6 +1046,16 @@ fn test_chat_commands_and_gamerules() {
 
     run_cmd!("/locate structure village");
     assert!(chat.messages.back().unwrap().text.contains("Village"));
+
+    world_mode = WorldMode::Survival;
+    run_cmd!("/gm creative");
+    assert!(chat.messages.back().unwrap().text.contains("서바이벌"));
+    run_cmd!("/fly");
+    assert_eq!(mv.mode, MovementMode::Walking);
+    run_cmd!("/give stone_sword");
+    assert_eq!(hb.selected_item(), block_id::AMBER_LANTERN);
+    run_cmd!("/time set noon");
+    assert!((clk.ticks() - 18000.0).abs() < 1.0);
 }
 
 #[test]

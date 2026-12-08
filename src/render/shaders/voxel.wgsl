@@ -13,6 +13,7 @@ struct FrameUniform {
     screen_size_and_inv: vec4<f32>,
     render_flags_0: vec4<f32>,
     render_flags_1: vec4<f32>,
+    gate_signal: vec4<f32>,
 };
 
 struct ShadowUniform {
@@ -157,7 +158,8 @@ fn is_leaf_or_flora(id: u32) -> bool {
         || id == 43u
         || id == 45u
         || id == 47u
-        || (id >= 84u && id <= 95u);
+        || (id >= 84u && id <= 95u)
+        || (id >= 97u && id <= 99u);
 }
 
 fn bayer4x4(pos: vec2<i32>) -> f32 {
@@ -207,91 +209,6 @@ fn compute_sky_fog_color(view_ray: vec3<f32>, sun_dir: vec3<f32>, day: f32) -> v
 }
 
 // 16-tap Vogel disk offsets
-const VOGEL_OFFSETS: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
-    vec2<f32>(0.1767, 0.0000),
-    vec2<f32>(-0.2261, 0.2054),
-    vec2<f32>(0.0329, -0.3941),
-    vec2<f32>(0.3401, 0.3125),
-    vec2<f32>(-0.5177, 0.0585),
-    vec2<f32>(0.2923, -0.4910),
-    vec2<f32>(0.1714, 0.6001),
-    vec2<f32>(-0.6251, -0.2683),
-    vec2<f32>(0.6844, -0.2449),
-    vec2<f32>(-0.2896, 0.7133),
-    vec2<f32>(-0.3183, -0.7429),
-    vec2<f32>(0.8077, 0.2580),
-    vec2<f32>(-0.7931, 0.4150),
-    vec2<f32>(0.3204, -0.8758),
-    vec2<f32>(0.4272, 0.8712),
-    vec2<f32>(-0.9600, -0.1930)
-);
-
-fn sample_csm_cascade(wp: vec3<f32>, geom_n: vec3<f32>, sun_dir: vec3<f32>, cascade_idx: i32, rot: f32) -> f32 {
-    let normal_bias = (0.04 + 0.05 * f32(cascade_idx)) * (1.0 - max(dot(geom_n, sun_dir), 0.0));
-    let biased_wp = wp + geom_n * normal_bias;
-    let light_clip = shadow.cascade_vp[cascade_idx] * vec4<f32>(biased_wp, 1.0);
-    let ndc = light_clip.xyz / max(light_clip.w, 0.0001);
-    let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-
-    let in_bounds = suv.x > 0.002 && suv.x < 0.998 && suv.y > 0.002 && suv.y < 0.998 && ndc.z > 0.0 && ndc.z < 1.0;
-    let texel = shadow.shadow_params.x * (1.0 + f32(cascade_idx) * 0.35);
-    let radius = texel * 1.9;
-    let c_rot = cos(rot);
-    let s_rot = sin(rot);
-    let depth_ref = clamp(ndc.z - 0.00045, 0.0, 1.0);
-
-    var acc = 0.0;
-    let taps = select(8, 16, shadow.shadow_params.w > 0.8);
-    for (var i = 0; i < 16; i++) {
-        if i >= taps {
-            break;
-        }
-        let v = VOGEL_OFFSETS[i];
-        let rv = vec2<f32>(v.x * c_rot - v.y * s_rot, v.x * s_rot + v.y * c_rot);
-        let tap_uv = clamp(suv + rv * radius, vec2<f32>(0.001), vec2<f32>(0.999));
-        acc += textureSampleCompareLevel(shadow_map, shadow_sampler, tap_uv, cascade_idx, depth_ref);
-    }
-    let vis = acc / f32(taps);
-    return select(1.0, vis, in_bounds);
-}
-
-fn sample_csm(wp: vec3<f32>, geom_n: vec3<f32>, sun_dir: vec3<f32>, view_dist: f32, pixel_pos: vec2<f32>) -> f32 {
-    if frame.render_flags_0.x < 0.5 || frame.cam_pos_and_day.w < 0.04 {
-        return 1.0;
-    }
-    let rot = hash12(pixel_pos) * PI * 2.0;
-    let s0 = shadow.cascade_splits.x;
-    let s1 = shadow.cascade_splits.y;
-    let s2 = shadow.cascade_splits.z;
-    let max_c = i32(shadow.cascade_splits.w) - 1;
-
-    var c0 = 0;
-    var c1 = 0;
-    var blend = 0.0;
-    if view_dist < s0 {
-        c0 = 0;
-        c1 = min(1, max_c);
-        blend = smoothstep(s0 * 0.78, s0, view_dist);
-    } else if view_dist < s1 && max_c >= 1 {
-        c0 = 1;
-        c1 = min(2, max_c);
-        blend = smoothstep(s1 * 0.78, s1, view_dist);
-    } else {
-        c0 = max_c;
-        c1 = max_c;
-        blend = 0.0;
-    }
-
-    let v0 = sample_csm_cascade(wp, geom_n, sun_dir, c0, rot);
-    var res = v0;
-    if blend > 0.005 && c1 != c0 {
-        let v1 = sample_csm_cascade(wp, geom_n, sun_dir, c1, rot);
-        res = mix(v0, v1, blend);
-    }
-    let fade = smoothstep(s2 * 0.85, s2, view_dist);
-    return mix(res, 1.0, fade);
-}
-
 fn ggx_direct(
     albedo: vec3<f32>,
     n: vec3<f32>,
@@ -408,6 +325,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
     let micro_w = 1.0 - smoothstep(14.0, 42.0, dist);
     albedo *= mix(0.92, 1.08, macro_n * 0.55 + tri_n * 0.45);
     albedo *= mix(1.0, mix(0.95, 1.05, micro_n), micro_w * 0.65);
+    if in.block_id == 96u {
+        let furrow = abs(fract(in.world_pos.x * 3.0) - 0.5);
+        albedo *= mix(0.52, 0.91, smoothstep(0.08, 0.33, furrow));
+    }
 
     var roughness = clamp(orm_sample.r + (micro_n - 0.5) * 0.08 * micro_w, 0.04, 0.98);
     let metallic = orm_sample.g;
@@ -435,7 +356,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
     let sky_col = frame.sky_zenith_and_fog.rgb;
     let horizon_col = frame.sky_horizon_and_exposure.rgb;
 
-    let csm_vis = sample_csm(in.world_pos, geom_n, sun_dir, in.view_depth, in.clip_pos.xy);
+    let csm_vis = sun_shadow(in.world_pos, geom_n, sun_dir, in.view_depth);
     let cloud_shad = world_cloud_shadow(in.world_pos);
     let weather_dim = mix(1.0, 0.35, clamp(atmo.weather.x * 0.55 + atmo.weather.y * 0.45, 0.0, 1.0));
     let sun_vis = csm_vis * cloud_shad * weather_dim * smoothstep(-0.02, 0.12, sun_dir.y);
@@ -478,8 +399,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
 
     // Warm golden candlelight blocklight (lanterns, lava, crystals, moonstone)
     let flicker = 0.94 + 0.06 * sin(frame.sun_dir_and_time.w * 4.5 + in.world_pos.x * 0.9 + in.world_pos.z * 1.1);
-    let blk_curve = pow(in.block_light, 1.65) * 2.65 * flicker;
-    let block_lit = albedo * vec3<f32>(1.0, 0.68, 0.30) * blk_curve * voxel_ao;
+    let blk_curve = pow(in.block_light, 1.38) * 3.15 * flicker;
+    let light_tint = mix(vec3<f32>(1.0, 0.63, 0.28), vec3<f32>(1.0, 0.84, 0.54), in.block_light);
+    let block_lit = albedo * light_tint * blk_curve * voxel_ao;
 
     // Fresnel sky specular sheen (wet puddles, polished stone, and ores)
     let ndv = max(dot(n, view_dir), 0.001);
@@ -488,7 +410,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
 
     let emit = albedo * emission_of(in.block_id) * max(emissive_mask, 0.25);
 
-    var color = direct + ambient + block_lit + sheen + emit;
+    let gate_delta = frame.gate_signal.xyz - in.world_pos;
+    let gate_distance = length(gate_delta);
+    let gate_falloff = abs(frame.gate_signal.w) * (1.0 - smoothstep(2.0, 7.0, gate_distance));
+    let gate_facing = 0.30 + 0.70 * max(dot(n, gate_delta / max(gate_distance, 0.001)), 0.0);
+    let gate_color = select(vec3<f32>(0.27, 0.82, 1.0), vec3<f32>(0.80, 0.32, 1.0), frame.gate_signal.w < 0.0);
+    var color = direct + ambient + block_lit + sheen + emit + albedo * gate_color * gate_falloff * gate_facing;
 
     // Valley height mist + smooth aerial perspective + circular continuous horizon fade + chunk load mist
     let fog_scale = frame.sky_zenith_and_fog.w;

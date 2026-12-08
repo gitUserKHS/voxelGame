@@ -1,6 +1,10 @@
 pub mod clock;
 pub mod commands;
+pub mod drops;
 pub mod entities;
+pub mod gates;
+pub mod homestead;
+pub mod items;
 pub mod photo;
 pub mod player;
 pub mod weather;

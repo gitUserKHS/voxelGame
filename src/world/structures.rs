@@ -1,11 +1,12 @@
 use crate::world::block::block_id;
 use crate::world::dimension::DimensionId;
 use crate::world::terrain::{hash64, Biome, TerrainGenerator, TerrainPreset};
+use crate::world::trees::TREE_REACH;
 use crate::world::types::{
-    floor_div, BlockId, IVec3, Section, SEA_LEVEL, SECTION_SIZE_I32, WORLD_MAX_Y, WORLD_MIN_Y,
+    floor_div, BlockId, IVec3, Section, SectionCoord, SEA_LEVEL, SECTION_SIZE_I32, WORLD_MAX_Y, WORLD_MIN_Y,
 };
 use parking_lot::RwLock;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
@@ -224,6 +225,16 @@ pub struct StructureManifest {
 }
 
 const GRID_CELL: i32 = 384;
+const GRID_STRUCTURE_RADIUS: i32 = 72;
+
+fn rotate_xz(x: i32, z: i32, rot: u8) -> (i32, i32) {
+    match rot & 3 {
+        0 => (x, z),
+        1 => (-z, x),
+        2 => (-x, -z),
+        _ => (z, -x),
+    }
+}
 
 #[inline]
 fn rng_unit(seed: u64, salt: u64) -> f64 {
@@ -241,9 +252,9 @@ fn rot_dir(dx: f64, dz: f64) -> u8 {
             2 // -Z
         }
     } else if dx >= 0.0 {
-        1 // +X
+        3 // +X
     } else {
-        3 // -X
+        1 // -X
     }
 }
 
@@ -260,14 +271,6 @@ fn front_vector(rot: u8) -> (i32, i32) {
 
 #[inline]
 fn facing_rot_for_offset(to_road_x: i32, to_road_z: i32) -> u8 {
-    for rot in 0..4u8 {
-        let (fx, fz) = front_vector(rot);
-        if fx * to_road_x + fz * to_road_z > 0 && fx.abs() * to_road_x.abs() >= fz.abs() * to_road_z.abs()
-            || (fz * to_road_z > 0 && fz.abs() * to_road_z.abs() > fx.abs() * to_road_x.abs())
-        {
-            return rot;
-        }
-    }
     rot_dir(to_road_x as f64, to_road_z as f64)
 }
 
@@ -280,13 +283,13 @@ pub fn generate_village_plan(
     v_seed: u64,
     ensure_landmarks: bool,
 ) -> VillagePlan {
-    let col = gen.sample_column(cx, cz);
-    let center_y = col.surface.max(SEA_LEVEL + 2);
+    let col = gen.generated_column(cx, cz);
+    let center_y = gen.overworld_surface(cx, cz, col).max(SEA_LEVEL + 2);
     let palette = VillagePalette::from_biome(col.biome);
     let center = IVec3::new(cx, center_y, cz);
 
     let mut occupied: Vec<(i32, i32, i32, i32)> = Vec::new();
-    let mut road_cells: FxHashSet<(i32, i32)> = FxHashSet::default();
+    let mut road_cells: FxHashMap<(i32, i32), i32> = FxHashMap::default();
     let mut roads: Vec<VillageRoadPoint> = Vec::new();
     let mut buildings: Vec<VillageBuilding> = Vec::new();
 
@@ -305,7 +308,7 @@ pub fn generate_village_plan(
     occupied.push((cx - 6, cz - 6, cx + 6, cz + 6));
     for z in (cz - 5)..=(cz + 5) {
         for x in (cx - 5)..=(cx + 5) {
-            road_cells.insert((x, z));
+            road_cells.insert((x, z), center_y);
         }
     }
 
@@ -325,6 +328,8 @@ pub fn generate_village_plan(
         let mut px = start_x;
         let mut pz = start_z;
         let mut prev_y = start_y;
+        let mut prev_x = px.round() as i32;
+        let mut prev_z = pz.round() as i32;
         for step in 1..=max_steps {
             if step % 6 == 0 {
                 let bend = (rng_unit(v_seed, salt_base + step as u64) - 0.5) * 0.58;
@@ -334,35 +339,48 @@ pub fn generate_village_plan(
             pz += heading.sin();
             let ix = px.round() as i32;
             let iz = pz.round() as i32;
-            let surf = gen.surface_height(ix, iz);
-            let is_bridge = surf <= SEA_LEVEL;
-            let road_y = if is_bridge { SEA_LEVEL + 1 } else { surf };
-            if step > 1 && (road_y - prev_y).abs() > 6 {
+            let road_surface = gen.surface_height(ix, iz).max(SEA_LEVEL + 1);
+            let road_y = road_cells.get(&(ix, iz)).copied()
+                .unwrap_or(road_surface.clamp(prev_y - 1, prev_y + 1));
+            if (road_y - prev_y).abs() > 1 || (road_surface - road_y).abs() > 4 {
                 break;
             }
-            prev_y = road_y;
 
-            // 3-block road corridor
-            let nx = (-heading.sin()).round() as i32;
-            let nz = (heading.cos()).round() as i32;
-            for w in -1..=1_i32 {
-                let rx = ix + nx * w;
-                let rz = iz + nz * w;
-                if road_cells.insert((rx, rz)) {
-                    let wy = if is_bridge {
-                        road_y
-                    } else {
-                        gen.surface_height(rx, rz).max(SEA_LEVEL + 1)
-                    };
+            let (nx, nz) = front_vector(rot_dir(-heading.sin(), heading.cos()));
+            let is_bridge = gen.surface_height(ix, iz) < SEA_LEVEL;
+            let corner = if ix != prev_x && iz != prev_z {
+                let open_corner = [(ix, prev_z), (prev_x, iz)].into_iter().find(|pos| {
+                    road_cells.get(pos).is_none_or(|&y| {
+                        (y - prev_y).abs() <= 1 && (y - road_y).abs() <= 1
+                    })
+                });
+                let Some(corner) = open_corner else { break };
+                Some(corner)
+            } else {
+                None
+            };
+            let mut stamp_tile = |x, z, y, lamp| {
+                if let std::collections::hash_map::Entry::Vacant(entry) = road_cells.entry((x, z)) {
+                    let ground = gen.surface_height(x, z);
+                    let is_bridge = ground < SEA_LEVEL;
+                    entry.insert(y);
                     roads.push(VillageRoadPoint {
-                        x: rx,
-                        y: wy,
-                        z: rz,
+                        x,
+                        y,
+                        z,
                         is_bridge,
-                        lamp: w == 1 && step % 9 == 4 && !is_bridge,
+                        lamp: lamp && !is_bridge,
                     });
                 }
+            };
+            if let Some((x, z)) = corner {
+                stamp_tile(x, z, prev_y, false);
             }
+            stamp_tile(ix, iz, road_y, false);
+            for w in [-1, 1] {
+                stamp_tile(ix + nx * w, iz + nz * w, road_y, w == 1 && step % 9 == 4);
+            }
+            (prev_x, prev_y, prev_z) = (ix, road_y, iz);
 
             if let Some(mids) = mid_out.as_deref_mut() {
                 if step == 14 || step == 24 {
@@ -371,8 +389,8 @@ pub fn generate_village_plan(
             }
             if !is_bridge && step >= 6 && step % 5 == 1 {
                 let side_sign = if ((step / 5) + salt_base as i32) % 2 == 0 { 1 } else { -1 };
-                let perp_dx = ((-heading.sin()) * side_sign as f64).round() as i32;
-                let perp_dz = ((heading.cos()) * side_sign as f64).round() as i32;
+                let perp_dx = nx * side_sign;
+                let perp_dz = nz * side_sign;
                 building_slots.push((ix, iz, perp_dx, perp_dz, step));
                 building_slots.push((ix, iz, -perp_dx, -perp_dz, step));
             }
@@ -384,8 +402,8 @@ pub fn generate_village_plan(
         let heading = base_angle + (arm as f64) * (std::f64::consts::TAU / arm_count as f64) + jitter;
         let len = 28 + (rng_unit(v_seed, 200 + arm as u64) * 18.0) as i32;
         grow_road(
-            cx as f64 + heading.cos() * 5.0,
-            cz as f64 + heading.sin() * 5.0,
+            cx as f64 + heading.cos() * 4.0,
+            cz as f64 + heading.sin() * 4.0,
             heading,
             len,
             center_y,
@@ -406,25 +424,17 @@ pub fn generate_village_plan(
     }
 
     // Helper checking parcel collision with both existing buildings and roads
-    let fits_parcel = |ax: i32,
-                       az: i32,
-                       hw: i32,
-                       hd: i32,
+    let fits_parcel = |(x0, z0, x1, z1): (i32, i32, i32, i32),
                        occupied: &[(i32, i32, i32, i32)],
-                       road_cells: &FxHashSet<(i32, i32)>|
-     -> bool {
-        let x0 = ax - hw - 1;
-        let x1 = ax + hw + 1;
-        let z0 = az - hd - 1;
-        let z1 = az + hd + 1;
+                       road_cells: &FxHashMap<(i32, i32), i32>| {
         for &(ox0, oz0, ox1, oz1) in occupied {
             if x0 <= ox1 && x1 >= ox0 && z0 <= oz1 && z1 >= oz0 {
                 return false;
             }
         }
-        for z in (az - hd)..=(az + hd) {
-            for x in (ax - hw)..=(ax + hw) {
-                if road_cells.contains(&(x, z)) {
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                if road_cells.contains_key(&(x, z)) {
                     return false;
                 }
             }
@@ -438,23 +448,13 @@ pub fn generate_village_plan(
     let target_buildings = 8 + (hash64(v_seed ^ 0x7D) % 5) as usize; // 8..=12
 
     // Pass A: try road-side slots; if ensure_landmarks is set and some landmark missed due to terrain, run Pass B fallback ring
-    let mut fallback_slots = Vec::new();
-    for &rad in &[13.0_f64, 19.0] {
-        for a in 0..12_i32 {
-            let ang = base_angle + (a as f64) * (std::f64::consts::TAU / 12.0);
-            fallback_slots.push((
-                cx + (ang.cos() * rad).round() as i32,
-                cz + (ang.sin() * rad).round() as i32,
-                ang.cos().round() as i32,
-                ang.sin().round() as i32,
-                10 + a,
-            ));
-        }
-    }
-
     let mut all_slots = building_slots;
     if ensure_landmarks {
-        all_slots.extend(fallback_slots);
+        for road in roads.iter().filter(|r| !r.is_bridge).step_by(3) {
+            for (dx, dz) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+                all_slots.push((road.x, road.z, dx, dz, 0));
+            }
+        }
     }
 
     for (si, &(rx, rz, pdx, pdz, _step)) in all_slots.iter().enumerate() {
@@ -499,20 +499,31 @@ pub fn generate_village_plan(
         };
 
         let rot = facing_rot_for_offset(-pdx, -pdz);
-        let (eff_hw, eff_hd) = if rot % 2 == 1 { (hd, hw) } else { (hw, hd) };
-        let offset = (eff_hw.max(eff_hd) + 3).max(5);
+        // Include the windmill's sails and the full area that stamping clears.
+        let (left, back, right, front) = match kind {
+            VillageBuildingKind::Windmill => (-5, -4, 5, 7),
+            _ => (-hw - 1, -hd - 1, hw + 1, hd + 1),
+        };
+        let offset = front + 4;
         let ax = rx + pdx * offset;
         let az = rz + pdz * offset;
+        let (x0, z0) = rotate_xz(left, back, rot);
+        let (x1, z1) = rotate_xz(right, front, rot);
+        let bounds = (ax + x0.min(x1), az + z0.min(z1), ax + x0.max(x1), az + z0.max(z1));
+        if !fits_parcel(bounds, &occupied, &road_cells) {
+            continue;
+        }
 
         let c_surf = gen.surface_height(ax, az);
         if c_surf < SEA_LEVEL - 1 {
             continue;
         }
         let h_span = [
-            gen.surface_height(ax + eff_hw, az),
-            gen.surface_height(ax - eff_hw, az),
-            gen.surface_height(ax, az + eff_hd),
-            gen.surface_height(ax, az - eff_hd),
+            c_surf,
+            gen.surface_height(bounds.0, bounds.1),
+            gen.surface_height(bounds.0, bounds.3),
+            gen.surface_height(bounds.2, bounds.1),
+            gen.surface_height(bounds.2, bounds.3),
         ];
         let min_s = h_span.iter().copied().min().unwrap_or(c_surf);
         let max_s = h_span.iter().copied().max().unwrap_or(c_surf);
@@ -524,7 +535,19 @@ pub fn generate_village_plan(
         if max_s - min_s > slope_limit {
             continue;
         }
-        if !fits_parcel(ax, az, eff_hw, eff_hd, &occupied, &road_cells) {
+        let by = c_surf.max(SEA_LEVEL + 1);
+        let end_distance = (front + 1..=offset).find(|&d| {
+            road_cells.contains_key(&(ax - pdx * d, az - pdz * d))
+        }).unwrap_or(offset);
+        let street_y = road_cells[&(ax - pdx * end_distance, az - pdz * end_distance)];
+        let approach_len = end_distance - front;
+        if (by - street_y).abs() > approach_len || (front + 1..end_distance).any(|d| {
+            let x = ax - pdx * d;
+            let z = az - pdz * d;
+            occupied.iter().any(|&(x0, z0, x1, z1)| {
+                (x0..=x1).contains(&x) && (z0..=z1).contains(&z)
+            })
+        }) {
             continue;
         }
 
@@ -534,34 +557,18 @@ pub fn generate_village_plan(
             has_windmill = true;
         }
 
-        let by = c_surf.max(SEA_LEVEL + 1);
-        occupied.push((ax - eff_hw - 1, az - eff_hd - 1, ax + eff_hw + 1, az + eff_hd + 1));
+        occupied.push(bounds);
 
-        // Connect doorstep path cleanly to street
-        let step_x = (rx - ax).signum();
-        let step_z = (rz - az).signum();
-        let mut px_c = ax + step_x * eff_hw.min(offset - 1);
-        let mut pz_c = az + step_z * eff_hd.min(offset - 1);
-        for _ in 0..8 {
-            if road_cells.contains(&(px_c, pz_c)) {
-                break;
-            }
-            if road_cells.insert((px_c, pz_c)) {
-                roads.push(VillageRoadPoint {
-                    x: px_c,
-                    y: gen.surface_height(px_c, pz_c).max(SEA_LEVEL + 1),
-                    z: pz_c,
-                    is_bridge: false,
-                    lamp: false,
-                });
-            }
-            if px_c != rx {
-                px_c += (rx - px_c).signum();
-            } else if pz_c != rz {
-                pz_c += (rz - pz_c).signum();
-            } else {
-                break;
-            }
+        for d in front + 1..end_distance {
+            let x = ax - pdx * d;
+            let z = az - pdz * d;
+            let y = by + ((street_y - by) * (d - front)) / approach_len;
+            road_cells.insert((x, z), y);
+            roads.push(VillageRoadPoint {
+                x, y, z,
+                is_bridge: gen.surface_height(x, z) < SEA_LEVEL,
+                lamp: false,
+            });
         }
 
         buildings.push(VillageBuilding {
@@ -607,30 +614,47 @@ pub fn generate_village_plan(
     }
 }
 
-static VILLAGE_CACHE: OnceLock<RwLock<FxHashMap<(u64, u8, i32, i32), Arc<VillagePlan>>>> =
-    OnceLock::new();
+type VillageCacheKey = (u64, TerrainPreset, u64, i32, i32);
+static VILLAGE_CACHE: OnceLock<RwLock<FxHashMap<VillageCacheKey, Arc<VillagePlan>>>> = OnceLock::new();
 
 fn get_or_build_village_plan(
     gen: &TerrainGenerator,
     cx: i32,
     cz: i32,
     v_seed: u64,
-    ensure_landmarks: bool,
 ) -> Arc<VillagePlan> {
     let cache = VILLAGE_CACHE.get_or_init(|| RwLock::new(FxHashMap::default()));
-    let key = (gen.seed(), gen.dimension() as u8, cx, cz);
+    let key = (gen.seed(), gen.preset(), v_seed, cx, cz);
     {
         let r = cache.read();
         if let Some(p) = r.get(&key) {
             return Arc::clone(p);
         }
     }
-    let plan = Arc::new(generate_village_plan(gen, cx, cz, v_seed, ensure_landmarks));
+    let plan = Arc::new(generate_village_plan(gen, cx, cz, v_seed, false));
     let mut w = cache.write();
     if w.len() > 96 {
         w.clear();
     }
     Arc::clone(w.entry(key).or_insert(plan))
+}
+
+fn aether_site(gen: &TerrainGenerator, x: i32, z: i32, radius: i32) -> Option<i32> {
+    let y = gen.aether_surface(x, z)?;
+    if [(-radius, -radius), (radius, -radius), (-radius, radius), (radius, radius)]
+        .into_iter().all(|(dx, dz)| {
+            gen.aether_surface(x + dx, z + dz).is_some_and(|ground| (y - ground).abs() <= 5)
+        })
+    {
+        Some(y)
+    } else {
+        None
+    }
+}
+
+fn overlaps_square(x: i32, z: i32, radius: i32, st: &StructurePlacement) -> bool {
+    let reach = radius + st.radius;
+    st.anchor.x.abs_diff(x) <= reach as u32 && st.anchor.z.abs_diff(z) <= reach as u32
 }
 
 impl StructureManifest {
@@ -675,7 +699,7 @@ impl StructureManifest {
                             };
                             let vx = spawn_xz.0 + (ang.cos() * dist).round() as i32;
                             let vz = spawn_xz.1 + (ang.sin() * dist).round() as i32;
-                            let col = gen.sample_column(vx, vz);
+                            let col = gen.generated_column(vx, vz);
                             if col.surface < SEA_LEVEL + 2 || col.surface > SEA_LEVEL + 42 {
                                 continue;
                             }
@@ -733,46 +757,58 @@ impl StructureManifest {
                         });
                     }
                 }
+                // Keep the gateways outside the village footprint and prefer dry, level sites.
+                for (kind, sign, gate_seed, rot) in [
+                    (StructureKind::EmberRiftGate, 1, seed ^ 0xE3B7, 1),
+                    (StructureKind::AetherSkyGate, -1, seed ^ 0xAE77, 2),
+                ] {
+                    let r = kind.max_radius();
+                    let base = if sign == 1 { plan.max_x + r + 1 } else { plan.min_x - r - 1 };
+                    let mut best = None;
+                    for dx in [0, 12, 24] {
+                        for dz in [-26, -12, 0, 12, 26] {
+                            let (x, z) = (base + dx * sign, starter_z + dz);
+                            let y = gen.surface_height(x, z);
+                            let mut score = (SEA_LEVEL + 2 - y).max(0) * 4;
+                            for (ox, oz) in [(-4, -4), (-4, 4), (4, -4), (4, 4)] {
+                                score += (gen.surface_height(x + ox, z + oz) - y).abs();
+                            }
+                            if best.is_none_or(|(old_score, _)| score < old_score) {
+                                best = Some((score, IVec3::new(x, y.max(SEA_LEVEL + 2), z)));
+                            }
+                        }
+                    }
+                    placements.push(StructurePlacement {
+                        kind, anchor: best.unwrap().1, radius: r, seed: gate_seed, rot,
+                    });
+                }
                 village_plans.push(plan);
-
-                // 2. Guaranteed dimension gateways within reach of starter village
-                let ember_x = starter_x + 34;
-                let ember_z = starter_z - 26;
-                let ember_y = gen.surface_height(ember_x, ember_z).max(SEA_LEVEL + 2);
-                placements.push(StructurePlacement {
-                    kind: StructureKind::EmberRiftGate,
-                    anchor: IVec3::new(ember_x, ember_y, ember_z),
-                    radius: StructureKind::EmberRiftGate.max_radius(),
-                    seed: seed ^ 0xE3B7,
-                    rot: 1,
-                });
-
-                let aether_x = starter_x - 34;
-                let aether_z = starter_z + 26;
-                let aether_y = gen.surface_height(aether_x, aether_z).max(SEA_LEVEL + 2);
-                placements.push(StructurePlacement {
-                    kind: StructureKind::AetherSkyGate,
-                    anchor: IVec3::new(aether_x, aether_y, aether_z),
-                    radius: StructureKind::AetherSkyGate.max_radius(),
-                    seed: seed ^ 0xAE77,
-                    rot: 2,
-                });
 
                 // 3. Seed-varied Stone Keep overlooking valley ~115 blocks away
                 let keep_ang = spawn_yaw - 0.85 + rng_unit(seed, 551) * 0.6;
                 let keep_x = starter_x + (keep_ang.cos() * 112.0).round() as i32;
                 let keep_z = starter_z + (keep_ang.sin() * 112.0).round() as i32;
+                let mut keep_x = keep_x;
+                let mut keep_z = keep_z;
+                let keep_radius = StructureKind::StoneKeep.max_radius();
+                while placements.iter().any(|st| {
+                    // The plaza's radius covers all road and building geometry.
+                    overlaps_square(keep_x, keep_z, keep_radius, st)
+                }) {
+                    keep_x += (keep_ang.cos() * 24.0).round() as i32;
+                    keep_z += (keep_ang.sin() * 24.0).round() as i32;
+                }
                 let keep_y = gen.surface_height(keep_x, keep_z).max(SEA_LEVEL + 3);
                 placements.push(StructurePlacement {
                     kind: StructureKind::StoneKeep,
                     anchor: IVec3::new(keep_x, keep_y, keep_z),
-                    radius: StructureKind::StoneKeep.max_radius(),
+                    radius: keep_radius,
                     seed: seed ^ 0x4EEF,
                     rot: (hash64(seed ^ 0x4EEF) % 4) as u8,
                 });
             }
             DimensionId::EmberDepths => {
-                let ay = gen.surface_height(spawn_xz.0, spawn_xz.1).max(46);
+                let ay = gen.surface_height(spawn_xz.0 + 10, spawn_xz.1 + 8).max(46);
                 placements.push(StructurePlacement {
                     kind: StructureKind::EmberRiftGate,
                     anchor: IVec3::new(spawn_xz.0 + 10, ay, spawn_xz.1 + 8),
@@ -786,6 +822,9 @@ impl StructureManifest {
                     let dist = 55.0 + (((h >> 16) & 0xffff) as f64 / 65535.0) * 180.0;
                     let x = spawn_xz.0 + (ang.cos() * dist).round() as i32;
                     let z = spawn_xz.1 + (ang.sin() * dist).round() as i32;
+                    if placements.iter().any(|p| overlaps_square(x, z, StructureKind::EmberCitadel.max_radius(), p)) {
+                        continue;
+                    }
                     let y = gen.surface_height(x, z).max(44);
                     placements.push(StructurePlacement {
                         kind: StructureKind::EmberCitadel,
@@ -797,10 +836,17 @@ impl StructureManifest {
                 }
             }
             DimensionId::AetherIsles => {
-                let ay = gen.surface_height(spawn_xz.0, spawn_xz.1);
+                let (x, z, ay) = [(10, 8), (-10, 8), (10, -8), (-10, -8), (0, 0)]
+                    .into_iter()
+                    .find_map(|(dx, dz)| {
+                        let (x, z) = (spawn_xz.0 + dx, spawn_xz.1 + dz);
+                        aether_site(&gen, x, z, 4).map(|y| (x, z, y))
+                    })
+                    .unwrap_or_else(|| (spawn_xz.0, spawn_xz.1,
+                        gen.aether_surface(spawn_xz.0, spawn_xz.1).unwrap_or(106)));
                 placements.push(StructurePlacement {
                     kind: StructureKind::AetherSkyGate,
-                    anchor: IVec3::new(spawn_xz.0 + 10, ay, spawn_xz.1 + 8),
+                    anchor: IVec3::new(x, ay, z),
                     radius: StructureKind::AetherSkyGate.max_radius(),
                     seed: seed ^ 0xA001,
                     rot: 0,
@@ -811,7 +857,10 @@ impl StructureManifest {
                     let dist = 55.0 + (((h >> 16) & 0xffff) as f64 / 65535.0) * 200.0;
                     let x = spawn_xz.0 + (ang.cos() * dist).round() as i32;
                     let z = spawn_xz.1 + (ang.sin() * dist).round() as i32;
-                    let y = gen.surface_height(x, z);
+                    if placements.iter().any(|p| overlaps_square(x, z, StructureKind::AetherPavilion.max_radius(), p)) {
+                        continue;
+                    }
+                    let Some(y) = aether_site(&gen, x, z, 7) else { continue };
                     placements.push(StructurePlacement {
                         kind: StructureKind::AetherPavilion,
                         anchor: IVec3::new(x, y, z),
@@ -832,16 +881,9 @@ impl StructureManifest {
     }
 }
 
-fn generate_cell_structures(
-    gen: &TerrainGenerator,
-    rx: i32,
-    rz: i32,
-    placements: &mut Vec<StructurePlacement>,
-    village_centers: &mut Vec<IVec3>,
-    village_plans: Option<&mut Vec<Arc<VillagePlan>>>,
-) {
+fn grid_candidate(gen: &TerrainGenerator, rx: i32, rz: i32) -> Option<(i32, i32, u64)> {
     if rx == 0 && rz == 0 {
-        return;
+        return None;
     }
     let h = hash64(
         gen.seed()
@@ -851,27 +893,47 @@ fn generate_cell_structures(
     );
     let cx = rx * GRID_CELL + 64 + ((h & 0xff) as i32 % (GRID_CELL - 128));
     let cz = rz * GRID_CELL + 64 + (((h >> 8) & 0xff) as i32 % (GRID_CELL - 128));
+    Some((cx, cz, h))
+}
+
+fn generate_cell_structures(
+    gen: &TerrainGenerator,
+    candidate: (i32, i32, u64),
+    manifest: Option<&StructureManifest>,
+    placements: &mut Vec<StructurePlacement>,
+    village_centers: &mut Vec<IVec3>,
+    village_plans: Option<&mut Vec<Arc<VillagePlan>>>,
+) {
+    let (cx, cz, h) = candidate;
+    if manifest.is_some_and(|m| m.placements.iter().any(|st| {
+        overlaps_square(cx, cz, GRID_STRUCTURE_RADIUS, st)
+    })) {
+        return;
+    }
     let rot = ((h >> 24) % 4) as u8;
 
     match gen.dimension() {
         DimensionId::Overworld => {
-            let col = gen.sample_column(cx, cz);
-            if col.surface <= SEA_LEVEL + 1 {
+            let col = gen.generated_column(cx, cz);
+            let ground = gen.overworld_surface(cx, cz, col);
+            if ground <= SEA_LEVEL + 1 {
                 return;
             }
+            let add_village = || {
+                village_centers.push(IVec3::new(cx, ground, cz));
+                if let Some(vp) = village_plans {
+                    vp.push(get_or_build_village_plan(gen, cx, cz, h));
+                }
+            };
             let roll = ((h >> 16) & 0xff) % 10;
             match col.biome {
                 Biome::Desert | Biome::Badlands => {
                     if roll < 4 {
-                        let plan = get_or_build_village_plan(gen, cx, cz, h, false);
-                        village_centers.push(plan.center);
-                        if let Some(vp) = village_plans {
-                            vp.push(plan);
-                        }
+                        add_village();
                     } else if roll < 8 {
                         placements.push(StructurePlacement {
                             kind: StructureKind::DesertPyramid,
-                            anchor: IVec3::new(cx, col.surface, cz),
+                            anchor: IVec3::new(cx, ground, cz),
                             radius: StructureKind::DesertPyramid.max_radius(),
                             seed: h,
                             rot,
@@ -879,7 +941,7 @@ fn generate_cell_structures(
                     } else {
                         placements.push(StructurePlacement {
                             kind: StructureKind::EmberRiftGate,
-                            anchor: IVec3::new(cx, col.surface, cz),
+                            anchor: IVec3::new(cx, ground, cz),
                             radius: StructureKind::EmberRiftGate.max_radius(),
                             seed: h,
                             rot,
@@ -888,15 +950,11 @@ fn generate_cell_structures(
                 }
                 Biome::AlpineTaiga | Biome::SnowyPeaks => {
                     if roll < 3 {
-                        let plan = get_or_build_village_plan(gen, cx, cz, h, false);
-                        village_centers.push(plan.center);
-                        if let Some(vp) = village_plans {
-                            vp.push(plan);
-                        }
+                        add_village();
                     } else if roll < 7 {
                         placements.push(StructurePlacement {
                             kind: StructureKind::AlpineWatchtower,
-                            anchor: IVec3::new(cx, col.surface, cz),
+                            anchor: IVec3::new(cx, ground, cz),
                             radius: StructureKind::AlpineWatchtower.max_radius(),
                             seed: h,
                             rot,
@@ -904,7 +962,7 @@ fn generate_cell_structures(
                     } else {
                         placements.push(StructurePlacement {
                             kind: StructureKind::StoneKeep,
-                            anchor: IVec3::new(cx, col.surface, cz),
+                            anchor: IVec3::new(cx, ground, cz),
                             radius: StructureKind::StoneKeep.max_radius(),
                             seed: h,
                             rot,
@@ -914,7 +972,7 @@ fn generate_cell_structures(
                 Biome::VolcanicCoast => {
                     placements.push(StructurePlacement {
                         kind: StructureKind::EmberRiftGate,
-                        anchor: IVec3::new(cx, col.surface, cz),
+                        anchor: IVec3::new(cx, ground, cz),
                         radius: StructureKind::EmberRiftGate.max_radius(),
                         seed: h,
                         rot,
@@ -922,15 +980,11 @@ fn generate_cell_structures(
                 }
                 _ => {
                     if roll < 6 {
-                        let plan = get_or_build_village_plan(gen, cx, cz, h, false);
-                        village_centers.push(plan.center);
-                        if let Some(vp) = village_plans {
-                            vp.push(plan);
-                        }
+                        add_village();
                     } else if roll < 8 {
                         placements.push(StructurePlacement {
                             kind: StructureKind::StoneKeep,
-                            anchor: IVec3::new(cx, col.surface, cz),
+                            anchor: IVec3::new(cx, ground, cz),
                             radius: StructureKind::StoneKeep.max_radius(),
                             seed: h,
                             rot,
@@ -938,7 +992,7 @@ fn generate_cell_structures(
                     } else {
                         placements.push(StructurePlacement {
                             kind: StructureKind::AetherSkyGate,
-                            anchor: IVec3::new(cx, col.surface, cz),
+                            anchor: IVec3::new(cx, ground, cz),
                             radius: StructureKind::AetherSkyGate.max_radius(),
                             seed: h,
                             rot,
@@ -958,7 +1012,7 @@ fn generate_cell_structures(
             });
         }
         DimensionId::AetherIsles => {
-            let y = gen.surface_height(cx, cz);
+            let Some(y) = aether_site(gen, cx, cz, 7) else { return };
             placements.push(StructurePlacement {
                 kind: StructureKind::AetherPavilion,
                 anchor: IVec3::new(cx, y, cz),
@@ -976,6 +1030,18 @@ pub fn procedural_village_centers_near(
     pos: IVec3,
     radius_blocks: i32,
 ) -> Vec<IVec3> {
+    village_centers_near(gen, None, pos, radius_blocks)
+}
+
+pub(crate) fn village_centers_near(
+    gen: &TerrainGenerator,
+    manifest: Option<&StructureManifest>,
+    pos: IVec3,
+    radius_blocks: i32,
+) -> Vec<IVec3> {
+    if gen.dimension() != DimensionId::Overworld || radius_blocks < 0 {
+        return Vec::new();
+    }
     let min_rx = floor_div(pos.x - radius_blocks, GRID_CELL);
     let max_rx = floor_div(pos.x + radius_blocks, GRID_CELL);
     let min_rz = floor_div(pos.z - radius_blocks, GRID_CELL);
@@ -985,7 +1051,14 @@ pub fn procedural_village_centers_near(
     let mut dummy_placements = Vec::new();
     for rz in min_rz..=max_rz {
         for rx in min_rx..=max_rx {
-            generate_cell_structures(gen, rx, rz, &mut dummy_placements, &mut centers, None);
+            if let Some((x, z, h)) = grid_candidate(gen, rx, rz) {
+                let dx = i64::from(x) - i64::from(pos.x);
+                let dz = i64::from(z) - i64::from(pos.z);
+                if dx * dx + dz * dz <= i64::from(radius_blocks).pow(2) {
+                    dummy_placements.clear();
+                    generate_cell_structures(gen, (x, z, h), manifest, &mut dummy_placements, &mut centers, None);
+                }
+            }
         }
     }
     centers
@@ -1011,7 +1084,8 @@ pub fn locate_nearest_structure(
 
     let mut best: Option<(&'static str, IVec3, f64)> = None;
     let mut consider = |label: &'static str, pos: IVec3| {
-        let d2 = ((pos.x - origin.x) as f64).powi(2) + ((pos.z - origin.z) as f64).powi(2);
+        let d2 = (f64::from(pos.x) - f64::from(origin.x)).powi(2)
+            + (f64::from(pos.z) - f64::from(origin.z)).powi(2);
         if best.is_none_or(|b| d2 < b.2) {
             best = Some((label, pos, d2));
         }
@@ -1053,7 +1127,8 @@ pub fn locate_nearest_structure(
         for rx in (rx0 - r_cells)..=(rx0 + r_cells) {
             cell_places.clear();
             cell_villages.clear();
-            generate_cell_structures(gen, rx, rz, &mut cell_places, &mut cell_villages, None);
+            let Some(candidate) = grid_candidate(gen, rx, rz) else { continue };
+            generate_cell_structures(gen, candidate, manifest, &mut cell_places, &mut cell_villages, None);
             if want_village {
                 for &vc in &cell_villages {
                     consider("Village", vc);
@@ -1084,12 +1159,7 @@ struct BoxWriter<'a> {
 impl<'a> BoxWriter<'a> {
     #[inline]
     fn rot_xz(&self, rx: i32, rz: i32) -> (i32, i32) {
-        match self.rot & 3 {
-            0 => (rx, rz),
-            1 => (-rz, rx),
-            2 => (-rx, -rz),
-            _ => (rz, -rx),
-        }
+        rotate_xz(rx, rz, self.rot)
     }
 
     #[inline]
@@ -1118,6 +1188,9 @@ impl<'a> BoxWriter<'a> {
     }
 
     fn fill(&mut self, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, block: BlockId) {
+        if x0 > x1 || y0 > y1 || z0 > z1 {
+            return;
+        }
         let (ax0, az0) = self.rot_xz(x0, z0);
         let (ax1, az1) = self.rot_xz(x1, z1);
         let rx0 = ax0.min(ax1);
@@ -1229,6 +1302,11 @@ fn stamp_village_plan(
             rot: b.rot,
         };
         build_village_building(&mut bw, b, pal);
+        if b.kind != VillageBuildingKind::TownCenter {
+            let front = if b.kind == VillageBuildingKind::Windmill { 7 } else { b.half_d + 1 };
+            bw.fill(0, -3, b.half_d + 1, 0, 0, front, pal.foundation);
+            bw.fill(0, 1, b.half_d + 1, 0, 2, front, block_id::AIR);
+        }
     }
 }
 
@@ -1352,7 +1430,7 @@ fn build_village_building(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &Vill
                         let edge = (in_a && (rx.abs() == hw || rz == -hd || (rz == 0 && rx > 1)))
                             || (in_b && (rx == -hw || rx == 1 || rz == hd));
                         if edge {
-                            let door = rz == 0 && rx == 2 && y <= 2;
+                            let door = rz == hd && rx == 0 && y <= 2;
                             let win = y == 2 && !door && (rx == 0 || rz == -hd / 2);
                             let corner = (rx.abs() == hw && rz == -hd) || (rx == -hw && rz == hd) || (rx == 1 && rz == hd);
                             w.set(rx, y, rz, if door { block_id::AIR } else if win { block_id::CLEAR_GLASS } else if corner { pal.trim } else { pal.wall });
@@ -1796,36 +1874,90 @@ pub fn apply_structures_to_section(section: &mut Section, manifest: &StructureMa
 
 /// Infinite grid-cell procedural villages, castles, pyramids, and temples stamped seamlessly anywhere in the world.
 pub fn apply_procedural_grid_structures(section: &mut Section, gen: &TerrainGenerator) {
-    let ox = section.coord.x * SECTION_SIZE_I32;
-    let oy = section.coord.y * SECTION_SIZE_I32;
-    let oz = section.coord.z * SECTION_SIZE_I32;
+    GridStructures::collect(section.coord, gen, None).stamp(section);
+}
 
-    let min_rx = floor_div(ox - 72, GRID_CELL);
-    let max_rx = floor_div(ox + SECTION_SIZE_I32 + 72, GRID_CELL);
-    let min_rz = floor_div(oz - 72, GRID_CELL);
-    let max_rz = floor_div(oz + SECTION_SIZE_I32 + 72, GRID_CELL);
+fn village_reserves_tree(plan: &VillagePlan, x: i32, y: i32, z: i32) -> bool {
+    (plan.min_x - TREE_REACH..=plan.max_x + TREE_REACH).contains(&x)
+        && (plan.min_z - TREE_REACH..=plan.max_z + TREE_REACH).contains(&z)
+        && (plan.roads.iter().any(|r| r.x.abs_diff(x) <= TREE_REACH as u32
+            && r.z.abs_diff(z) <= TREE_REACH as u32 && r.y.abs_diff(y) <= 27)
+            || plan.buildings.iter().any(|b| {
+                let reach = TREE_REACH + b.half_w.max(b.half_d) + 2;
+                b.anchor.x.abs_diff(x) <= reach as u32 && b.anchor.z.abs_diff(z) <= reach as u32
+                    && b.anchor.y.abs_diff(y) <= 38
+            }))
+}
 
-    let mut placements = Vec::new();
+fn placements_reserve_tree(placements: &[StructurePlacement], x: i32, y: i32, z: i32) -> bool {
+    placements.iter().any(|p| !matches!(p.kind, StructureKind::VillagePlaza | StructureKind::RiversideVillage)
+        && overlaps_square(x, z, TREE_REACH, p) && p.anchor.y.abs_diff(y) <= 42)
+}
+
+impl StructureManifest {
+    pub(crate) fn reserves_tree(&self, x: i32, y: i32, z: i32) -> bool {
+        placements_reserve_tree(&self.placements, x, y, z)
+            || self.village_plans.iter().any(|plan| village_reserves_tree(plan, x, y, z))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GridStructures {
+    placements: Vec<StructurePlacement>,
+    village_plans: Vec<Arc<VillagePlan>>,
+}
+
+impl GridStructures {
+    pub(crate) fn collect(coord: SectionCoord, gen: &TerrainGenerator, manifest: Option<&StructureManifest>) -> Self {
+    let ox = coord.x * SECTION_SIZE_I32;
+    let oz = coord.z * SECTION_SIZE_I32;
+    let mut grid = Self::default();
+    if coord.y * SECTION_SIZE_I32 + SECTION_SIZE_I32 <= 24 {
+        return grid;
+    }
+    let reach = GRID_STRUCTURE_RADIUS + 2 * TREE_REACH;
+    let min_rx = floor_div(ox - reach, GRID_CELL);
+    let max_rx = floor_div(ox + SECTION_SIZE_I32 - 1 + reach, GRID_CELL);
+    let min_rz = floor_div(oz - reach, GRID_CELL);
+    let max_rz = floor_div(oz + SECTION_SIZE_I32 - 1 + reach, GRID_CELL);
+
     let mut dummy_centers = Vec::new();
-    let mut village_plans = Vec::new();
     for rz in min_rz..=max_rz {
         for rx in min_rx..=max_rx {
+            let Some((x, z, h)) = grid_candidate(gen, rx, rz) else { continue };
+            if x + reach < ox || x - reach >= ox + SECTION_SIZE_I32
+                || z + reach < oz || z - reach >= oz + SECTION_SIZE_I32
+            {
+                continue;
+            }
             generate_cell_structures(
                 gen,
-                rx,
-                rz,
-                &mut placements,
+                (x, z, h),
+                manifest,
+                &mut grid.placements,
                 &mut dummy_centers,
-                Some(&mut village_plans),
+                Some(&mut grid.village_plans),
             );
         }
     }
 
-    for vp in &village_plans {
+    grid
+    }
+
+    pub(crate) fn reserves_tree(&self, x: i32, y: i32, z: i32) -> bool {
+        placements_reserve_tree(&self.placements, x, y, z)
+            || self.village_plans.iter().any(|plan| village_reserves_tree(plan, x, y, z))
+    }
+
+    pub(crate) fn stamp(&self, section: &mut Section) {
+    let ox = section.coord.x * SECTION_SIZE_I32;
+    let oy = section.coord.y * SECTION_SIZE_I32;
+    let oz = section.coord.z * SECTION_SIZE_I32;
+    for vp in &self.village_plans {
         stamp_village_plan(section, ox, oy, oz, vp);
     }
 
-    for st in &placements {
+    for st in &self.placements {
         let r = st.radius + 4;
         if st.anchor.x + r < ox
             || st.anchor.x - r >= ox + SECTION_SIZE_I32
@@ -1847,5 +1979,6 @@ pub fn apply_procedural_grid_structures(section: &mut Section, gen: &TerrainGene
             rot: st.rot,
         };
         build_structure(&mut w, st);
+    }
     }
 }

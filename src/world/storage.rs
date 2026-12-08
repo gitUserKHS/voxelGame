@@ -2,13 +2,17 @@ use crate::world::block::block_id;
 use crate::world::types::{
     BlockId, Section, SectionCoord, SectionState, SECTION_VOLUME,
 };
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 const KOAV_MAGIC: u32 = 0x4B4F_4156; // "KOAV"
 const KOAV_VERSION: u16 = 1;
+const HEADER_BYTES: usize = 32;
+const MAX_REGION_BYTES: usize = HEADER_BYTES + SECTION_VOLUME * 4;
+static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
 pub struct RegionStorage {
     root: PathBuf,
@@ -38,13 +42,11 @@ impl RegionStorage {
         }
 
         let final_path = self.path_for(section.coord);
-        let tmp_path = self
-            .root
-            .join(format!("s.{}.{}.{}.region.tmp", section.coord.x, section.coord.y, section.coord.z));
-
-        {
-            let mut file = File::create(&tmp_path)?;
-            let mut buf = Vec::with_capacity(32 + runs.len() * 4);
+        let suffix = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = final_path.with_extension(format!("region.{}.{suffix}.tmp", std::process::id()));
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp_path)?;
+        let result = (|| {
+            let mut buf = Vec::with_capacity(HEADER_BYTES + runs.len() * 4);
             buf.extend_from_slice(&KOAV_MAGIC.to_le_bytes());
             buf.extend_from_slice(&KOAV_VERSION.to_le_bytes());
             buf.extend_from_slice(&0u16.to_le_bytes());
@@ -58,20 +60,24 @@ impl RegionStorage {
                 buf.extend_from_slice(&count.to_le_bytes());
             }
             file.write_all(&buf)?;
-            file.sync_data()?;
+            file.sync_data()
+        })();
+        drop(file);
+        let result = result.and_then(|()| fs::rename(&tmp_path, &final_path));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp_path);
         }
-
-        replace_atomically(&tmp_path, &final_path)
+        result
     }
 
     pub fn load_now(&self, coord: SectionCoord) -> Option<Arc<Section>> {
         let path = self.path_for(coord);
-        let mut file = File::open(&path).ok()?;
+        let file = File::open(&path).ok()?;
         let mut data = Vec::new();
-        file.read_to_end(&mut data).ok()?;
+        file.take((MAX_REGION_BYTES + 1) as u64).read_to_end(&mut data).ok()?;
 
         // Header is 32 bytes in C++ KOAV format (magic4 + ver2 + res2 + seed8 + coord12 + runs4 = 32)
-        if data.len() < 32 {
+        if !(HEADER_BYTES..=MAX_REGION_BYTES).contains(&data.len()) {
             return None;
         }
         let magic = u32::from_le_bytes(data[0..4].try_into().ok()?);
@@ -89,7 +95,7 @@ impl RegionStorage {
             || cy != coord.y
             || cz != coord.z
             || runs_count > SECTION_VOLUME
-            || data.len() < 32 + runs_count * 4
+            || data.len() != HEADER_BYTES + runs_count * 4
         {
             return None;
         }
@@ -97,7 +103,7 @@ impl RegionStorage {
         let mut section = Section::new(coord);
         let mut cursor = 0usize;
         for i in 0..runs_count {
-            let off = 32 + i * 4;
+            let off = HEADER_BYTES + i * 4;
             let block = u16::from_le_bytes(data[off..off + 2].try_into().ok()?);
             let count = u16::from_le_bytes(data[off + 2..off + 4].try_into().ok()?) as usize;
             if count == 0
@@ -116,17 +122,4 @@ impl RegionStorage {
         section.revision = 1;
         Some(Arc::new(section))
     }
-}
-
-fn replace_atomically(tmp: &Path, dst: &Path) -> io::Result<()> {
-    if dst.exists() {
-        // On Windows fs::rename overwrites in modern Rust std, fallback cleanly
-        if let Err(e) = fs::rename(tmp, dst) {
-            let _ = fs::remove_file(dst);
-            fs::rename(tmp, dst).map_err(|_| e)?;
-        }
-    } else {
-        fs::rename(tmp, dst)?;
-    }
-    Ok(())
 }

@@ -1,4 +1,7 @@
+use crate::game::drops::DroppedItems;
+use crate::game::items::WorldMode;
 use crate::game::player::{HotbarState, MovementMode};
+use crate::game::homestead::Homestead;
 use crate::game::weather::WeatherState;
 use crate::world::adventure::JournalState;
 use crate::world::dimension::DimensionId;
@@ -12,9 +15,32 @@ use std::path::{Path, PathBuf};
 pub struct WorldMeta {
     pub id: String,
     pub name: String,
+    #[serde(serialize_with = "serialize_seed", deserialize_with = "deserialize_seed")]
     pub seed: u64,
     pub preset: TerrainPreset,
+    #[serde(default)]
+    pub mode: WorldMode,
     pub last_played_secs: u64,
+}
+
+fn serialize_seed<S: serde::Serializer>(seed: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    match i64::try_from(*seed) {
+        Ok(value) => serializer.serialize_i64(value),
+        Err(_) => serializer.serialize_str(&seed.to_string()),
+    }
+}
+
+fn deserialize_seed<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Seed {
+        Number(u64),
+        Decimal(String),
+    }
+    match Seed::deserialize(deserializer)? {
+        Seed::Number(value) => Ok(value),
+        Seed::Decimal(value) => value.parse().map_err(serde::de::Error::custom),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -28,6 +54,10 @@ pub struct SessionSave {
     pub weather: WeatherState,
     #[serde(default)]
     pub dimension: DimensionId,
+    #[serde(default)]
+    pub homestead: Homestead,
+    #[serde(default)]
+    pub dropped_items: DroppedItems,
 }
 
 impl SessionSave {
@@ -81,7 +111,8 @@ pub fn list_worlds(app_root: &Path) -> Vec<WorldMeta> {
         }
         let meta_path = path.join("world.toml");
         if let Ok(raw) = fs::read_to_string(&meta_path) {
-            if let Ok(meta) = toml::from_str::<WorldMeta>(&raw) {
+            if let Ok(mut meta) = toml::from_str::<WorldMeta>(&raw) {
+                meta.id.clone_from(&id);
                 list.push(meta);
                 continue;
             }
@@ -96,6 +127,7 @@ pub fn list_worlds(app_root: &Path) -> Vec<WorldMeta> {
             },
             seed: 424242,
             preset: TerrainPreset::Balanced,
+            mode: WorldMode::Creative,
             last_played_secs: 0,
         });
     }
@@ -110,9 +142,6 @@ pub fn save_world_meta(app_root: &Path, meta: &WorldMeta) -> std::io::Result<()>
     let tmp = dir.join("world.toml.tmp");
     let text = toml::to_string_pretty(meta).map_err(std::io::Error::other)?;
     fs::write(&tmp, text)?;
-    if path.exists() {
-        let _ = fs::remove_file(&path);
-    }
     fs::rename(tmp, path)?;
     Ok(())
 }
@@ -128,9 +157,6 @@ pub fn save_session(world_dir: &Path, session: &SessionSave) -> std::io::Result<
     let tmp = world_dir.join("session.toml.tmp");
     let text = toml::to_string_pretty(session).map_err(std::io::Error::other)?;
     fs::write(&tmp, text)?;
-    if path.exists() {
-        let _ = fs::remove_file(&path);
-    }
     fs::rename(tmp, path)?;
     Ok(())
 }
@@ -148,9 +174,6 @@ pub fn save_journal(world_dir: &Path, journal: &JournalState) -> std::io::Result
     let tmp = world_dir.join("journal.toml.tmp");
     let text = toml::to_string_pretty(journal).map_err(std::io::Error::other)?;
     fs::write(&tmp, text)?;
-    if path.exists() {
-        let _ = fs::remove_file(&path);
-    }
     fs::rename(tmp, path)?;
     Ok(())
 }

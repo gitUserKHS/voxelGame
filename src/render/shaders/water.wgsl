@@ -13,6 +13,7 @@ struct FrameUniform {
     screen_size_and_inv: vec4<f32>,
     render_flags_0: vec4<f32>,
     render_flags_1: vec4<f32>,
+    gate_signal: vec4<f32>,
 };
 
 struct AtmosphereUniform {
@@ -257,11 +258,13 @@ fn fs_water(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     if !is_water_block(in.block_id) {
         let is_rift_portal = in.block_id == 62u;
         let is_aether_portal = in.block_id == 63u;
+        let resonance = abs(frame.gate_signal.w)
+            * (1.0 - smoothstep(2.5, 3.4, distance(in.world_pos, frame.gate_signal.xyz)));
         var sample_uv = in.uv;
         if is_rift_portal || is_aether_portal {
             let d = sample_uv - vec2<f32>(0.5, 0.5);
             let r = length(d);
-            let ang = atan2(d.y, d.x) + t * 2.2 - r * 7.5;
+            let ang = atan2(d.y, d.x) + t * mix(0.18, 2.2, resonance) - r * 7.5;
             sample_uv = clamp(vec2<f32>(0.5, 0.5) + vec2<f32>(cos(ang), sin(ang)) * r, vec2<f32>(0.02), vec2<f32>(0.98));
         }
         let tex_col = textureSampleLevel(albedo_tex, block_sampler, sample_uv, i32(in.tex_layer), 0.0);
@@ -281,6 +284,10 @@ fn fs_water(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             let ripple = 0.65 + 0.35 * sin(t * 4.2 + length(in.uv - 0.5) * 16.0);
             emit = 3.1 * ripple;
             portal_glow = vec3<f32>(0.32, 0.88, 1.0) * 1.35 * ripple;
+        }
+        if is_rift_portal || is_aether_portal {
+            emit *= mix(0.06, 1.0, resonance);
+            portal_glow *= mix(0.07, 1.0, resonance);
         }
         var col = mix(bg * mix(vec3<f32>(1.0), tex_col.rgb, tint_amt), refl, fresnel * 0.72) + tex_col.rgb * emit * 0.45 + portal_glow;
         let horiz_dist = length(in.world_pos.xz - frame.cam_pos_and_day.xz);

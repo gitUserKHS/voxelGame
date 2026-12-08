@@ -1,9 +1,69 @@
 use crate::render::textures::{ProceduralTextures, TEX_SIZE};
+use crate::game::items::{item, ItemId, EQUIPMENT_AND_RESOURCES};
+use crate::render::item_models::ItemMesh;
 use crate::world::block::{block_id, is_bucket, is_flora, BlockDefinition, BlockRegistry};
 use crate::world::types::BlockId;
 use egui::{Color32, ColorImage};
 
 pub const ICON_SIZE: usize = 48;
+
+pub fn icon_index(id: ItemId) -> Option<usize> {
+    if (id as usize) < block_id::BLOCK_COUNT {
+        Some(id as usize)
+    } else {
+        let offset = id.checked_sub(item::SEED)? as usize;
+        (offset < EQUIPMENT_AND_RESOURCES.len()).then_some(block_id::BLOCK_COUNT + offset)
+    }
+}
+
+pub fn generate_equipment_icons(blocks: &BlockRegistry) -> impl Iterator<Item = ColorImage> + '_ {
+    EQUIPMENT_AND_RESOURCES.into_iter().map(move |def| {
+        let mut mesh = ItemMesh::default();
+        mesh.icon(def.id, blocks);
+        let mut low = glam::Vec2::splat(f32::INFINITY);
+        let mut high = glam::Vec2::splat(f32::NEG_INFINITY);
+        for v in &mesh.vertices {
+            let p = glam::Vec2::new(v.pos[0], v.pos[1]);
+            low = low.min(p);
+            high = high.max(p);
+        }
+        let scale = 38.0 / (high - low).max_element().max(0.01);
+        let center = (low + high) * 0.5;
+        let project = |v: [f32; 3]| glam::Vec2::new(
+            24.0 + (v[0] - center.x) * scale, 24.0 - (v[1] - center.y) * scale
+        );
+        let mut pixels = vec![Color32::TRANSPARENT; ICON_SIZE * ICON_SIZE];
+        let mut depth = [f32::NEG_INFINITY; ICON_SIZE * ICON_SIZE];
+        let edge = |a: glam::Vec2, b: glam::Vec2, p: glam::Vec2| (b - a).perp_dot(p - a);
+        for triangle in mesh.indices.chunks_exact(3) {
+            let [a, b, c] = [mesh.vertices[triangle[0] as usize], mesh.vertices[triangle[1] as usize], mesh.vertices[triangle[2] as usize]];
+            let [p, q, r] = [project(a.pos), project(b.pos), project(c.pos)];
+            let area = edge(p, q, r);
+            if area.abs() < 0.001 { continue; }
+            let lo = p.min(q).min(r).floor().max(glam::Vec2::ZERO);
+            let hi = p.max(q).max(r).ceil().min(glam::Vec2::splat(47.0));
+            let shade = 0.62 + 0.38 * glam::Vec3::from(a.normal).dot(glam::Vec3::new(-0.3, 0.69, 0.65).normalize()).max(0.0);
+            let [red, green, blue] = a.color.map(|v| srgb_encode_channel(v * shade));
+            let color = Color32::from_rgb(red, green, blue);
+            for y in lo.y as usize..=hi.y as usize {
+                for x in lo.x as usize..=hi.x as usize {
+                    let s = glam::Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let wa = edge(q, r, s) / area;
+                    let wb = edge(r, p, s) / area;
+                    let wc = 1.0 - wa - wb;
+                    if wa < 0.0 || wb < 0.0 || wc < 0.0 { continue; }
+                    let z = wa * a.pos[2] + wb * b.pos[2] + wc * c.pos[2];
+                    let index = y * ICON_SIZE + x;
+                    if z > depth[index] {
+                        depth[index] = z;
+                        pixels[index] = color;
+                    }
+                }
+            }
+        }
+        ColorImage { size: [ICON_SIZE, ICON_SIZE], pixels }
+    })
+}
 
 #[inline]
 fn srgb_encode_channel(c: f32) -> u8 {

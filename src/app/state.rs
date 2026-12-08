@@ -6,6 +6,7 @@ pub enum ScreenState {
     Chat,
     Pause,
     Inventory,
+    Trade,
     Journal,
     PhotoMode,
     Settings,

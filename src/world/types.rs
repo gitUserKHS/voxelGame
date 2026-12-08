@@ -7,6 +7,7 @@ pub const SECTION_SIZE_I32: i32 = 32;
 pub const SECTION_VOLUME: usize = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;
 pub const WORLD_MIN_Y: i32 = -64;
 pub const WORLD_MAX_Y: i32 = 319;
+pub const WORLD_COORD_LIMIT: f64 = 8_000_000.0;
 pub const SEA_LEVEL: i32 = 62;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default, serde::Serialize, serde::Deserialize)]
@@ -110,6 +111,19 @@ impl SectionCoord {
             y: floor_div(wy, SECTION_SIZE_I32),
             z: floor_div(wz, SECTION_SIZE_I32),
         }
+    }
+
+    /// Meshing reads a one-block border and skylight samples the full section above.
+    pub fn mesh_dependents(pos: IVec3) -> impl Iterator<Item = Self> {
+        let x0 = floor_div(pos.x.saturating_sub(1), SECTION_SIZE_I32);
+        let x1 = floor_div(pos.x.saturating_add(1), SECTION_SIZE_I32);
+        let z0 = floor_div(pos.z.saturating_sub(1), SECTION_SIZE_I32);
+        let z1 = floor_div(pos.z.saturating_add(1), SECTION_SIZE_I32);
+        let y0 = (floor_div(pos.y, SECTION_SIZE_I32) - 1).max(WORLD_MIN_Y / SECTION_SIZE_I32);
+        let y1 = floor_div(pos.y.saturating_add(1), SECTION_SIZE_I32).min(WORLD_MAX_Y / SECTION_SIZE_I32);
+        (y0..=y1).flat_map(move |y| {
+            (z0..=z1).flat_map(move |z| (x0..=x1).map(move |x| Self::new(x, y, z)))
+        })
     }
 }
 

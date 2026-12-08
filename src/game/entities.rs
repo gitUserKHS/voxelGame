@@ -146,11 +146,44 @@ pub struct Entity {
     pub death_timer: f32,
 }
 
+#[derive(Clone, Copy)]
+struct AnimalCare {
+    feed: f32,
+    wool: f32,
+    young: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Body {
+    foot: DVec3,
+    half: f64,
+    height: f64,
+}
+
+impl Body {
+    fn penetration(self, other: Self) -> f64 {
+        let width = self.half + other.half;
+        let vertical = (self.foot.y + self.height).min(other.foot.y + other.height)
+            - self.foot.y.max(other.foot.y);
+        vertical
+            .min(width - (self.foot.x - other.foot.x).abs())
+            .min(width - (self.foot.z - other.foot.z).abs())
+            .max(0.0)
+    }
+}
+
+fn entity_body(entity: &Entity, scale: f64) -> Body {
+    let (half, height) = entity.kind.hitbox_half_and_height();
+    Body { foot: entity.pos, half: half * scale, height: height * scale }
+}
+
 pub struct EntityManager {
     pub entities: Vec<Entity>,
     next_id: u64,
     spawn_cooldown: f32,
+    village_spawn_cooldown: f32,
     seed: u64,
+    stock: rustc_hash::FxHashMap<u64, AnimalCare>,
 }
 
 impl EntityManager {
@@ -159,17 +192,147 @@ impl EntityManager {
             entities: Vec::with_capacity(48),
             next_id: 1,
             spawn_cooldown: 0.0,
+            village_spawn_cooldown: 0.0,
             seed,
+            stock: rustc_hash::FxHashMap::default(),
         }
     }
 
     pub fn clear(&mut self) {
         self.entities.clear();
         self.spawn_cooldown = 0.0;
+        self.village_spawn_cooldown = 0.0;
+        self.stock.clear();
     }
 
     pub fn count(&self) -> usize {
         self.entities.len()
+    }
+
+    pub fn feed_sheep(&mut self, id: u64) -> bool {
+        if !self.entities.iter().any(|e| e.id == id && e.kind == EntityKind::MeadowSheep && e.hp > 0.0)
+            || self.stock.get(&id).is_some_and(|care| care.feed > 0.0 || care.young > 0.0)
+            || (!self.stock.contains_key(&id) && self.stock.len() >= 48)
+        {
+            return false;
+        }
+        let care = self.stock.entry(id).or_insert(AnimalCare { feed: 0.0, wool: 12.0, young: 0.0 });
+        care.feed = 48.0;
+        if let Some(e) = self.entities.iter_mut().find(|e| e.id == id) {
+            e.home = e.pos;
+        }
+        true
+    }
+
+    pub fn collect_fleece(&mut self, id: u64) -> bool {
+        let Some(care) = self.stock.get_mut(&id) else { return false };
+        if care.young > 0.0 || care.wool > 0.0 { return false; }
+        care.wool = 60.0;
+        true
+    }
+
+    pub fn livestock(&self) -> Vec<crate::game::homestead::Livestock> {
+        self.entities.iter().filter_map(|e| {
+            if e.hp <= 0.0 { return None; }
+            let care = self.stock.get(&e.id)?;
+            Some(crate::game::homestead::Livestock {
+                pos: [e.pos.x, e.pos.y, e.pos.z],
+                home: [e.home.x, e.home.y, e.home.z],
+                feed: care.feed, wool: care.wool, young: care.young,
+            })
+        }).collect()
+    }
+
+    pub fn restore_livestock(&mut self, stock: &[crate::game::homestead::Livestock]) {
+        for saved in stock.iter().take(48) {
+            if !saved.pos.iter().chain(&saved.home).all(|v| {
+                v.is_finite() && v.abs() <= crate::world::types::WORLD_COORD_LIMIT
+            }) { continue; }
+            let [x, y, z] = saved.pos;
+            let id = self.summon(EntityKind::MeadowSheep, DVec3::new(x, y, z));
+            let [x, y, z] = saved.home;
+            self.entities.last_mut().unwrap().home = DVec3::new(x, y, z);
+            self.stock.insert(id, AnimalCare {
+                feed: saved.feed.max(0.0), wool: saved.wool.max(0.0), young: saved.young.max(0.0),
+            });
+        }
+    }
+
+    pub fn hostile_in_reach(&self, player_feet: DVec3) -> Option<DVec3> {
+        self.entities.iter().find(|e| {
+            e.hp > 0.0 && e.kind == EntityKind::EmberWisp
+                && (e.pos - (player_feet + DVec3::new(0.0, 0.7, 0.0))).length() < 1.45
+        }).map(|e| e.pos)
+    }
+
+    pub fn constrain_player(
+        &self, eye: DVec3, delta: DVec3, cfg: &crate::game::player::PlayerCollisionConfig,
+    ) -> (DVec3, bool) {
+        let mut body = Body {
+            foot: eye - DVec3::new(0.0, cfg.eye_height, 0.0),
+            half: cfg.half_width, height: cfg.height,
+        };
+        let steps = (delta.length() / 0.16).ceil().clamp(1.0, 16.0) as usize;
+        let step = delta * (1.0 / steps as f64);
+        let mut applied = DVec3::default();
+        let mut hit_y = false;
+        for _ in 0..steps {
+            for (axis, offset) in [
+                (0, DVec3::new(step.x, 0.0, 0.0)),
+                (1, DVec3::new(0.0, step.y, 0.0)),
+                (2, DVec3::new(0.0, 0.0, step.z)),
+            ] {
+                if offset == DVec3::default() { continue; }
+                let candidate = Body { foot: body.foot + offset, ..body };
+                let blocked = self.entities.iter().filter(|e| e.hp > 0.0).any(|e| {
+                    let other = entity_body(e, self.stock_scale(e.id));
+                    candidate.penetration(other) > body.penetration(other) + 1e-6
+                });
+                if blocked {
+                    hit_y |= axis == 1;
+                } else {
+                    body = candidate;
+                    applied = applied + offset;
+                }
+            }
+        }
+        (applied, hit_y)
+    }
+
+    fn stock_scale(&self, id: u64) -> f64 {
+        if self.stock.get(&id).is_some_and(|care| care.young > 0.0) { 0.62 } else { 1.0 }
+    }
+
+    fn update_stock(&mut self, dt: f32, player_pos: DVec3, world: &World, blocks: &BlockRegistry) {
+        let mut fed = Vec::new();
+        for e in &self.entities {
+            let Some(care) = self.stock.get_mut(&e.id) else { continue };
+            if e.hp <= 0.0 || (e.pos - player_pos).length() > 108.0 { continue; }
+            care.wool = (care.wool - dt).max(0.0);
+            care.young = (care.young - dt).max(0.0);
+            care.feed = (care.feed - dt).max(0.0);
+            if care.feed > 0.0 { fed.push((e.id, e.pos)); }
+        }
+        if self.stock.len() >= 48 { return; }
+        for (i, &(a, pos)) in fed.iter().enumerate() {
+            let Some(&(b, partner)) = fed[i + 1..].iter().find(|(_, p)| (*p - pos).length() <= 4.0) else {
+                continue;
+            };
+            let center = (pos + partner) * 0.5;
+            for (dx, dz) in [(1.2, 0.0), (-1.2, 0.0), (0.0, 1.2), (0.0, -1.2)] {
+                let x = center.x + dx;
+                let z = center.z + dz;
+                let Some(y) = find_entity_ground(world, blocks, x.floor() as i32, z.floor() as i32,
+                    center.y.floor() as i32, false) else { continue };
+                let spawn = DVec3::new(x, y + 1.0, z);
+                if self.entities.iter().any(|e| (e.pos - spawn).length() < 0.9) { continue; }
+                self.stock.get_mut(&a).unwrap().feed = 0.0;
+                self.stock.get_mut(&b).unwrap().feed = 0.0;
+                let id = self.summon(EntityKind::MeadowSheep, spawn);
+                self.stock.insert(id, AnimalCare { feed: 0.0, wool: 48.0, young: 45.0 });
+                return;
+            }
+        }
     }
 
     #[inline]
@@ -179,35 +342,50 @@ impl EntityManager {
         ((h >> 11) as f64) * (1.0 / 9007199254740992.0)
     }
 
-    /// Spawns ambient biome/dimension wildlife and villagers near loaded terrain around `player_pos`.
+    /// Seeds a small population before the regular streaming spawn cycle starts.
     pub fn ensure_initial_population(
         &mut self,
         player_pos: DVec3,
         world: &World,
         blocks: &BlockRegistry,
     ) {
+        self.spawn_nearby_villagers(player_pos, world, blocks, true);
+        for _ in 0..16 {
+            if self.entities.len() >= 16 {
+                break;
+            }
+            self.try_spawn_one(player_pos, world, blocks, (12.0, 48.0), true);
+        }
+    }
+
+    fn spawn_nearby_villagers(
+        &mut self,
+        player_pos: DVec3,
+        world: &World,
+        blocks: &BlockRegistry,
+        generate: bool,
+    ) {
         let dim = world.dimension();
+        if dim != DimensionId::Overworld {
+            return;
+        }
         let villages = world.nearby_village_centers(player_pos);
 
         // Populate villagers inside nearby village squares
         for &vc in &villages {
             let d2 = (vc.x as f64 - player_pos.x).powi(2) + (vc.z as f64 - player_pos.z).powi(2);
-            if d2 < 180.0 * 180.0 {
-                let existing = self
-                    .entities
-                    .iter()
-                    .filter(|e| {
-                        e.kind == EntityKind::Villager
-                            && (e.home.x - vc.x as f64).abs() < 34.0
-                            && (e.home.z - vc.z as f64).abs() < 34.0
-                    })
-                    .count();
-                for idx in existing..8 {
+            if d2 < 95.0 * 95.0 {
+                for idx in 0..8 {
                     let ang = (idx as f64 / 8.0) * std::f64::consts::TAU + 0.4;
                     let radius = if idx < 4 { 7.5 } else { 13.5 };
                     let sx = vc.x as f64 + ang.cos() * radius;
                     let sz = vc.z as f64 + ang.sin() * radius;
-                    let sy = find_entity_ground(world, blocks, dim, sx.floor() as i32, sz.floor() as i32, vc.y);
+                    if self.entities.iter().any(|e| e.kind == EntityKind::Villager
+                        && (e.home.x - sx).abs() < 0.5 && (e.home.z - sz).abs() < 0.5)
+                    {
+                        continue;
+                    }
+                    let sy = find_entity_ground(world, blocks, sx.floor() as i32, sz.floor() as i32, vc.y, generate);
                     if let Some(gy) = sy {
                         let yaw = (self.rand01(101) * std::f64::consts::TAU) as f32;
                         let variant = (idx % 3) as u8;
@@ -223,7 +401,7 @@ impl EntityManager {
                             state_timer: 1.5 + idx as f32 * 0.7,
                             moving: true,
                             speed: 1.55,
-                            home: DVec3::new(vc.x as f64 + 0.5, gy + 1.0, vc.z as f64 + 0.5),
+                            home: DVec3::new(sx, gy + 1.0, sz),
                             variant,
                             hp: max_hp,
                             max_hp,
@@ -236,12 +414,6 @@ impl EntityManager {
                 }
             }
         }
-
-        while self.entities.len() < 44 {
-            if !self.try_spawn_one(player_pos, world, blocks, dim, 12.0, 72.0) {
-                break;
-            }
-        }
     }
 
     fn try_spawn_one(
@@ -249,10 +421,11 @@ impl EntityManager {
         player_pos: DVec3,
         world: &World,
         blocks: &BlockRegistry,
-        dim: DimensionId,
-        min_r: f64,
-        max_r: f64,
+        radius: (f64, f64),
+        generate: bool,
     ) -> bool {
+        let dim = world.dimension();
+        let (min_r, max_r) = radius;
         let ang = self.rand01(201) * std::f64::consts::TAU;
         let dist = min_r + self.rand01(203) * (max_r - min_r);
         let sx = player_pos.x + ang.cos() * dist;
@@ -264,7 +437,7 @@ impl EntityManager {
             DimensionId::AetherIsles => 110,
             DimensionId::Overworld => world.generator().surface_height(ix, iz),
         };
-        let Some(gy) = find_entity_ground(world, blocks, dim, ix, iz, hint_y) else {
+        let Some(gy) = find_entity_ground(world, blocks, ix, iz, hint_y, generate) else {
             return false;
         };
 
@@ -415,7 +588,8 @@ impl EntityManager {
             if e.death_timer > 0.0 || e.hp <= 0.0 {
                 continue;
             }
-            let (hw, h) = e.kind.hitbox_half_and_height();
+            let body = entity_body(e, self.stock_scale(e.id));
+            let (hw, h) = (body.half, body.height);
             let bmin = [e.pos.x - hw, e.pos.y, e.pos.z - hw];
             let bmax = [e.pos.x + hw, e.pos.y + h, e.pos.z + hw];
             let ro = [origin.x, origin.y, origin.z];
@@ -525,27 +699,45 @@ impl EntityManager {
         allow_spawning: bool,
     ) {
         let dt_f = dt.clamp(0.001, 0.05) as f32;
-        let dim = world.dimension();
 
         // Despawn distant entities past 115m or completed death animation
         self.entities.retain(|e| {
             let dx = e.pos.x - player_pos.x;
             let dz = e.pos.z - player_pos.z;
-            dx * dx + dz * dz < 115.0 * 115.0 && e.death_timer < 0.55
+            (self.stock.contains_key(&e.id) || dx * dx + dz * dz < 115.0 * 115.0) && e.death_timer < 0.55
         });
+        self.stock.retain(|id, _| self.entities.iter().any(|e| e.id == *id && e.hp > 0.0));
 
         self.spawn_cooldown -= dt_f;
+        self.village_spawn_cooldown -= dt_f;
+        if allow_spawning && self.village_spawn_cooldown <= 0.0 {
+            self.village_spawn_cooldown = 2.0;
+            self.spawn_nearby_villagers(player_pos, world, blocks, false);
+        }
         if allow_spawning && self.spawn_cooldown <= 0.0 {
             self.spawn_cooldown = 0.35;
             if self.entities.len() < 38 {
-                let _ = self.try_spawn_one(player_pos, world, blocks, dim, 18.0, 82.0);
+                let _ = self.try_spawn_one(player_pos, world, blocks, (18.0, 82.0), false);
             }
         }
 
+        let player_body = Body {
+            foot: player_pos - DVec3::new(0.0, 1.62, 0.0), half: 0.30, height: 1.80,
+        };
+        let mut colliders: Vec<_> = self.entities.iter().map(|e| {
+            (e.hp > 0.0).then(|| entity_body(e, self.stock_scale(e.id)))
+        }).collect();
         let mut i = 0;
         while i < self.entities.len() {
             let seed_val = self.entities[i].id;
+            if (self.entities[i].pos - player_pos).length() > 115.0 {
+                i += 1;
+                continue;
+            }
+            let scale = self.stock_scale(seed_val);
+            let domesticated = self.stock.contains_key(&seed_val);
             let e = &mut self.entities[i];
+            let previous = entity_body(e, scale);
             e.hurt_timer = (e.hurt_timer - dt_f).max(0.0);
             e.panic_timer = (e.panic_timer - dt_f).max(0.0);
 
@@ -641,8 +833,14 @@ impl EntityManager {
             }
 
             if e.moving {
+                if e.kind == EntityKind::EmberWisp && (player_pos - e.pos).length() < 14.0 {
+                    let to_player = player_pos - e.pos;
+                    e.yaw = to_player.z.atan2(to_player.x) as f32;
+                }
                 let cur_speed = if e.panic_timer > 0.0 {
                     e.speed * 1.85
+                } else if domesticated {
+                    e.speed * 0.72
                 } else {
                     e.speed
                 };
@@ -663,7 +861,11 @@ impl EntityManager {
                         e.yaw += dt_f * 0.65;
                         e.pos.x = nx;
                         e.pos.z = nz;
-                        e.pos.y = e.home.y + (e.wing_phase * 0.25).sin() as f64 * 0.85;
+                        let hover = e.home.y + (e.wing_phase * 0.25).sin() as f64 * 0.85;
+                        let height = if e.kind == EntityKind::EmberWisp && (player_pos - e.pos).length() < 14.0 {
+                            player_pos.y - 0.65
+                        } else { hover };
+                        e.pos.y += (height - e.pos.y) * (dt * 3.0).min(1.0);
                     }
                     _ => {
                         let ix = nx.floor() as i32;
@@ -701,7 +903,27 @@ impl EntityManager {
             } else {
                 e.walk_phase *= 0.88;
             }
+            let candidate = entity_body(e, scale);
+            if candidate.foot != previous.foot && (
+                candidate.penetration(player_body) > previous.penetration(player_body) + 1e-6
+                || colliders.iter().enumerate().any(|(j, other)| {
+                    i != j && other.is_some_and(|body| {
+                        candidate.penetration(body) > previous.penetration(body) + 1e-6
+                    })
+                }) || (e.kind.is_flying()
+                    && blocks.get(world.get_block(e.pos.x.floor() as i32, (e.pos.y + 0.25).floor() as i32,
+                        e.pos.z.floor() as i32, false)).collidable)
+            ) {
+                e.pos = previous.foot;
+                e.yaw += 1.3;
+                e.vel.x = 0.0;
+                e.vel.z = 0.0;
+            }
+            colliders[i] = Some(entity_body(e, scale));
             i += 1;
+        }
+        if world.dimension() == DimensionId::Overworld && !self.stock.is_empty() {
+            self.update_stock(dt_f, player_pos, world, blocks);
         }
     }
 
@@ -709,7 +931,17 @@ impl EntityManager {
         verts.clear();
         indices.clear();
         for e in &self.entities {
+            let first = verts.len();
             emit_entity_model(e, verts, indices);
+            let scale = self.stock_scale(e.id) as f32;
+            if scale < 1.0 {
+                let origin = [e.pos.x as f32, e.pos.y as f32, e.pos.z as f32];
+                for vertex in &mut verts[first..] {
+                    for (coordinate, root) in vertex.pos.iter_mut().zip(origin) {
+                        *coordinate = root + (*coordinate - root) * scale;
+                    }
+                }
+            }
         }
     }
 }
@@ -717,22 +949,22 @@ impl EntityManager {
 fn find_entity_ground(
     world: &World,
     blocks: &BlockRegistry,
-    dim: DimensionId,
     bx: i32,
     bz: i32,
     hint_y: i32,
+    generate: bool,
 ) -> Option<f64> {
-    let range = match dim {
+    let range = match world.dimension() {
         DimensionId::EmberDepths => (hint_y - 6)..=(hint_y + 10),
         DimensionId::AetherIsles => (hint_y - 12)..=(hint_y + 12),
         DimensionId::Overworld => (hint_y - 6)..=(hint_y + 10),
     };
     for wy in range.rev() {
-        let floor_b = world.get_block(bx, wy, bz, false);
+        let floor_b = world.get_block(bx, wy, bz, generate);
         let def = blocks.get(floor_b);
         if def.collidable && !def.is_leaf && floor_b != block_id::MAGMA {
-            let above1 = world.get_block(bx, wy + 1, bz, false);
-            let above2 = world.get_block(bx, wy + 2, bz, false);
+            let above1 = world.get_block(bx, wy + 1, bz, generate);
+            let above2 = world.get_block(bx, wy + 2, bz, generate);
             if (above1 == block_id::AIR || is_flora(above1))
                 && (above2 == block_id::AIR || is_flora(above2))
             {

@@ -5,6 +5,9 @@ use crate::world::types::{
     WORLD_MAX_Y, WORLD_MIN_Y,
 };
 
+pub(crate) const TREE_REACH: i32 = 13;
+const TREE_HEIGHT: i32 = 24;
+
 #[inline]
 fn cell_rand(seed: u64, cx: i32, cz: i32, salt: u64) -> f64 {
     let h = hash64(
@@ -722,24 +725,29 @@ pub fn populate_section_features(
     ox: i32,
     oy: i32,
     oz: i32,
+    reserved: &impl Fn(i32, i32, i32) -> bool,
 ) {
     let seed = gen.seed();
 
-    // 1. Organic trees across 10x10 cells with +-10 block canopy margin
-    let min_tx = floor_div(ox - 10, 10);
-    let max_tx = floor_div(ox + SECTION_SIZE_I32 + 10, 10);
-    let min_tz = floor_div(oz - 10, 10);
-    let max_tz = floor_div(oz + SECTION_SIZE_I32 + 10, 10);
+    // Candidate bounds include branches, dangling leaves, and the snow above the crown.
+    let min_tx = floor_div(ox - TREE_REACH, 10);
+    let max_tx = floor_div(ox + SECTION_SIZE_I32 - 1 + TREE_REACH, 10);
+    let min_tz = floor_div(oz - TREE_REACH, 10);
+    let max_tz = floor_div(oz + SECTION_SIZE_I32 - 1 + TREE_REACH, 10);
 
     for cz in min_tz..=max_tz {
         for cx in min_tx..=max_tx {
             let rx = cx * 10 + (cell_rand(seed, cx, cz, 601) * 10.0) as i32;
             let rz = cz * 10 + (cell_rand(seed, cx, cz, 607) * 10.0) as i32;
-            let col = gen.sample_column(rx, rz);
-            let ry = col.surface;
+            let roll = cell_rand(seed, cx, cz, 613);
+            if roll >= 0.56 || !root_reaches_section(rx, rz, ox, oz) {
+                continue;
+            }
+            let col = gen.generated_column(rx, rz);
+            let ry = gen.overworld_surface(rx, rz, col);
             let biome = col.biome;
 
-            if oy > ry + 22 || oy + SECTION_SIZE_I32 < ry - 3 {
+            if oy > ry + TREE_HEIGHT || oy + SECTION_SIZE_I32 <= ry - 3 || reserved(rx, ry, rz) {
                 continue;
             }
             if ry <= SEA_LEVEL - 3 {
@@ -757,7 +765,6 @@ pub fn populate_section_features(
                 continue;
             }
 
-            let roll = cell_rand(seed, cx, cz, 613);
             let style = cell_rand(seed, cx, cz, 617);
 
             match biome {
@@ -832,9 +839,9 @@ pub fn populate_section_features(
         for cx in min_px..=max_px {
             let rx = cx * 9 + (cell_rand(seed, cx, cz, 901) * 9.0) as i32;
             let rz = cz * 9 + (cell_rand(seed, cx, cz, 907) * 9.0) as i32;
-            let col = gen.sample_column(rx, rz);
-            let ry = col.surface;
-            if oy > ry + 6 || oy + SECTION_SIZE_I32 < ry - 2 {
+            let col = gen.generated_column(rx, rz);
+            let ry = gen.overworld_surface(rx, rz, col);
+            if oy > ry + 6 || oy + SECTION_SIZE_I32 < ry - 2 || reserved(rx, ry, rz) {
                 continue;
             }
             let roll = cell_rand(seed, cx, cz, 911);
@@ -878,8 +885,19 @@ pub fn populate_section_features(
                         }
                         set_prop(section, rx, ry + 2, rz, ox, oy, oz, block_id::MOSS_BLOCK);
                     } else if roll < 0.24 {
-                        // Fallen mossy forest log
-                        let dir = if cell_rand(seed, cx, cz, 931) > 0.5 { (1, 0) } else { (0, 1) };
+                        // Pick a fully supported run once for all sections that the log crosses.
+                        let directions = if cell_rand(seed, cx, cz, 931) > 0.5 {
+                            [(1, 0), (0, 1), (-1, 0), (0, -1)]
+                        } else {
+                            [(0, 1), (1, 0), (0, -1), (-1, 0)]
+                        };
+                        let Some(dir) = directions.into_iter().find(|&(dx, dz)| {
+                            (1..4).all(|step| {
+                                let x = rx + dx * step;
+                                let z = rz + dz * step;
+                                gen.surface_height(x, z) == ry && !reserved(x, ry, z)
+                            })
+                        }) else { continue };
                         let log_id = if col.biome == Biome::AlpineTaiga {
                             block_id::PINE_LOG
                         } else {
@@ -917,39 +935,44 @@ pub fn populate_aether_features(
     ox: i32,
     oy: i32,
     oz: i32,
+    reserved: &impl Fn(i32, i32, i32) -> bool,
 ) {
     let seed = gen.seed() ^ 0xAE74;
-    let min_tx = floor_div(ox - 10, 12);
-    let max_tx = floor_div(ox + SECTION_SIZE_I32 + 10, 12);
-    let min_tz = floor_div(oz - 10, 12);
-    let max_tz = floor_div(oz + SECTION_SIZE_I32 + 10, 12);
+    let min_tx = floor_div(ox - TREE_REACH, 12);
+    let max_tx = floor_div(ox + SECTION_SIZE_I32 - 1 + TREE_REACH, 12);
+    let min_tz = floor_div(oz - TREE_REACH, 12);
+    let max_tz = floor_div(oz + SECTION_SIZE_I32 - 1 + TREE_REACH, 12);
 
     for cz in min_tz..=max_tz {
         for cx in min_tx..=max_tx {
             let rx = cx * 12 + (cell_rand(seed, cx, cz, 601) * 12.0) as i32;
             let rz = cz * 12 + (cell_rand(seed, cx, cz, 607) * 12.0) as i32;
+            if cell_rand(seed, cx, cz, 613) >= 0.34 || !root_reaches_section(rx, rz, ox, oz) {
+                continue;
+            }
             let island = gen.fbm2(rx as f64 / 170.0, rz as f64 / 170.0, 911, 3);
             if island <= 0.14 {
                 continue;
             }
-            let top_n = gen.fbm2(rx as f64 / 90.0, rz as f64 / 90.0, 919, 3) * 14.0;
-            let ry = (108.0 + top_n).round() as i32;
-            if oy > ry + 20 || oy + SECTION_SIZE_I32 < ry - 3 {
+            let Some(ry) = gen.aether_surface(rx, rz) else { continue };
+            if oy > ry + TREE_HEIGHT || oy + SECTION_SIZE_I32 <= ry - 3 || reserved(rx, ry, rz) {
                 continue;
             }
-            let roll = cell_rand(seed, cx, cz, 613);
-            if roll < 0.34 {
-                let variant = cell_rand(seed, cx, cz, 617);
-                if variant < 0.45 {
-                    grow_cherry_blossom(section, seed, ox, oy, oz, rx, ry, rz, cx, cz);
-                } else if variant < 0.78 {
-                    grow_birch(section, seed, ox, oy, oz, rx, ry, rz, cx, cz);
-                } else {
-                    grow_grand_oak(section, seed, ox, oy, oz, rx, ry, rz, cx, cz, false);
-                }
+            let variant = cell_rand(seed, cx, cz, 617);
+            if variant < 0.45 {
+                grow_cherry_blossom(section, seed, ox, oy, oz, rx, ry, rz, cx, cz);
+            } else if variant < 0.78 {
+                grow_birch(section, seed, ox, oy, oz, rx, ry, rz, cx, cz);
+            } else {
+                grow_grand_oak(section, seed, ox, oy, oz, rx, ry, rz, cx, cz, false);
             }
         }
     }
+}
+
+fn root_reaches_section(x: i32, z: i32, ox: i32, oz: i32) -> bool {
+    (ox - TREE_REACH..ox + SECTION_SIZE_I32 + TREE_REACH).contains(&x)
+        && (oz - TREE_REACH..oz + SECTION_SIZE_I32 + TREE_REACH).contains(&z)
 }
 
 /// Stamps real breakable/support-checked flora voxels into a terrain section (Overworld or AetherIsles).
@@ -977,17 +1000,28 @@ pub fn populate_section_flora(
             for y in 0..SECTION_SIZE {
                 let wy = oy + y as i32;
                 let cur = section.get(x, y, z);
+                if cur != block_id::AIR && cur != block_id::WATER {
+                    continue;
+                }
                 let below = if y > 0 {
                     section.get(x, y - 1, z)
                 } else if let Some(cd) = &col_data {
                     let col = cd.get(x + 1, z + 1);
-                    if oy - 1 <= SEA_LEVEL && col.surface < SEA_LEVEL {
-                        block_id::WATER
-                    } else if oy - 1 == col.surface {
+                    if oy - 1 == col.surface && col.overhang_strength <= 0.06
+                        && (cd.get(x, z + 1).surface - cd.get(x + 2, z + 1).surface).abs() < 4
+                        && (cd.get(x + 1, z).surface - cd.get(x + 1, z + 2).surface).abs() < 4
+                    {
                         match col.biome {
                             Biome::Savanna => block_id::SAVANNA_GRASS,
+                            Biome::Desert if oy - 1 <= SEA_LEVEL + 2 && col.river_distance < 0.08 => {
+                                block_id::GRASS
+                            }
                             Biome::Desert | Biome::Beach | Biome::TropicalLagoon => block_id::SAND,
                             Biome::Swamp => block_id::MUD,
+                            Biome::Badlands => block_id::TERRACOTTA_RED,
+                            Biome::SnowyPeaks | Biome::VolcanicCoast => block_id::AIR,
+                            Biome::AlpineTaiga if oy - 1 > 134 => block_id::AIR,
+                            _ if oy - 1 > 158 => block_id::AIR,
                             _ => block_id::GRASS,
                         }
                     } else {
@@ -996,6 +1030,9 @@ pub fn populate_section_flora(
                 } else {
                     block_id::AIR
                 };
+                if below == block_id::AIR {
+                    continue;
+                }
 
                 let h = hash64(
                     (wx as u32 as u64).wrapping_mul(0x9e3779b185ebca87)
@@ -1057,7 +1094,14 @@ pub fn populate_section_flora(
                     continue;
                 }
 
-                if cur != block_id::AIR {
+                if cur != block_id::AIR
+                    || !matches!(
+                        below,
+                        block_id::GRASS | block_id::SAVANNA_GRASS | block_id::MUD
+                            | block_id::MOSS_BLOCK | block_id::SAND | block_id::TERRACOTTA_RED
+                            | block_id::TERRACOTTA_OCHRE
+                    )
+                {
                     continue;
                 }
 

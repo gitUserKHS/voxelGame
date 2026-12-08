@@ -27,7 +27,7 @@ cargo test --release
 cargo build --release
 ```
 
-Automated visual verification (captures 8 multi-dimension/village/entity/UI PNGs and exits cleanly):
+Automated visual verification captures 14 PNGs across dimensions, the village, farming, Creative, Survival, and both inventory screens.
 
 ```powershell
 $p = Start-Process -FilePath ".\target\release\koa_voxel.exe" -ArgumentList "--verify-screenshots","verify_shots" -Wait -PassThru
@@ -38,42 +38,41 @@ $p = Start-Process -FilePath ".\target\release\koa_voxel.exe" -ArgumentList "--v
 - Entry & main `winit` event loop: `src/main.rs`
 - World & chunk pipeline:
   - `src/world/types.rs`: `32×32×32` `Section`, `SectionCoord`, `WORLD_MIN_Y = -64`, `WORLD_MAX_Y = 319`, `SEA_LEVEL = 62`.
-  - `src/world/block.rs`: 96 append-only `BlockId`s (`0..=95`, preserving `0..=83` save compatibility; adds `MAGMA`, `OBSIDIAN`, `RIFT_PORTAL`, `AETHER_PORTAL`, stepped flowing fluids `WATER_FLOW_1..=7`/`LAVA`/`LAVA_FLOW_1..=7`, `BUCKET_EMPTY`/`BUCKET_WATER`/`BUCKET_LAVA`, and 12 real breakable flora blocks `84..=95` `TALL_GRASS`..`PETAL_CARPET`), per-face & flora texture layers (`0..=90`), PBR material properties, `is_flora`/`is_replaceable_flora`/`is_waterlogged`/`needs_support`/`has_valid_ground_support`/`find_fuzzy` helpers, Korean/English labels.
+  - `src/world/block.rs` defines 100 append-only voxel IDs with garden soil and three crop stages.
   - `src/world/dimension.rs`: `DimensionId::{Overworld, EmberDepths, AetherIsles}` with region subdirs and per-dimension gravity scaling.
   - `src/world/terrain.rs`: Noisium/C2ME-inspired column-cached `ColumnChunkData` (`11×11` coarse bilinear climate) + `9×9×9` 3D trilinear density interpolation + direct block slice writes (`Overworld`, `EmberDepths`, `AetherIsles`), 14 Earth biomes, `estimate_column_y_range` covering deep caves (`(min_surf - 64).min(0)`) with `LAVA` pools, unobstructed `find_dimension_spawn`, and `locate_nearest_biome` for `/locate`.
   - `src/world/trees.rs`: Organic procedural tree, ground detail & real flora generator (`populate_section_features`, `populate_aether_features`, `populate_section_flora`) stamping breakable flora voxels directly into chunks.
-  - `src/world/structures.rs` & `src/world/adventure.rs`: Cacheable organic procedural villages (`VillagePlan` with branching curved roads, bridges, biome palettes, and non-overlapping street-facing parcels), seed/rotation-varied `DesertPyramid`, `AlpineWatchtower`, `StoneKeep`, `EmberRiftGate`, `AetherSkyGate`, `EmberCitadel`, `AetherPavilion`, seeded 12 landmarks (`adventure.rs`), `384×384` infinite grid-cell structures, and `locate_nearest_structure`.
+  - `src/world/structures.rs` & `src/world/adventure.rs`: Procedural village plans with connected road elevations, bridges, and rotation-aware parcel clearance. Grid structures share starter reservations with `locate_nearest_structure`. Aether pavilions require suitable island terrain.
   - `src/world/fluids.rs`: Cellular water & lava flow simulation (`FluidSimulator`) with horizontal BFS steepest-descent preference, source-removal draining, 2×2 infinite water creation, flora washing, and water+lava reactions (`OBSIDIAN`, `COBBLESTONE`, `STONE`).
   - `src/world/random_tick.rs`: Living world random-tick simulation (`RandomTicker`) for lit grass/savanna grass spread onto adjacent dirt, dark covered-grass decay to dirt, heat-source ice melting, reed/cactus/kelp growth, mossy weathering, and mud-to-clay baking.
   - `src/world/world.rs`: Thread-safe `World` with 64-way striped generation locks (`gen_locks`), `RaycastMode::SolidOnly` ignoring fluids while hitting real flora, `cascade_unsupported_around`, and `ensure_safe_spawn_position`.
-  - `src/world/storage.rs`: `KOAV` v1 RLE region storage (`s.x.y.z.region`) with atomic temp-file replacement.
+  - `src/world/storage.rs`: `KOAV` v1 RLE region storage (`s.x.y.z.region`) with bounded decoding and atomic temp-file replacement. The world serializes autosave and flush per region before reading its dirty revision.
   - `src/world/lighting.rs`: Padded `34×34×34` skylight + emissive blocklight BFS solver (`compute_chunk_light` / `compute_chunk_light_with_gen` blocking surface daylight leaks in deep caves).
   - `src/world/mesher.rs`: Neighbor-aware greedy mesher (`build_section_mesh` / `build_section_mesh_with_world`) outputting 24-byte `VoxelVertex` into `opaque`, `cutout`, and `water` submeshes with 4-corner smooth voxel AO & lighting, stepped `fluid_top_height` & waterlogged kelp support, rendering ONLY real stored `is_flora` voxels (zero phantom geometry).
-  - `src/world/streaming.rs`: Background `WorldStreamer` thread pool (`(n-1).clamp(4, 12)` workers, `crossbeam-channel`) with frustum-first + velocity look-ahead radial priority, eye/below-horizon prioritization & expanded `d2 <= 36` full-depth underground loading (`s_lo <= 0` to eliminate cave X-ray), `retain_set` hysteresis, `continuous_loaded_radius`, plus synchronous single-section/border rebuild on edits.
+  - `src/world/streaming.rs`: Bounded background mesh queue with velocity look-ahead, full build height for `d2 <= 36`, worker-populated terrain bounds, and delayed CPU eviction that retains mesh neighbors. Direct block edits rebuild the center synchronously. Neighbor, fluid, random-tick, and command rebuilds are coalesced in the background and checked against section revisions.
 - Gameplay & App Shell:
+  - `src/game/homestead.rs` handles farming, livestock records, and trades. `src/game/items.rs` defines world modes, the shared item catalog and inventory, crafting recipes, and mining yields. `src/game/drops.rs` simulates item drops and pickup by dimension. `src/game/gates.rs` validates the 3×4 opening and matched frame, holds resonance until the gateway opens, and routes through the Overworld.
   - `src/game/entities.rs`: Living articulated voxel `EntityManager` (7 species: `MeadowSheep`, `WoodlandDeer`, `ForestFox`, `SkySongbird`, `Villager` across nearby infinite villages, `EmberWisp`, `StarlightWisp`) with AI wandering, fluid avoidance, `raycast_entity`, `damage_entity` HP/knockback/hurt-flash/panic/topple death animation, `/summon`, and `/kill`.
   - `src/game/commands.rs`: Chat message buffer & autocomplete (`ChatState`), `GameRules` (`doDaylightCycle`, `doWeatherCycle`, `doMobSpawning`, `doFluidFlow`, `randomTickSpeed`), and Minecraft-style `/` commands (`/help`, `/tp` with `~` relative coords, `/time`, `/weather`, `/gamemode`, `/give`, `/setblock`, `/fill`, `/summon`, `/kill`, `/locate`, `/gamerule`, `/dimension`, `/seed`, `/spawnpoint`, `/pos`, `/clear`).
   - `src/game/clock.rs`: 24000-tick `WorldClock`, `world_sun_direction_from_ticks`, `world_daylight_from_ticks`.
   - `src/game/weather.rs`: Deterministic `Clear -> Cloudy -> GentleRain -> Clearing` cycle + wetness + clearing rainbow.
-  - `src/game/player.rs`: Swept-AABB collision, `MovementMode::{Walking, Flying}` (starting `Walking` on fresh world), double-tap `Space` flight toggle + auto-land on ground contact, `Left Shift` sneaking with smooth `-0.35` crouch offset & edge-guard, water/lava swimming + buoyancy, double-tap/Ctrl sprint + dynamic FOV boost, view bobbing, 9-slot `HotbarState` (with Empty/Water/Lava buckets).
+  - `src/game/player.rs`: Swept-AABB collision, Creative double-tap `Space` flight toggle and auto-landing, `Left Shift` sneaking with a smooth `-0.35` crouch offset and edge guard, fluid swimming and buoyancy, double-tap/Ctrl sprint with dynamic FOV, and view bobbing.
   - `src/game/photo.rs`: 64-block free camera, live preview overrides, `png` export.
   - `src/app/settings.rs`: Persistent TOML settings (`%LOCALAPPDATA%\KoaVoxel\settings.toml`), presets (`Fast`, `Balanced` default `view_radius = 10`, `CinematicUltra` `view_radius = 14`), color moods (`WarmCinematic`, `NaturalPhotoreal`, `DreamySolas`), cloud styles (`Volumetric3D`, `VoxelWorld`, `Off`).
   - `src/app/input.rs`: Rebindable controls (`%LOCALAPPDATA%\KoaVoxel\controls.toml`), `Action::OpenChat` (`T`), `Action::CycleTimePreset` (`G`), `Action::ToggleHud` (`F1`), continuous hold-to-break/place tracking (`left_held`/`right_held`).
-  - `src/app/world_catalog.rs`: Multi-world catalog (`%LOCALAPPDATA%\KoaVoxel\worlds\<id>`), `SessionSave` storing `dimension: DimensionId`.
+  - `src/app/world_catalog.rs`: Multi-world catalog (`%LOCALAPPDATA%\KoaVoxel\worlds\<id>`) with per-world game mode and session storage for dimension, inventory, and drops.
 - Audio:
-  - `src/audio/mod.rs`: Pure Rust `cpal` procedural synthesizer (wind, rain, daytime birdsong, evening crickets, pentatonic chimes, footstep, entity hit, & edit foley) with silent fallback.
+  - `src/audio/mod.rs` mixes procedural stereo ambience and event voices through cpal. The mixer uses a bounded queue and supports several output formats.
 - Rendering (`wgpu` + `WGSL`):
   - `src/render/textures.rs`: Procedural `64×64×91` PBR texture arrays (`albedo_mips`, `normal_mips`, `orm_mips`, including molten `LAVA` texels) with 7 mip levels + `64×64×64` 3D Perlin-Worley cloud noise.
   - `src/render/icons.rs`: Software 3D isometric voxel block cubes, transparent flora icons, & shaded 3D metallic bucket icon renderer (`48×48`).
   - `src/render/uniforms.rs` & `src/render/frustum.rs`: 16-byte-aligned `[f32; 4]` uniform buffers (including dynamic-offset `ChunkFadeUniform`, `WireframeUniform`, `ParticleUniform`) and 6-plane frustum culling.
   - `src/render/atmosphere.rs`: Optional world-space voxel cloud mesh generator (`generate_voxel_clouds`).
   - `src/render/renderer.rs`: Multi-pass HDR render graph (`shadow` + entity shadow -> `scene+entities+sky` -> `gtao+blur` -> `clouds` -> `volumetrics` -> `water/portals+particles+wireframe` -> `bloom` -> `composite+egui`) with 64-bucket `0.28s` per-chunk Bayer fade-in, rock-steady fixed `view_radius * 32.0` horizon fog, stronger HDR lighting/bloom (`0.85` threshold), aurora night ribbon, golden-hour silver-lined clouds, molten animated lava, and lava/water submersion tint.
-  - `src/render/ui.rs`: Frosted dark-glass `egui` UI with Windows `malgun.ttf` Korean font, passive + interactive `Chat` overlay (`Tab` completion, history), target entity mini HP nameplate, 6-column 3D isometric Creative Inventory, 3D isometric Hotbar icons, `F1` HUD toggle, Dimension HUD badge & Journal quick-travel buttons, top-center compass strip, and biome entry banner.
-  - Shaders under `src/render/shaders/`: `shadow.wgsl`, `entity_shadow.wgsl`, `entity.wgsl`, `voxel.wgsl`, `sky.wgsl`, `gtao.wgsl`, `clouds.wgsl`, `volumetrics.wgsl`, `water.wgsl`, `wireframe.wgsl`, `particles.wgsl`, `bloom.wgsl`, `composite.wgsl`.
+  - `src/render/ui.rs`: Frosted dark-glass `egui` UI with Korean font, chat, world mode selection, a shared searchable inventory and hotbar, Survival crafting and vitals, target entity health, compass, biome banner, and journal.
+  - `src/render/item_models.rs` shares procedural item geometry across isometric icons, dropped items, and the first-person model. `held_item.wgsl` draws the arm and selected item after scene compositing and before egui.
 
 ## Verification Snapshot
 
-- `cargo test --release`: 26/26 tests in `tests/core_tests.rs` pass (`0.23s`), zero compiler warnings.
-- `cargo build --release`: clean zero-warning Release binary `target\release\koa_voxel.exe`.
-- `--verify-screenshots`: exited `0` with zero `wgpu` validation errors across 8 captures (`Overworld` with real flora, organic village + waterfall, sunset, night aurora, `EmberDepths`, `AetherIsles`, 3D Isometric Inventory UI + flora/buckets, pitch check), rendering 1684–1799 chunks at 254.9–589.1 FPS (`1.74–8.85 ms`) on NVIDIA GeForce RTX 4060 (Vulkan).
-- ~20-second live window smoke test: `smoke samples=9 notResponding=0 exitedEarly=False`.
+- All 36 integration tests and the procedural audio mixer test passed. The release build completed without compiler warnings.
+- Fourteen screenshots and two normal Survival launches completed successfully. See `docs/CURRENT_STATE.md` for the run details.
