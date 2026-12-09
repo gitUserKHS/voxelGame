@@ -34,7 +34,14 @@ pub struct WorldStreamer {
     col_y_cache: FxHashMap<(i32, i32), (i32, i32)>,
     continuous_loaded_radius: f32,
     last_prune: Instant,
+    /// Inputs of the last full wanted-set scan, used to skip redundant per-frame rescans.
+    last_scan: Option<(SectionCoord, i32, usize, usize)>,
+    last_scan_at: Instant,
+    scan_generation: u64,
 }
+
+/// Longest time the wanted set may go without a full rescan while nothing visibly changes.
+const IDLE_RESCAN: Duration = Duration::from_millis(150);
 
 impl WorldStreamer {
     pub fn new(world: Arc<World>, blocks: Arc<BlockRegistry>) -> Self {
@@ -102,6 +109,9 @@ impl WorldStreamer {
             col_y_cache: FxHashMap::default(),
             continuous_loaded_radius: 64.0,
             last_prune: Instant::now(),
+            last_scan: None,
+            last_scan_at: Instant::now(),
+            scan_generation: 0,
         }
     }
 
@@ -118,6 +128,19 @@ impl WorldStreamer {
         let max_sy = WORLD_MAX_Y / SECTION_SIZE_I32;
         let radius_xz = radius_xz.max(1);
         let center_sy = center.y.clamp(min_sy, max_sy);
+
+        // The scan touches every section in range (tens of thousands of set inserts and
+        // world lock reads). When the player stays in the same section, no rebuild is
+        // pending and no mesh came back or was uploaded since the last scan, its result cannot change
+        // except for slow background generation, which the idle rescan picks up.
+        let scan_key = (center, radius_xz, self.in_flight.len(), uploaded_revs.len());
+        if self.last_scan == Some(scan_key)
+            && self.last_scan_at.elapsed() < IDLE_RESCAN
+            && !self.rebuild_pending.iter().any(|c| self.wanted.contains(c) && !self.in_flight.contains(c))
+        {
+            return;
+        }
+        self.scan_generation = self.scan_generation.wrapping_add(1);
 
         if self.col_y_cache.len() > 4096 {
             self.col_y_cache.clear();
@@ -259,10 +282,17 @@ impl WorldStreamer {
                 }
             }
         }
+        self.last_scan = Some((center, radius_xz, self.in_flight.len(), uploaded_revs.len()));
+        self.last_scan_at = Instant::now();
     }
 
     pub fn wanted_set(&self) -> &FxHashSet<SectionCoord> {
         &self.wanted
+    }
+
+    /// Changes whenever `update_wanted` recomputed the wanted and retain sets.
+    pub fn scan_generation(&self) -> u64 {
+        self.scan_generation
     }
 
     pub fn retain_set(&self) -> &FxHashSet<SectionCoord> {

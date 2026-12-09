@@ -46,7 +46,7 @@ fn vs_shadow(in: VertexIn) -> VertexOut {
     out.clip_pos = shadow.cascade_vp[cascade_idx] * vec4<f32>(wp, 1.0);
     out.uv = in.uv;
     out.tex_layer = tex_layer;
-    out.is_cutout = select(0u, 1u, sway == 1u || (blk_id >= 84u && blk_id <= 95u));
+    out.is_cutout = select(0u, 1u, sway == 1u || (blk_id >= 84u && blk_id <= 95u) || (blk_id >= 121u && blk_id <= 129u));
     return out;
 }
 

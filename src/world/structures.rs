@@ -27,6 +27,10 @@ pub enum StructureKind {
     VillageCottage = 11,
     VillageFarm = 12,
     StoneKeep = 13,
+    /// Hidden underground room with treasure, no entrance (dig or follow the compass).
+    BuriedVault = 14,
+    /// Modern city on a 5×5 lot grid (see `world::city`).
+    City = 15,
 }
 
 impl StructureKind {
@@ -45,6 +49,17 @@ impl StructureKind {
             StructureKind::VillageCottage => 8,
             StructureKind::VillageFarm => 8,
             StructureKind::StoneKeep => 18,
+            StructureKind::BuriedVault => 7,
+            StructureKind::City => crate::world::city::CITY_HALF + 2,
+        }
+    }
+
+    /// Blocks below and above the anchor a structure may write.
+    #[inline]
+    pub const fn vertical_reach(self) -> (i32, i32) {
+        match self {
+            StructureKind::City => (16, crate::world::city::CLEAR_HEIGHT + 1),
+            _ => (16, 34),
         }
     }
 }
@@ -639,6 +654,16 @@ fn get_or_build_village_plan(
     Arc::clone(w.entry(key).or_insert(plan))
 }
 
+/// The generated plan of the village centered at `center`, if terrain generation built it.
+pub fn cached_village_plan(gen: &TerrainGenerator, center: IVec3) -> Option<Arc<VillagePlan>> {
+    let cache = VILLAGE_CACHE.get()?;
+    let r = cache.read();
+    r.iter()
+        .find(|(key, plan)| key.0 == gen.seed() && key.1 == gen.preset()
+            && plan.center.x == center.x && plan.center.z == center.z)
+        .map(|(_, plan)| Arc::clone(plan))
+}
+
 fn aether_site(gen: &TerrainGenerator, x: i32, z: i32, radius: i32) -> Option<i32> {
     let y = gen.aether_surface(x, z)?;
     if [(-radius, -radius), (radius, -radius), (-radius, radius), (radius, radius)]
@@ -926,6 +951,33 @@ fn generate_cell_structures(
                 }
             };
             let roll = ((h >> 16) & 0xff) % 10;
+            // About one temperate cell in four grows into a city when the land is flat enough.
+            let city_biome = !matches!(col.biome, Biome::Desert | Biome::Badlands | Biome::AlpineTaiga | Biome::SnowyPeaks | Biome::VolcanicCoast);
+            if city_biome && (h >> 52) % 4 == 0 {
+                if let Some(street) = crate::world::city::city_site(gen, cx, cz) {
+                    placements.push(StructurePlacement {
+                        kind: StructureKind::City,
+                        anchor: IVec3::new(cx, street, cz),
+                        radius: StructureKind::City.max_radius(),
+                        seed: h,
+                        rot: 0,
+                    });
+                    return;
+                }
+            }
+            // Two cells in three also hide a vault deep under the ground nearby.
+            if (h >> 40) % 3 != 0 {
+                let vx = cx + if (h >> 42) & 1 == 0 { 44 } else { -44 };
+                let vz = cz + if (h >> 43) & 1 == 0 { 36 } else { -36 };
+                let vy = (gen.surface_height(vx, vz) - 22).max(32);
+                placements.push(StructurePlacement {
+                    kind: StructureKind::BuriedVault,
+                    anchor: IVec3::new(vx, vy, vz),
+                    radius: StructureKind::BuriedVault.max_radius(),
+                    seed: h.rotate_left(17),
+                    rot,
+                });
+            }
             match col.biome {
                 Biome::Desert | Biome::Badlands => {
                     if roll < 4 {
@@ -1064,6 +1116,29 @@ pub(crate) fn village_centers_near(
     centers
 }
 
+/// Procedural city placements (center at street level, seed) near `pos`.
+pub fn city_placements_near(gen: &TerrainGenerator, pos: IVec3, radius_blocks: i32) -> Vec<(IVec3, u64)> {
+    if gen.dimension() != DimensionId::Overworld {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut placements = Vec::new();
+    let mut centers = Vec::new();
+    for rz in floor_div(pos.z - radius_blocks, GRID_CELL)..=floor_div(pos.z + radius_blocks, GRID_CELL) {
+        for rx in floor_div(pos.x - radius_blocks, GRID_CELL)..=floor_div(pos.x + radius_blocks, GRID_CELL) {
+            let Some((x, z, h)) = grid_candidate(gen, rx, rz) else { continue };
+            let (dx, dz) = (i64::from(x - pos.x), i64::from(z - pos.z));
+            if dx * dx + dz * dz > i64::from(radius_blocks).pow(2) {
+                continue;
+            }
+            placements.clear();
+            generate_cell_structures(gen, (x, z, h), None, &mut placements, &mut centers, None);
+            out.extend(placements.iter().filter(|p| p.kind == StructureKind::City).map(|p| (p.anchor, p.seed)));
+        }
+    }
+    out
+}
+
 /// Locates nearest matching structure across starter manifest and procedural grid cells for `/locate structure`.
 pub fn locate_nearest_structure(
     gen: &TerrainGenerator,
@@ -1081,6 +1156,8 @@ pub fn locate_nearest_structure(
     let want_aether_gate = matches!(stripped, "aether_gate" | "sky_gate");
     let want_citadel = matches!(stripped, "citadel" | "ember_citadel" | "bastion");
     let want_pavilion = matches!(stripped, "pavilion" | "aether_pavilion" | "temple");
+    let want_vault = matches!(stripped, "vault" | "buried_vault" | "dungeon" | "보관소");
+    let want_city = matches!(stripped, "city" | "metropolis" | "town" | "도시");
 
     let mut best: Option<(&'static str, IVec3, f64)> = None;
     let mut consider = |label: &'static str, pos: IVec3| {
@@ -1101,6 +1178,8 @@ pub fn locate_nearest_structure(
             StructureKind::AetherSkyGate if want_aether_gate => Some("Aether Sky Gate"),
             StructureKind::EmberCitadel if want_citadel => Some("Ember Citadel"),
             StructureKind::AetherPavilion if want_pavilion => Some("Aether Pavilion"),
+            StructureKind::BuriedVault if want_vault => Some("Buried Vault"),
+            StructureKind::City if want_city => Some("City"),
             _ => None,
         }
     };
@@ -1504,26 +1583,32 @@ fn build_village_building(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &Vill
             w.set(-2, 3, hd + 1, block_id::AMBER_LANTERN);
         }
         VillageBuildingKind::FarmPlot => {
-            w.fill(-hw, -8, -hd, hw, 0, hd, block_id::DIRT);
+            // Sunken crop bed with a raised log rim so the irrigation channel can never
+            // spill: every water cell has soil or clay on all sides and below.
+            w.fill(-hw, -8, -hd, hw, -2, hd, block_id::DIRT);
+            w.fill(-hw, -1, -hd, hw, -1, hd, block_id::CLAY);
             w.fill(-hw, 1, -hd, hw, 4, hd, block_id::AIR);
             for z in -hd..=hd {
                 for x in -hw..=hw {
                     if x.abs() == hw || z.abs() == hd {
                         let gate = z == hd && x == 0;
                         w.set(x, 0, z, pal.trim);
-                        if !gate && (x.abs() == hw && z.abs() == hd) {
+                        if !gate {
                             w.set(x, 1, z, pal.trim);
+                        }
+                        if x.abs() == hw && z.abs() == hd {
                             w.set(x, 2, z, block_id::AMBER_LANTERN);
                         }
                     } else if x == 0 {
                         w.set(x, 0, z, block_id::WATER);
                     } else {
-                        w.set(x, 0, z, block_id::MOSS_BLOCK);
-                        if (x + z).rem_euclid(3) == 0 {
-                            w.set(x, 1, z, block_id::TALL_GRASS);
-                        } else if (x + z).rem_euclid(5) == 1 {
-                            w.set(x, 1, z, block_id::WILDFLOWER_GOLD);
-                        }
+                        w.set(x, 0, z, block_id::GARDEN_SOIL);
+                        let stage = (b.seed >> ((x + 3 * z).rem_euclid(13) as u64 * 3)) % 7;
+                        w.set(x, 1, z, match stage {
+                            0 => block_id::SUNGRAIN_SEEDLING,
+                            1 | 2 => block_id::SUNGRAIN_GREEN,
+                            _ => block_id::SUNGRAIN_RIPE,
+                        });
                     }
                 }
             }
@@ -1669,6 +1754,7 @@ fn build_structure(w: &mut BoxWriter<'_>, st: &StructurePlacement) {
             w.set(0, 4, 0, if seed % 2 == 0 { block_id::GLOW_CRYSTAL } else { block_id::AMBER_LANTERN });
             w.set(-3, 3, 5, block_id::AMBER_LANTERN);
             w.set(3, 3, 5, block_id::AMBER_LANTERN);
+            w.set(2, 1, -2, block_id::TREASURE_CHEST);
         }
         StructureKind::DesertPyramid => {
             let layers = 6 + ((seed & 0x1) as i32) * 2; // 6 or 8
@@ -1696,6 +1782,7 @@ fn build_structure(w: &mut BoxWriter<'_>, st: &StructurePlacement) {
             w.set(0, 2, 0, block_id::GLOW_CRYSTAL);
             w.set(-2, 2, -2, block_id::AMBER_LANTERN);
             w.set(2, 2, -2, block_id::AMBER_LANTERN);
+            w.set(2, 1, 1, block_id::TREASURE_CHEST);
         }
         StructureKind::AlpineWatchtower => {
             let h = 9 + ((seed & 0x3) as i32) * 2; // 9..=15
@@ -1732,6 +1819,7 @@ fn build_structure(w: &mut BoxWriter<'_>, st: &StructurePlacement) {
                 }
                 w.set(0, h + 1, 0, block_id::AMBER_LANTERN);
             }
+            w.set(-1, 1, -1, block_id::TREASURE_CHEST);
             if (seed >> 5) % 2 == 0 {
                 // Attached supply annex on -X
                 w.fill(-6, -8, -2, -3, 0, 2, block_id::COBBLESTONE);
@@ -1799,6 +1887,7 @@ fn build_structure(w: &mut BoxWriter<'_>, st: &StructurePlacement) {
             w.fill(-2, 0, -2, 2, 0, 2, if seed % 2 == 0 { block_id::LAVA } else { block_id::MAGMA });
             w.set(0, 1, 0, block_id::SUN_TILE);
             w.set(0, 2, 0, block_id::GLOW_CRYSTAL);
+            w.set(-r + 2, 1, 0, block_id::TREASURE_CHEST);
         }
         StructureKind::AetherPavilion => {
             let r = 4 + ((seed & 0x1) as i32) * 2; // 4 or 6
@@ -1815,6 +1904,29 @@ fn build_structure(w: &mut BoxWriter<'_>, st: &StructurePlacement) {
             }
             w.set(0, 1, 0, block_id::PRISM_TILE);
             w.set(0, 2, 0, block_id::GLOW_CRYSTAL);
+            w.set(2, 1, 0, block_id::TREASURE_CHEST);
+        }
+        StructureKind::City => crate::world::city::stamp_city(w.sec, st.anchor, st.seed),
+        StructureKind::BuriedVault => {
+            // Mossy brick room with pillars, lanterns, treasure and a pair of blast barrels.
+            w.fill(-6, -2, -6, 6, 6, 6, block_id::MOSS_BRICK);
+            w.fill(-5, -1, -5, 5, -1, 5, block_id::COBBLESTONE);
+            w.fill(-5, 0, -5, 5, 5, 5, block_id::AIR);
+            for &(px, pz) in &[(-3, -3), (3, -3), (-3, 3), (3, 3)] {
+                w.fill(px, 0, pz, px, 5, pz, block_id::MOSS_BRICK);
+                w.set(px, 3, pz + if pz < 0 { 1 } else { -1 }, block_id::AMBER_LANTERN);
+            }
+            w.set(0, 5, 0, block_id::GLOW_CRYSTAL);
+            w.set(0, 0, -4, block_id::TREASURE_CHEST);
+            if seed % 2 == 0 {
+                w.set(4, 0, 0, block_id::TREASURE_CHEST);
+            } else {
+                w.set(-4, 0, 0, block_id::TREASURE_CHEST);
+            }
+            w.set(-4, 0, 4, block_id::BLAST_BARREL);
+            w.set(-3, 0, 4, block_id::BLAST_BARREL);
+            w.fill(2, 0, 4, 4, 0, 4, block_id::CRATE);
+            w.set(3, 1, 4, block_id::CRATE);
         }
         StructureKind::VillagePlaza
         | StructureKind::RiversideVillage
@@ -1853,8 +1965,8 @@ pub fn apply_structures_to_section(section: &mut Section, manifest: &StructureMa
             || st.anchor.x - r >= ox + SECTION_SIZE_I32
             || st.anchor.z + r < oz
             || st.anchor.z - r >= oz + SECTION_SIZE_I32
-            || st.anchor.y + 34 < oy
-            || st.anchor.y - 16 >= oy + SECTION_SIZE_I32
+            || st.anchor.y + st.kind.vertical_reach().1 < oy
+            || st.anchor.y - st.kind.vertical_reach().0 >= oy + SECTION_SIZE_I32
         {
             continue;
         }
@@ -1963,8 +2075,8 @@ impl GridStructures {
             || st.anchor.x - r >= ox + SECTION_SIZE_I32
             || st.anchor.z + r < oz
             || st.anchor.z - r >= oz + SECTION_SIZE_I32
-            || st.anchor.y + 34 < oy
-            || st.anchor.y - 16 >= oy + SECTION_SIZE_I32
+            || st.anchor.y + st.kind.vertical_reach().1 < oy
+            || st.anchor.y - st.kind.vertical_reach().0 >= oy + SECTION_SIZE_I32
         {
             continue;
         }

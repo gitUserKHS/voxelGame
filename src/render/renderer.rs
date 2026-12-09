@@ -1507,6 +1507,7 @@ impl Renderer {
         settings: &Settings,
         egui_paint: Option<(&egui::TexturesDelta, &[egui::ClippedPrimitive], f32)>,
         capture_rgba: Option<&mut Vec<u8>>,
+        capture_with_ui: bool,
     ) -> Result<RenderStats, wgpu::SurfaceError> {
         let w = self.config.width.max(1);
         let h = self.config.height.max(1);
@@ -2112,7 +2113,8 @@ impl Renderer {
             self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, prims, &screen_desc);
         }
 
-        let draw_final = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView| {
+        let draw_final = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, with_ui: bool| {
+            let egui_paint = if with_ui { egui_paint } else { None };
             let color = |load| [Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
@@ -2189,7 +2191,7 @@ impl Renderer {
                 view_formats: &[],
             });
             let cap_view = cap_tex.create_view(&Default::default());
-            draw_final(&mut encoder, &cap_view);
+            draw_final(&mut encoder, &cap_view, capture_with_ui);
             encoder.copy_texture_to_buffer(
                 cap_tex.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -2207,7 +2209,7 @@ impl Renderer {
 
         let output = self.surface.get_current_texture()?;
         let swap_view = output.texture.create_view(&Default::default());
-        draw_final(&mut encoder, &swap_view);
+        draw_final(&mut encoder, &swap_view, true);
 
         self.queue.submit(std::iter::once(encoder.finish()));
 

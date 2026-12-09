@@ -216,6 +216,58 @@ impl PlayerMovementState {
     }
 }
 
+/// First-person view or one of the two orbiting third-person views (`F5`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraView {
+    #[default]
+    FirstPerson,
+    ThirdPersonBack,
+    ThirdPersonFront,
+}
+
+impl CameraView {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::FirstPerson => Self::ThirdPersonBack,
+            Self::ThirdPersonBack => Self::ThirdPersonFront,
+            Self::ThirdPersonFront => Self::FirstPerson,
+        }
+    }
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::FirstPerson => "1인칭 시점",
+            Self::ThirdPersonBack => "3인칭 시점 (뒤)",
+            Self::ThirdPersonFront => "3인칭 시점 (앞)",
+        }
+    }
+    pub const fn is_first_person(self) -> bool {
+        matches!(self, Self::FirstPerson)
+    }
+}
+
+/// Distance the third-person camera keeps from the eye when nothing blocks it.
+pub const THIRD_PERSON_DISTANCE: f64 = 4.2;
+
+/// Places the camera for `view`. `blocked_at` returns how far along a ray from the eye
+/// the first solid block lies, so the camera never ends up inside terrain.
+pub fn third_person_camera(
+    view: CameraView,
+    eye: DVec3,
+    yaw: f64,
+    pitch: f64,
+    blocked_at: impl FnOnce(DVec3, DVec3, f64) -> Option<f64>,
+) -> (DVec3, f64, f64) {
+    let forward = camera_basis(yaw, pitch).forward;
+    let (dir, cam_yaw, cam_pitch) = match view {
+        CameraView::FirstPerson => return (eye, yaw, pitch),
+        CameraView::ThirdPersonBack => (forward * -1.0, yaw, pitch),
+        CameraView::ThirdPersonFront => (forward, yaw + std::f64::consts::PI, -pitch),
+    };
+    let reach = blocked_at(eye, dir, THIRD_PERSON_DISTANCE + 0.3)
+        .map_or(THIRD_PERSON_DISTANCE, |hit| (hit - 0.3).clamp(0.2, THIRD_PERSON_DISTANCE));
+    (eye + dir * reach, cam_yaw, cam_pitch)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CameraBasis {
     pub forward: DVec3,

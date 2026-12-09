@@ -1,5 +1,5 @@
 use crate::world::block::{
-    block_id, fluid_level, is_flora, is_lava, is_water, is_water_or_waterlogged, tex_layer,
+    block_id, fluid_level, is_circuit, is_flora, is_lava, is_shaped, is_water, is_water_or_waterlogged, tex_layer,
     BlockRegistry,
 };
 use crate::world::lighting::{compute_chunk_light_with_gen, ChunkLight};
@@ -322,7 +322,7 @@ pub fn build_section_mesh_with_world(
                     };
 
                     let id = center.get(lx as usize, ly as usize, lz as usize);
-                    if id == block_id::AIR || is_flora(id) {
+                    if id == block_id::AIR || is_flora(id) || is_shaped(id) {
                         continue;
                     }
                     let n_id = nb.get_local(lx + n_vec[0], ly + n_vec[1], lz + n_vec[2]);
@@ -580,6 +580,14 @@ pub fn build_section_mesh_with_world(
         for x in 0..SECTION_SIZE {
             for y in 0..SECTION_SIZE {
                 let id = center.get(x, y, z);
+                if is_shaped(id) {
+                    let (sky, blk) = light.sample_local(x as i32, y as i32, z as i32);
+                    let origin = [ox + x as f32, oy + y as f32, oz + z as f32];
+                    for (lo, hi, layer) in shaped_boxes(nb, blocks, id, x as i32, y as i32, z as i32) {
+                        emit_box(&mut mesh.cutout, origin, lo, hi, layer, id, sky, blk);
+                    }
+                    continue;
+                }
                 if !is_flora(id) {
                     continue;
                 }
@@ -703,4 +711,126 @@ pub fn build_section_mesh_with_world(
     }
 
     mesh
+}
+
+
+/// Boxes (min, max in block-local units, texture layer) that make up a shaped block.
+/// Doors, ladders and wires look at their neighbours to pick an orientation.
+pub fn shaped_boxes(
+    nb: &ChunkNeighborhood,
+    blocks: &BlockRegistry,
+    id: BlockId,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Vec<([f32; 3], [f32; 3], u16)> {
+    let at = |dx: i32, dy: i32, dz: i32| nb.get_local(x + dx, y + dy, z + dz);
+    let wall = |dx: i32, dz: i32| {
+        let n = at(dx, 0, dz);
+        blocks.get(n).opaque || matches!(n, block_id::DOOR_CLOSED | block_id::DOOR_OPEN)
+    };
+    let layer = blocks.get(id).side_layer;
+    match id {
+        block_id::DOOR_CLOSED | block_id::DOOR_OPEN => {
+            // A closed door spans the gap between its walls; an open one swings against the hinge side.
+            // Both halves read the walls beside the whole door so they always face the same way.
+            let is_door = |n: BlockId| matches!(n, block_id::DOOR_CLOSED | block_id::DOOR_OPEN);
+            let base = if is_door(at(0, -1, 0)) { -1 } else { 0 };
+            let side = |dx: i32, dz: i32| {
+                (base..base + 2).any(|dy| {
+                    let n = at(dx, dy, dz);
+                    blocks.get(n).opaque || is_door(n)
+                })
+            };
+            let along_x = (side(1, 0) || side(-1, 0)) || !(side(0, 1) || side(0, -1));
+            let closed = id == block_id::DOOR_CLOSED;
+            let b = match (along_x, closed) {
+                (true, true) => ([0.0, 0.0, 0.42], [1.0, 1.0, 0.58]),
+                (false, true) => ([0.42, 0.0, 0.0], [0.58, 1.0, 1.0]),
+                (true, false) => ([0.0, 0.0, 0.0], [0.16, 1.0, 1.0]),
+                (false, false) => ([0.0, 0.0, 0.0], [1.0, 1.0, 0.16]),
+            };
+            vec![(b.0, b.1, layer)]
+        }
+        block_id::LADDER => {
+            let b = if wall(1, 0) {
+                ([0.88, 0.0, 0.0], [0.94, 1.0, 1.0])
+            } else if wall(-1, 0) {
+                ([0.06, 0.0, 0.0], [0.12, 1.0, 1.0])
+            } else if wall(0, 1) {
+                ([0.0, 0.0, 0.88], [1.0, 1.0, 0.94])
+            } else if wall(0, -1) {
+                ([0.0, 0.0, 0.06], [1.0, 1.0, 0.12])
+            } else {
+                ([0.0, 0.0, 0.47], [1.0, 1.0, 0.53])
+            };
+            vec![(b.0, b.1, layer)]
+        }
+        block_id::LEVER_OFF | block_id::LEVER_ON => {
+            let on = id == block_id::LEVER_ON;
+            let (z0, tip) = if on { (0.56, tex_layer::WIRE_ON) } else { (0.30, tex_layer::WIRE_OFF) };
+            vec![
+                ([0.28, 0.0, 0.28], [0.72, 0.12, 0.72], block_id::COBBLESTONE as u16),
+                ([0.45, 0.12, z0], [0.55, 0.60, z0 + 0.14], layer),
+                ([0.42, 0.56, z0 - 0.01], [0.58, 0.70, z0 + 0.15], tip),
+            ]
+        }
+        block_id::PLATE_OFF | block_id::PLATE_ON => {
+            let h = if id == block_id::PLATE_ON { 0.03 } else { 0.07 };
+            vec![([0.08, 0.0, 0.08], [0.92, h, 0.92], layer)]
+        }
+        block_id::WIRE_OFF | block_id::WIRE_ON => {
+            let h = 0.05;
+            let links = |dx: i32, dz: i32| {
+                is_circuit(at(dx, 0, dz))
+                    || matches!(at(dx, 1, dz), block_id::WIRE_OFF | block_id::WIRE_ON)
+                    || matches!(at(dx, -1, dz), block_id::WIRE_OFF | block_id::WIRE_ON)
+            };
+            let (px, nx, pz, nz) = (links(1, 0), links(-1, 0), links(0, 1), links(0, -1));
+            let mut out = vec![([0.36, 0.0, 0.36], [0.64, h, 0.64], layer)];
+            let lone = !(px || nx || pz || nz);
+            if px || lone { out.push(([0.64, 0.0, 0.43], [1.0, h, 0.57], layer)); }
+            if nx || lone { out.push(([0.0, 0.0, 0.43], [0.36, h, 0.57], layer)); }
+            if pz || lone { out.push(([0.43, 0.0, 0.64], [0.57, h, 1.0], layer)); }
+            if nz || lone { out.push(([0.43, 0.0, 0.0], [0.57, h, 0.36], layer)); }
+            // Climb onto the block beside it when the wire steps up.
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if matches!(at(dx, 1, dz), block_id::WIRE_OFF | block_id::WIRE_ON) {
+                    let (lo, hi) = match (dx, dz) {
+                        (1, 0) => ([0.94, 0.0, 0.43], [1.0, 1.0, 0.57]),
+                        (-1, 0) => ([0.0, 0.0, 0.43], [0.06, 1.0, 0.57]),
+                        (0, 1) => ([0.43, 0.0, 0.94], [0.57, 1.0, 1.0]),
+                        _ => ([0.43, 0.0, 0.0], [0.57, 1.0, 0.06]),
+                    };
+                    out.push((lo, hi, layer));
+                }
+            }
+            out
+        }
+        _ => vec![([0.0; 3], [1.0; 3], layer)],
+    }
+}
+
+/// Appends an axis-aligned box with all six faces (counter-clockwise from outside).
+#[allow(clippy::too_many_arguments)]
+fn emit_box(sub: &mut SubMesh, o: [f32; 3], lo: [f32; 3], hi: [f32; 3], layer: u16, id: BlockId, sky: u8, blk: u8) {
+    let p = |a: [f32; 3]| [o[0] + a[0], o[1] + a[1], o[2] + a[2]];
+    let (x0, y0, z0, x1, y1, z1) = (lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    // (normal, corners bl, br, tr, tl, uv of each corner)
+    let faces: [(u32, [[f32; 3]; 4], [[f32; 2]; 4]); 6] = [
+        (0, [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]], [[1.0 - z1, 1.0 - y0], [1.0 - z0, 1.0 - y0], [1.0 - z0, 1.0 - y1], [1.0 - z1, 1.0 - y1]]),
+        (1, [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [[z0, 1.0 - y0], [z1, 1.0 - y0], [z1, 1.0 - y1], [z0, 1.0 - y1]]),
+        (2, [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]], [[x0, z1], [x1, z1], [x1, z0], [x0, z0]]),
+        (3, [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]),
+        (4, [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [[x0, 1.0 - y0], [x1, 1.0 - y0], [x1, 1.0 - y1], [x0, 1.0 - y1]]),
+        (5, [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]], [[1.0 - x1, 1.0 - y0], [1.0 - x0, 1.0 - y0], [1.0 - x0, 1.0 - y1], [1.0 - x1, 1.0 - y1]]),
+    ];
+    for (normal, corners, uvs) in faces {
+        let pack = VoxelVertex::pack(normal, 3, u32::from(sky), u32::from(blk), u32::from(id), u32::from(layer), false, false);
+        let base = sub.vertices.len() as u32;
+        for (c, uv) in corners.iter().zip(uvs) {
+            sub.vertices.push(VoxelVertex { pos: p(*c), uv, packed: pack });
+        }
+        sub.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
 }

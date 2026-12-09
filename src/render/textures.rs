@@ -845,6 +845,514 @@ fn eval_layer_texel(layer: u16, px: u32, py: u32) -> TexelSample {
             out.roughness = 0.28 + crust * 0.45;
             out.emissive = 1.0 - crust * 0.65;
         }
+        tex_layer::WORKBENCH_TOP => {
+            // Thick plank top with a carved grid inlay and a few tool notches.
+            let rim = u < 0.08 || u > 0.92 || v < 0.08 || v > 0.92;
+            let grid = ((u * 4.0).fract() < 0.05 || (v * 4.0).fract() < 0.05) && !rim;
+            let grain = tile_noise(u * 4.0, v * 0.4, 8, s ^ 977);
+            let notch = (u - 0.72).abs() < 0.12 && (v - 0.24).abs() < 0.035;
+            let c = if rim {
+                mix3([0.36, 0.23, 0.12], [0.46, 0.31, 0.17], n1)
+            } else if grid || notch {
+                [0.30, 0.19, 0.10]
+            } else {
+                mix3([0.62, 0.45, 0.26], [0.80, 0.62, 0.38], grain * 0.7 + n2 * 0.3)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if grid || notch { 0.25 } else if rim { 0.72 } else { 0.55 + grain * 0.2 };
+            out.roughness = 0.80;
+            out.ao = if grid || notch { 0.72 } else { 1.0 };
+        }
+        tex_layer::WORKBENCH_SIDE => {
+            // Plank frame with hanging saw and hammer silhouettes.
+            let top_band = v < 0.20;
+            let legs = (u < 0.14 || u > 0.86) && !top_band;
+            let grain = tile_noise(u * 0.4, v * 4.0, 8, s ^ 983);
+            let saw = (v - 0.42).abs() < 0.06 && u > 0.22 && u < 0.52;
+            let saw_teeth = (v - 0.49).abs() < 0.025 && u > 0.22 && u < 0.52 && (u * 40.0).fract() < 0.5;
+            let hammer_handle = (u - 0.68).abs() < 0.025 && v > 0.36 && v < 0.72;
+            let hammer_head = (v - 0.36).abs() < 0.045 && (u - 0.68).abs() < 0.08;
+            let (c, h) = if saw || saw_teeth || hammer_head {
+                (mix3([0.52, 0.56, 0.58], [0.78, 0.80, 0.82], n1), 0.75)
+            } else if hammer_handle {
+                ([0.42, 0.26, 0.13], 0.70)
+            } else if top_band || legs {
+                (mix3([0.48, 0.32, 0.18], [0.64, 0.46, 0.27], grain), 0.62)
+            } else {
+                (mix3([0.30, 0.20, 0.11], [0.40, 0.27, 0.15], grain), 0.35)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = h;
+            out.roughness = if saw || hammer_head { 0.36 } else { 0.82 };
+            out.metallic = if saw || saw_teeth || hammer_head { 0.75 } else { 0.0 };
+            out.ao = if top_band || legs || saw || hammer_head || hammer_handle { 1.0 } else { 0.70 };
+        }
+        tex_layer::KILN_TOP => {
+            let r = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
+            let vent = r < 0.16;
+            let row = (v * 3.0).floor();
+            let mortar = ((u * 3.0 + row * 0.5).fract() < 0.06) || ((v * 3.0).fract() < 0.06);
+            let (c, h) = if vent {
+                (mix3([0.10, 0.06, 0.05], [0.95, 0.42, 0.10], (1.0 - r / 0.16).powf(2.0) * 0.6), 0.10)
+            } else if mortar {
+                ([0.30, 0.28, 0.27], 0.25)
+            } else {
+                (mix3([0.42, 0.38, 0.36], [0.60, 0.55, 0.51], n1 * 0.6 + n2 * 0.4), 0.60 + n1 * 0.25)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = h;
+            out.roughness = 0.88;
+            out.emissive = if vent { (1.0 - r / 0.16).clamp(0.0, 1.0) * 0.7 } else { 0.0 };
+        }
+        tex_layer::KILN_SIDE => {
+            // Brick masonry with an arched glowing fire mouth.
+            let row = (v * 5.0).floor();
+            let mortar = ((u * 3.0 + row * 0.5).fract() < 0.05) || ((v * 5.0).fract() < 0.07);
+            let du = (u - 0.5) / 0.26;
+            let dv = (v - 0.70) / 0.22;
+            let arch = v > 0.48 && v < 0.92 && du.abs() < 1.0 && (v > 0.70 || du * du + dv * dv < 1.0);
+            let flame = tile_fbm(u * 2.0, v * 1.5, 8, 3, s ^ 1013);
+            let (c, h, glow) = if arch {
+                let depth = ((v - 0.48) / 0.44).clamp(0.0, 1.0);
+                let heat = (flame * 0.8 + depth * 0.6).clamp(0.0, 1.0);
+                (mix3([0.30, 0.05, 0.02], [1.0, 0.72, 0.24], heat), 0.05, 0.35 + heat * 0.65)
+            } else if mortar {
+                ([0.26, 0.24, 0.23], 0.22, 0.0)
+            } else {
+                (mix3([0.40, 0.30, 0.26], [0.58, 0.46, 0.40], n1 * 0.6 + fine * 0.4), 0.60 + n1 * 0.3, 0.0)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = h;
+            out.roughness = if arch { 0.55 } else { 0.90 };
+            out.ao = if mortar { 0.74 } else { 1.0 };
+            out.emissive = glow;
+        }
+        tex_layer::BEDROLL_TOP => {
+            // Quilted crimson blanket with a cream pillow at the head.
+            let pillow = v < 0.30 && u > 0.10 && u < 0.90;
+            let quilt = ((u * 4.0).fract() - 0.5).abs() > 0.46 || ((v * 4.0).fract() - 0.5).abs() > 0.46;
+            let (c, h) = if pillow {
+                (mix3([0.86, 0.80, 0.70], [0.98, 0.94, 0.86], n1), 0.80)
+            } else if quilt {
+                ([0.46, 0.14, 0.13], 0.38)
+            } else {
+                (mix3([0.62, 0.18, 0.16], [0.82, 0.30, 0.24], n1 * 0.7 + n2 * 0.3), 0.62)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = h;
+            out.roughness = 0.95;
+            out.ao = if quilt { 0.78 } else { 1.0 };
+        }
+        tex_layer::BEDROLL_SIDE => {
+            let blanket = v < 0.42;
+            let frame = !blanket && v < 0.70;
+            let grain = tile_noise(u * 4.0, v * 0.5, 8, s ^ 1031);
+            let (c, h) = if blanket {
+                (mix3([0.60, 0.17, 0.15], [0.78, 0.28, 0.22], n1), 0.60)
+            } else if frame {
+                (mix3([0.46, 0.30, 0.17], [0.62, 0.44, 0.26], grain), 0.55)
+            } else if u < 0.12 || u > 0.88 {
+                ([0.38, 0.24, 0.13], 0.50)
+            } else {
+                ([0.16, 0.11, 0.07], 0.15)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = h;
+            out.roughness = if blanket { 0.95 } else { 0.80 };
+            out.ao = if !blanket && !frame && u >= 0.12 && u <= 0.88 { 0.55 } else { 1.0 };
+        }
+        tex_layer::CHEST_TOP | tex_layer::CHEST_SIDE | tex_layer::CRATE_SIDE => {
+            // Plank body with iron/gold banding; the treasure chest adds a lid seam and a lock.
+            let treasure = layer != tex_layer::CRATE_SIDE;
+            let grain = tile_noise(u * 4.0, v * 0.45, 8, s ^ 1061);
+            let plank_row = ((v * 4.0).fract() < 0.05) as u8 == 1;
+            let rim = u < 0.09 || u > 0.91 || v < 0.09 || v > 0.91;
+            let cross = !treasure && ((u - v).abs() < 0.06 || (u + v - 1.0).abs() < 0.06);
+            let lid_seam = layer == tex_layer::CHEST_SIDE && (v - 0.38).abs() < 0.035;
+            let lock = layer == tex_layer::CHEST_SIDE && (u - 0.5).abs() < 0.08 && (v - 0.42).abs() < 0.10;
+            let keyhole = lock && (u - 0.5).abs() < 0.02 && (v - 0.44).abs() < 0.045;
+            let band = treasure && ((u - 0.22).abs() < 0.035 || (u - 0.78).abs() < 0.035);
+            let metal = if treasure { [0.86, 0.62, 0.22] } else { [0.40, 0.38, 0.36] };
+            let (c, h, m) = if keyhole {
+                ([0.06, 0.04, 0.03], 0.1, 0.0)
+            } else if lock || band || (rim && treasure) {
+                (mix3(metal, [metal[0] * 1.15, metal[1] * 1.15, metal[2] * 1.1], fine), 0.82, 0.85)
+            } else if rim || cross {
+                (mix3([0.36, 0.23, 0.12], [0.48, 0.32, 0.18], grain), 0.70, 0.0)
+            } else if lid_seam || plank_row {
+                ([0.22, 0.13, 0.07], 0.25, 0.0)
+            } else {
+                (mix3([0.50, 0.33, 0.18], [0.68, 0.48, 0.28], grain * 0.7 + n2 * 0.3), 0.55, 0.0)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = h;
+            out.metallic = m;
+            out.roughness = if m > 0.5 { 0.32 } else { 0.80 };
+            out.ao = if lid_seam || plank_row || keyhole { 0.65 } else { 1.0 };
+        }
+        tex_layer::SPRING_TOP | tex_layer::SPRING_SIDE => {
+            // Teal elastic membrane in a wooden frame; the side shows coiled springs.
+            let frame = u < 0.1 || u > 0.9 || (layer == tex_layer::SPRING_TOP && (v < 0.1 || v > 0.9));
+            let (c, h, m) = if layer == tex_layer::SPRING_TOP {
+                if frame {
+                    (mix3([0.40, 0.26, 0.14], [0.54, 0.36, 0.20], n1), 0.75, 0.0)
+                } else {
+                    let ring = ((((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() * 18.0).sin() * 0.5 + 0.5) * 0.25;
+                    (mix3([0.16, 0.62, 0.58], [0.36, 0.86, 0.78], ring + n2 * 0.3), 0.45 + ring, 0.0)
+                }
+            } else if v < 0.22 {
+                (mix3([0.20, 0.66, 0.60], [0.30, 0.80, 0.72], n1), 0.6, 0.0)
+            } else if v > 0.82 || frame {
+                (mix3([0.40, 0.26, 0.14], [0.54, 0.36, 0.20], n1), 0.7, 0.0)
+            } else {
+                let coil = ((v * 22.0).sin() * 0.5 + 0.5) > 0.5 && (u - 0.5).abs() < 0.28;
+                if coil { ([0.72, 0.72, 0.74], 0.8, 0.9) } else { ([0.12, 0.10, 0.09], 0.2, 0.0) }
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = h;
+            out.metallic = m;
+            out.roughness = if m > 0.5 { 0.3 } else { 0.7 };
+        }
+        tex_layer::BARREL_TOP | tex_layer::BARREL_SIDE => {
+            // Red-painted staves with iron hoops; the lid carries a warning mark.
+            let (c, h, m) = if layer == tex_layer::BARREL_SIDE {
+                let hoop = (v - 0.18).abs() < 0.05 || (v - 0.82).abs() < 0.05;
+                let stave = (u * 6.0).fract() < 0.06;
+                let mark = (v - 0.5).abs() < 0.16 && (u - 0.5).abs() < 0.16 && ((u - 0.5).abs() + (v - 0.5).abs()) < 0.17;
+                if hoop {
+                    (mix3([0.30, 0.30, 0.32], [0.45, 0.45, 0.48], n1), 0.8, 0.85)
+                } else if mark {
+                    ([0.95, 0.80, 0.22], 0.6, 0.0)
+                } else if stave {
+                    ([0.28, 0.08, 0.06], 0.3, 0.0)
+                } else {
+                    (mix3([0.58, 0.14, 0.10], [0.74, 0.22, 0.14], n2 * 0.6 + n1 * 0.4), 0.6, 0.0)
+                }
+            } else {
+                let r = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
+                let fuse = r < 0.06;
+                if r > 0.44 {
+                    ([0.32, 0.32, 0.34], 0.8, 0.85)
+                } else if fuse {
+                    ([0.86, 0.80, 0.70], 0.9, 0.0)
+                } else {
+                    (mix3([0.48, 0.32, 0.18], [0.62, 0.44, 0.26], n1), 0.55, 0.0)
+                }
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = h;
+            out.metallic = m;
+            out.roughness = if m > 0.5 { 0.35 } else { 0.75 };
+        }
+        tex_layer::CONCRETE => {
+            let seam = u < 0.03 || v < 0.03;
+            let pores = if fine > 0.93 { -0.12 } else { 0.0 };
+            let t = n1 * 0.5 + n2 * 0.3 + pores;
+            let c = mix3([0.60, 0.60, 0.58], [0.74, 0.74, 0.71], t);
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if seam { 0.25 } else { 0.55 + t * 0.2 };
+            out.roughness = 0.9;
+            out.ao = if seam { 0.8 } else { 1.0 };
+        }
+        tex_layer::ASPHALT | tex_layer::ROAD_MARKING => {
+            let grit = fine * 0.5 + n2 * 0.5;
+            let mut c = mix3([0.14, 0.15, 0.16], [0.24, 0.25, 0.26], grit);
+            let line = layer == tex_layer::ROAD_MARKING && (u - 0.5).abs() < 0.07 && (v * 2.0).fract() < 0.62;
+            if line {
+                c = mix3([0.86, 0.70, 0.22], [0.96, 0.82, 0.32], n1);
+            }
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if line { 0.6 } else { 0.4 + grit * 0.25 };
+            out.roughness = if line { 0.6 } else { 0.94 };
+        }
+        tex_layer::STEEL_FRAME | tex_layer::SCAFFOLD => {
+            // Riveted I-beams; scaffolding is painted safety yellow with cross bracing.
+            let edge = u < 0.12 || u > 0.88 || v < 0.12 || v > 0.88;
+            let diag = ((u - v).abs() < 0.07 || (u + v - 1.0).abs() < 0.07) && layer == tex_layer::SCAFFOLD;
+            let rivet = edge && ((u * 8.0).fract() - 0.5).abs() < 0.12 && ((v * 8.0).fract() - 0.5).abs() < 0.12;
+            let (base_a, base_b) = if layer == tex_layer::SCAFFOLD {
+                ([0.76, 0.58, 0.14], [0.90, 0.72, 0.22])
+            } else {
+                ([0.38, 0.41, 0.45], [0.52, 0.55, 0.60])
+            };
+            let c = if edge || diag { mix3(base_a, base_b, n1) } else { mix3([0.20, 0.21, 0.23], [0.28, 0.29, 0.31], n2) };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if rivet { 0.95 } else if edge || diag { 0.75 } else { 0.25 };
+            out.metallic = if edge || diag { 0.85 } else { 0.5 };
+            out.roughness = if layer == tex_layer::SCAFFOLD { 0.55 } else { 0.35 };
+            out.ao = if edge || diag { 1.0 } else { 0.7 };
+        }
+        tex_layer::CURTAIN_WALL | tex_layer::LIT_WINDOW => {
+            // Glass panes between aluminium mullions; lit windows glow warmly from inside.
+            let mullion = (u * 2.0).fract() < 0.06 || (v * 2.0).fract() < 0.06;
+            let pane = ((u * 2.0).floor() + (v * 2.0).floor() * 2.0) as i32;
+            let lit = layer == tex_layer::LIT_WINDOW && hash_tile(pane, 0, 4, s ^ 77) > 0.2;
+            let c = if mullion {
+                [0.62, 0.64, 0.67]
+            } else if lit {
+                mix3([0.96, 0.78, 0.46], [1.0, 0.90, 0.66], v)
+            } else {
+                mix3([0.16, 0.30, 0.42], [0.42, 0.62, 0.78], (1.0 - v) * 0.7 + n1 * 0.3)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if mullion { 0.8 } else { 0.35 };
+            out.metallic = if mullion { 0.9 } else { 0.6 };
+            out.roughness = if mullion { 0.3 } else { 0.06 };
+            out.emissive = if lit && !mullion { 1.0 } else { 0.0 };
+        }
+        tex_layer::NEON_SIGN => {
+            let r = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
+            let tube = (r - 0.32).abs() < 0.05 || ((u - 0.5).abs() < 0.05 && (v - 0.5).abs() < 0.22)
+                || ((v - 0.5).abs() < 0.05 && (u - 0.5).abs() < 0.22);
+            let c = if tube { mix3([0.96, 0.30, 0.70], [1.0, 0.62, 0.86], n1) } else { mix3([0.06, 0.06, 0.09], [0.12, 0.10, 0.16], n2) };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if tube { 0.85 } else { 0.3 };
+            out.roughness = 0.4;
+            out.emissive = if tube { 1.0 } else { 0.0 };
+        }
+        tex_layer::SOLAR_PANEL => {
+            let frame = u < 0.05 || u > 0.95 || v < 0.05 || v > 0.95;
+            let grid = (u * 6.0).fract() < 0.05 || (v * 4.0).fract() < 0.05;
+            let c = if frame {
+                [0.70, 0.72, 0.75]
+            } else if grid {
+                [0.48, 0.52, 0.58]
+            } else {
+                mix3([0.06, 0.10, 0.26], [0.14, 0.22, 0.44], v * 0.6 + n1 * 0.4)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if frame { 0.85 } else { 0.45 };
+            out.metallic = if frame { 0.9 } else { 0.4 };
+            out.roughness = if frame || grid { 0.35 } else { 0.08 };
+        }
+        tex_layer::SERVER_RACK => {
+            let slot = (v * 8.0).fract() < 0.12;
+            let led = ((v * 8.0).fract() - 0.55).abs() < 0.08 && (u > 0.78 && u < 0.86);
+            let led_on = hash_tile((v * 8.0) as i32, 3, 8, s ^ 5) > 0.35;
+            let c = if led && led_on {
+                if hash_tile((v * 8.0) as i32, 9, 8, s ^ 6) > 0.5 { [0.30, 1.0, 0.55] } else { [0.30, 0.70, 1.0] }
+            } else if slot {
+                [0.05, 0.05, 0.06]
+            } else {
+                mix3([0.14, 0.15, 0.18], [0.22, 0.23, 0.27], n1 * 0.6 + ((u * 30.0).sin() * 0.5 + 0.5) * 0.4)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if slot { 0.2 } else { 0.6 };
+            out.metallic = 0.7;
+            out.roughness = 0.4;
+            out.emissive = if led && led_on { 1.0 } else { 0.0 };
+        }
+        tex_layer::MACHINE_SIDE => {
+            let stripe = v > 0.82 && ((u + v) * 6.0).fract() < 0.5;
+            let gauge = ((u - 0.32).powi(2) + (v - 0.40).powi(2)).sqrt() < 0.14;
+            let pipe = (u - 0.75).abs() < 0.06 && v < 0.82;
+            let c = if stripe {
+                [0.10, 0.10, 0.10]
+            } else if v > 0.82 {
+                [0.92, 0.72, 0.12]
+            } else if gauge {
+                [0.92, 0.90, 0.84]
+            } else if pipe {
+                [0.66, 0.44, 0.28]
+            } else {
+                mix3([0.76, 0.58, 0.16], [0.86, 0.68, 0.24], n1)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if gauge || pipe { 0.8 } else { 0.5 };
+            out.metallic = if pipe { 0.9 } else { 0.55 };
+            out.roughness = 0.5;
+        }
+        tex_layer::BRICKS => {
+            let row = (v * 4.0).floor();
+            let mortar = (v * 4.0).fract() < 0.09 || ((u * 2.0 + row * 0.5).fract() < 0.05);
+            let tone = hash_tile(((u * 2.0 + row * 0.5).floor()) as i32, row as i32, 8, s ^ 1093);
+            let c = if mortar {
+                [0.62, 0.58, 0.52]
+            } else {
+                mix3([0.52, 0.22, 0.15], [0.72, 0.34, 0.24], tone * 0.6 + n1 * 0.4)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if mortar { 0.20 } else { 0.62 + n2 * 0.2 };
+            out.roughness = 0.88;
+            out.ao = if mortar { 0.72 } else { 1.0 };
+        }
+        tex_layer::WOOL_FIBER => {
+            let tuft = tile_fbm(u, v, 16, 3, s ^ 1049);
+            let curl = ((u * 22.0 + tuft * 5.0).sin() * (v * 22.0 + n1 * 5.0).sin()) * 0.5 + 0.5;
+            let h = (tuft * 0.6 + curl * 0.4).clamp(0.0, 1.0);
+            let c = mix3([0.80, 0.76, 0.68], [0.97, 0.94, 0.88], h);
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = h;
+            out.roughness = 0.98;
+            out.ao = 0.84 + h * 0.16;
+        }
+        tex_layer::STORAGE_TOP | tex_layer::STORAGE_SIDE | tex_layer::BOOKSHELF | tex_layer::DOOR => {
+            // Shared plank base for the homestead furniture.
+            let board = (u * 4.0).floor();
+            let seam = (u * 4.0).fract() < 0.05;
+            let grain = ((v * 18.0 + tile_noise(u, v, 4, s ^ 3) * 4.0 + board * 1.7).sin() * 0.5 + 0.5) * 0.35;
+            let tone = hash_tile(board as i32, 0, 4, s ^ 91);
+            let mut c = mix3([0.46, 0.30, 0.16], [0.66, 0.46, 0.26], tone * 0.5 + grain + n2 * 0.2);
+            if seam {
+                c = [0.26, 0.17, 0.10];
+            }
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if seam { 0.2 } else { 0.55 + grain * 0.3 };
+            out.roughness = 0.82;
+            out.ao = if seam { 0.75 } else { 1.0 };
+            let edge = u < 0.08 || u > 0.92 || v < 0.08 || v > 0.92;
+            match layer {
+                tex_layer::STORAGE_TOP | tex_layer::STORAGE_SIDE => {
+                    // Iron bands and a brass latch.
+                    let band = edge || (layer == tex_layer::STORAGE_SIDE && (v - 0.34).abs() < 0.04);
+                    let latch = layer == tex_layer::STORAGE_SIDE && (u - 0.5).abs() < 0.07 && v > 0.30 && v < 0.48;
+                    if latch {
+                        out.rgba = [0.86, 0.68, 0.30, 1.0];
+                        out.metallic = 0.9;
+                        out.roughness = 0.3;
+                        out.height = 0.95;
+                    } else if band {
+                        let g = 0.26 + n1 * 0.1;
+                        out.rgba = [g, g, g + 0.02, 1.0];
+                        out.metallic = 0.85;
+                        out.roughness = 0.42;
+                        out.height = 0.85;
+                    }
+                }
+                tex_layer::BOOKSHELF => {
+                    let shelf = v < 0.08 || (v - 0.5).abs() < 0.05 || v > 0.92 || u < 0.06 || u > 0.94;
+                    if !shelf {
+                        let book = (u * 9.0).floor() as i32 + if v > 0.5 { 17 } else { 0 };
+                        let hue = hash_tile(book, 1, 64, s ^ 5);
+                        let tall = hash_tile(book, 2, 64, s ^ 6);
+                        let top = if v > 0.5 { 0.55 } else { 0.10 };
+                        if v > top + 0.06 * tall && (u * 9.0).fract() > 0.08 {
+                            let palette = [[0.52, 0.16, 0.14], [0.16, 0.30, 0.48], [0.20, 0.40, 0.22], [0.60, 0.46, 0.18], [0.34, 0.18, 0.40]];
+                            let pc = palette[(hue * 5.0) as usize % 5];
+                            let stripe = ((v * 16.0).fract() - 0.5).abs() < 0.06;
+                            let c = if stripe { [0.84, 0.70, 0.36] } else { pc };
+                            out.rgba = [c[0], c[1], c[2], 1.0];
+                            out.height = 0.7;
+                            out.roughness = 0.7;
+                        } else {
+                            out.rgba = [0.12, 0.08, 0.05, 1.0];
+                            out.height = 0.1;
+                            out.ao = 0.5;
+                        }
+                    }
+                }
+                _ => {
+                    // Door: framed planks, two small windows and an iron handle.
+                    let window = v > 0.14 && v < 0.40 && ((u > 0.18 && u < 0.44) || (u > 0.56 && u < 0.82));
+                    let handle = (u - 0.80).abs() < 0.05 && (v - 0.58).abs() < 0.05;
+                    if window {
+                        out.rgba = [0.0, 0.0, 0.0, 0.0];
+                    } else if handle {
+                        out.rgba = [0.20, 0.20, 0.22, 1.0];
+                        out.metallic = 0.9;
+                        out.height = 1.0;
+                    } else if edge || (v - 0.46).abs() < 0.04 {
+                        out.rgba = [0.40, 0.25, 0.13, 1.0];
+                        out.height = 0.85;
+                    }
+                }
+            }
+        }
+        tex_layer::LADDER => {
+            let rail = (u > 0.10 && u < 0.22) || (u > 0.78 && u < 0.90);
+            let rung = (v * 4.0).fract() > 0.42 && (v * 4.0).fract() < 0.58 && u > 0.10 && u < 0.90;
+            if rail || rung {
+                let c = mix3([0.44, 0.29, 0.15], [0.62, 0.43, 0.24], n1);
+                out.rgba = [c[0], c[1], c[2], 1.0];
+                out.height = if rail { 0.8 } else { 0.6 };
+                out.roughness = 0.8;
+            } else {
+                out.rgba = [0.0, 0.0, 0.0, 0.0];
+            }
+        }
+        tex_layer::LEVER_HANDLE => {
+            let c = mix3([0.30, 0.20, 0.12], [0.46, 0.32, 0.18], n1 * 0.6 + fine * 0.4);
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = 0.5;
+            out.roughness = 0.7;
+        }
+        tex_layer::WIRE_OFF | tex_layer::WIRE_ON => {
+            let on = layer == tex_layer::WIRE_ON;
+            let vein = ((u * 7.0 + n1 * 3.0).sin() * (v * 7.0 + n2 * 3.0).cos()).abs() < 0.25;
+            let c = match (on, vein) {
+                (true, true) => [0.98, 0.82, 1.0],
+                (true, false) => mix3([0.62, 0.28, 0.92], [0.82, 0.50, 1.0], n1),
+                (false, true) => [0.42, 0.30, 0.52],
+                (false, false) => mix3([0.20, 0.12, 0.30], [0.30, 0.20, 0.40], n1),
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if vein { 0.8 } else { 0.5 };
+            out.roughness = 0.3;
+            out.emissive = if on { 0.8 + if vein { 0.2 } else { 0.0 } } else { 0.0 };
+        }
+        tex_layer::LAMP_OFF | tex_layer::LAMP_ON => {
+            let on = layer == tex_layer::LAMP_ON;
+            let frame = u < 0.10 || u > 0.90 || v < 0.10 || v > 0.90 || (u - 0.5).abs() < 0.04 || (v - 0.5).abs() < 0.04;
+            let r = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
+            let c = if frame {
+                mix3([0.18, 0.15, 0.13], [0.28, 0.24, 0.20], n1)
+            } else if on {
+                mix3([1.0, 0.92, 0.66], [1.0, 0.70, 0.30], r * 1.6 + n2 * 0.2)
+            } else {
+                mix3([0.36, 0.26, 0.16], [0.48, 0.36, 0.22], n2)
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if frame { 0.9 } else { 0.4 };
+            out.metallic = if frame { 0.8 } else { 0.1 };
+            out.roughness = if frame { 0.4 } else { 0.15 };
+            out.emissive = if on && !frame { 1.0 } else { 0.0 };
+        }
+        tex_layer::CAULDRON_TOP | tex_layer::CAULDRON_SIDE => {
+            let iron = mix3([0.13, 0.13, 0.15], [0.24, 0.24, 0.27], n1 * 0.7 + fine * 0.3);
+            let mut c = iron;
+            out.metallic = 0.8;
+            out.roughness = 0.5;
+            out.height = 0.6;
+            if layer == tex_layer::CAULDRON_TOP {
+                let r = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
+                if r < 0.36 {
+                    let bubble = tile_noise(u, v, 12, s ^ 7) > 0.68;
+                    c = if bubble { [0.66, 0.96, 0.54] } else { mix3([0.14, 0.52, 0.30], [0.30, 0.74, 0.40], n2) };
+                    out.metallic = 0.0;
+                    out.roughness = 0.1;
+                    out.height = 0.2;
+                    out.emissive = if bubble { 0.9 } else { 0.35 };
+                }
+            } else {
+                let band = (v - 0.18).abs() < 0.05 || (v - 0.82).abs() < 0.05;
+                let rivet = band && ((u * 6.0).fract() - 0.5).abs() < 0.12;
+                if band { c = mix3([0.30, 0.30, 0.33], [0.40, 0.40, 0.44], n1); out.height = 0.85; }
+                if rivet { c = [0.52, 0.50, 0.46]; out.height = 1.0; }
+            }
+            out.rgba = [c[0], c[1], c[2], 1.0];
+        }
+        tex_layer::INSCRIBE_TOP | tex_layer::INSCRIBE_SIDE => {
+            let r = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
+            let (c, glow) = if layer == tex_layer::INSCRIBE_TOP {
+                let ring = (r - 0.34).abs() < 0.025 || (r - 0.22).abs() < 0.02;
+                let a = (v - 0.5).atan2(u - 0.5);
+                let spoke = r < 0.34 && r > 0.22 && ((a * 6.0 / std::f32::consts::PI).fract() < 0.1);
+                if ring || spoke {
+                    ([0.86, 0.66, 1.0], true)
+                } else if r < 0.4 {
+                    (mix3([0.24, 0.10, 0.34], [0.34, 0.16, 0.46], n1), false)
+                } else {
+                    (mix3([0.42, 0.12, 0.14], [0.56, 0.18, 0.18], n2), false)
+                }
+            } else {
+                let rune = (v - 0.30).abs() < 0.05 && ((u * 5.0).fract() < 0.55) && hash_tile((u * 5.0) as i32, 0, 5, s) > 0.3;
+                if rune { ([0.80, 0.56, 1.0], true) } else { (mix3([0.07, 0.05, 0.10], [0.15, 0.11, 0.19], n1), false) }
+            };
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = if glow { 0.85 } else { 0.45 };
+            out.roughness = if glow { 0.3 } else { 0.6 };
+            out.emissive = if glow { 1.0 } else { 0.0 };
+        }
         _ => {
             out.rgba = [0.5, 0.5, 0.5, 1.0];
         }

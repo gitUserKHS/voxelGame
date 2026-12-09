@@ -4,9 +4,10 @@ use crate::app::state::ScreenState;
 use crate::app::world_catalog::WorldMeta;
 use crate::game::clock::WorldClock;
 use crate::game::commands::{ChatState, ChatTone};
-use crate::game::homestead::{Homestead, MAX_HEALTH, MAX_STAMINA, OFFERS};
-use crate::game::items::{self, item, ItemCategory, ItemDefinition, WorldMode, EQUIPMENT_AND_RESOURCES, RECIPES};
+use crate::game::homestead::{Homestead, MAX_HEALTH, MAX_HUNGER, MAX_STAMINA, OFFERS};
+use crate::game::items::{self, item, ItemCategory, ItemDefinition, NearbyStations, Station, WorldMode, EQUIPMENT_AND_RESOURCES, RECIPES};
 use crate::game::photo::PhotoModeState;
+use crate::game::quests::Challenge;
 use crate::game::player::{HotbarState, MovementMode};
 use crate::game::weather::{WeatherController, WeatherPhase, WeatherSample};
 use crate::world::adventure::JournalState;
@@ -38,6 +39,27 @@ pub enum UiCommand {
     ResetControls,
     SubmitChat(String),
     CloseChat,
+    UnequipArmor,
+    MarketBuy(usize),
+    MarketSell(usize),
+    Patronage,
+    /// Take items (id, count) out of the open storage box.
+    StorageTake(items::ItemId, u16),
+    /// Put items (id, count) into the open storage box.
+    StorageStore(items::ItemId, u16),
+    /// Carve rune index (into `Rune::ALL`) into the held tool.
+    Inscribe(usize),
+    CityBuy(usize),
+    CitySell(usize),
+    CityInvest(usize),
+    CityClaimDividends,
+    /// Lot index and `LotKind::ALL` index.
+    CityCommission(usize, usize),
+    CityDemolish(usize),
+    CityBuild(usize, usize),
+    CityPolicy(f32, [f32; 4]),
+    CityDonate(usize),
+    CityRunForMayor,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,6 +93,16 @@ pub struct UiState {
     pub biome_banner: Option<(String, String)>,
     pub biome_banner_timer: f32,
     pub chat: ChatState,
+    /// Latest unlocked challenge: icon, title, goal and remaining display time.
+    pub achievement: Option<(&'static str, &'static str, &'static str)>,
+    pub achievement_timer: f32,
+    pub journal_tab: u8,
+    pub trade_tab: u8,
+    pub city_tab: u8,
+    /// Selected lot on the city planning map.
+    pub city_lot: usize,
+    /// Mayor policy draft (tax, budget) while editing.
+    pub city_policy: Option<(f32, [f32; 4])>,
 }
 
 impl Default for UiState {
@@ -91,6 +123,13 @@ impl Default for UiState {
             biome_banner: None,
             biome_banner_timer: 0.0,
             chat: ChatState::default(),
+            achievement: None,
+            achievement_timer: 0.0,
+            journal_tab: 0,
+            trade_tab: 1,
+            city_tab: 0,
+            city_lot: crate::world::city::CITY_HALL_LOT,
+            city_policy: None,
         }
     }
 }
@@ -102,6 +141,30 @@ pub struct AdventureUi<'a> {
     pub dawn: u64,
     pub prompt: Option<&'a str>,
     pub mining: f32,
+    pub stations: NearbyStations,
+    pub armor: items::ItemId,
+    /// Explorer compass target: Korean label, world bearing (radians, yaw convention) and distance.
+    pub compass: Option<(&'static str, f64, f32)>,
+    pub spyglass: bool,
+    pub bow_charge: f32,
+    /// `Some(biting)` while a fishing line is out.
+    pub fishing: Option<bool>,
+    pub camera_label: &'static str,
+    /// The crosshair is hidden when the camera looks back at the player.
+    pub crosshair: bool,
+    pub challenges: crate::game::quests::ChallengeBook,
+    /// Market of the village the player is trading with.
+    pub market: Option<&'a crate::game::economy::VillageEconomy>,
+    /// City whose hall screen is open.
+    pub city: Option<&'a crate::game::city::CityState>,
+    /// Absolute in-game hour (for citizen activities).
+    pub hour: i64,
+    /// Contents of the storage box whose screen is open.
+    pub storage: Option<&'a crate::game::alchemy::StorageBox>,
+    /// Bookshelves around the open inscription table.
+    pub shelves: u32,
+    /// Breath left underwater (seconds, 10 = full).
+    pub air: f32,
 }
 
 impl UiState {
@@ -115,8 +178,19 @@ impl UiState {
         self.biome_banner_timer = 3.8;
     }
 
+    pub fn show_achievement(&mut self, icon: &'static str, title: &'static str, goal: &'static str) {
+        self.achievement = Some((icon, title, goal));
+        self.achievement_timer = 4.5;
+    }
+
     pub fn tick(&mut self, dt: f32) {
         self.chat.tick(dt);
+        if self.achievement_timer > 0.0 {
+            self.achievement_timer -= dt;
+            if self.achievement_timer <= 0.0 {
+                self.achievement = None;
+            }
+        }
         if self.toast_timer > 0.0 {
             self.toast_timer -= dt;
             if self.toast_timer <= 0.0 {
@@ -377,7 +451,7 @@ pub fn build_ui(
         ScreenState::Playing | ScreenState::Chat => {
             if !hide_hud {
                 // Minimalist crisp crosshair & optional target entity nameplate
-                if screen == ScreenState::Playing && settings.show_crosshair {
+                if screen == ScreenState::Playing && settings.show_crosshair && adventure.crosshair {
                     let painter = ctx.layer_painter(egui::LayerId::background());
                     let center = ctx.screen_rect().center();
                     let col = Color32::from_rgba_unmultiplied(255, 255, 255, 210);
@@ -454,7 +528,7 @@ pub fn build_ui(
                     });
 
                 // Top-center minimalist frosted-glass compass strip + sun/moon marker
-                draw_compass_strip(ctx, yaw, sun_azimuth, is_day);
+                draw_compass_strip(ctx, yaw, sun_azimuth, is_day, adventure.compass);
 
                 // Optional poetic biome entry banner
                 if let Some((b_ko, b_en)) = &ui_state.biome_banner {
@@ -492,11 +566,11 @@ pub fn build_ui(
                     .show(ctx, |ui| {
                         pill_frame().show(ui, |ui| {
                             ui.label(
-                                RichText::new(if adventure.mode.creative() {
-                                    "Space×2 비행 · Shift 하강/웅크리기 · E 인벤토리 · J 일지"
+                                RichText::new(format!("{}  ·  🎥 {} (F5)", if adventure.mode.creative() {
+                                    "Space×2 비행 · E 가방 · J 일지"
                                 } else {
-                                    "Space 점프 · Ctrl 달리기 · Q 버리기 · E 인벤토리 · J 일지"
-                                })
+                                    "Ctrl 달리기 · E 가방 · J 일지"
+                                }, adventure.camera_label))
                                     .size(12.0)
                                     .color(Color32::from_rgb(205, 215, 228)),
                             );
@@ -660,44 +734,75 @@ pub fn build_ui(
         }
 
         ScreenState::Pause => {
+            egui::Area::new("pause_dim".into()).order(egui::Order::Background).show(ctx, |ui| {
+                ui.painter().rect_filled(ctx.screen_rect(), 0.0, Color32::from_black_alpha(110));
+            });
             egui::Window::new("pause_menu")
                 .title_bar(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .frame(glass_frame())
                 .show(ctx, |ui| {
-                    ui.set_width(320.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("일시정지").size(24.0).strong().color(Color32::from_rgb(252, 224, 152)));
-                        ui.add_space(12.0);
-                        let bs = Vec2::new(260.0, 36.0);
-                        if ui.add_sized(bs, egui::Button::new("▶  계속하기 (Esc)")).clicked() {
-                            cmd = UiCommand::Resume;
-                        }
-                        ui.add_space(6.0);
-                        if ui.add_sized(bs, egui::Button::new("✨  셰이더 & 그래픽 설정 (F10)")).clicked() {
-                            cmd = UiCommand::OpenScreen(ScreenState::Settings);
-                        }
-                        ui.add_space(6.0);
-                        if ui.add_sized(bs, egui::Button::new("인벤토리 (E)")).clicked() {
-                            cmd = UiCommand::OpenScreen(ScreenState::Inventory);
-                        }
-                        ui.add_space(6.0);
-                        if ui.add_sized(bs, egui::Button::new("📖  탐험 일지 (J)")).clicked() {
-                            cmd = UiCommand::OpenScreen(ScreenState::Journal);
-                        }
-                        ui.add_space(6.0);
-                        if ui.add_sized(bs, egui::Button::new("📷  포토 모드 (F6)")).clicked() {
-                            cmd = UiCommand::OpenScreen(ScreenState::PhotoMode);
-                        }
-                        ui.add_space(10.0);
-                        if ui.add_sized(bs, egui::Button::new("타이틀 화면으로 저장 후 이동")).clicked() {
-                            cmd = UiCommand::SaveAndReturnTitle;
-                        }
-                        ui.add_space(6.0);
-                        if ui.add_sized(bs, egui::Button::new("저장 후 게임 종료")).clicked() {
-                            cmd = UiCommand::SaveAndQuit;
-                        }
+                    ui.set_width(560.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(270.0);
+                            ui.label(RichText::new("일시정지").size(26.0).strong().color(Color32::from_rgb(252, 224, 152)));
+                            ui.label(RichText::new(format!("{} · {}일째 · {}", adventure.mode.label(), adventure.dawn + 1, dimension.name_ko()))
+                                .color(Color32::from_gray(190)));
+                            ui.add_space(12.0);
+                            let bs = Vec2::new(262.0, 38.0);
+                            let big = |text: &str| egui::Button::new(RichText::new(text).size(15.0));
+                            if ui.add_sized(bs, big("▶  계속하기 (Esc)")).clicked() {
+                                cmd = UiCommand::Resume;
+                            }
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let half = Vec2::new(129.0, 34.0);
+                                if ui.add_sized(half, egui::Button::new("🎒 인벤토리 (E)")).clicked() {
+                                    cmd = UiCommand::OpenScreen(ScreenState::Inventory);
+                                }
+                                if ui.add_sized(half, egui::Button::new("📖 일지 (J)")).clicked() {
+                                    cmd = UiCommand::OpenScreen(ScreenState::Journal);
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let half = Vec2::new(129.0, 34.0);
+                                if ui.add_sized(half, egui::Button::new("📷 포토 모드 (F6)")).clicked() {
+                                    cmd = UiCommand::OpenScreen(ScreenState::PhotoMode);
+                                }
+                                if ui.add_sized(half, egui::Button::new("✨ 설정 (F10)")).clicked() {
+                                    cmd = UiCommand::OpenScreen(ScreenState::Settings);
+                                }
+                            });
+                            ui.add_space(10.0);
+                            if ui.add_sized(bs, egui::Button::new("💾 저장 후 타이틀로")).clicked() {
+                                cmd = UiCommand::SaveAndReturnTitle;
+                            }
+                            if ui.add_sized(bs, egui::Button::new("저장 후 게임 종료")).clicked() {
+                                cmd = UiCommand::SaveAndQuit;
+                            }
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("🏆 모험 진행도").strong().color(Color32::from_rgb(252, 224, 152)));
+                            let done = adventure.challenges.count();
+                            ui.add(egui::ProgressBar::new(done as f32 / Challenge::ALL.len() as f32)
+                                .desired_width(240.0)
+                                .fill(Color32::from_rgb(222, 165, 74))
+                                .text(format!("{done} / {}", Challenge::ALL.len())));
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("다음 도전").small().color(Color32::from_gray(170)));
+                            for c in Challenge::ALL.iter().filter(|c| !adventure.challenges.has(**c)).take(4) {
+                                ui.label(RichText::new(format!("{}  {} — {}", c.icon(), c.title(), c.goal())).size(12.0)
+                                    .color(Color32::from_gray(215)));
+                            }
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("⌨ 단축키").strong().color(Color32::from_rgb(252, 224, 152)));
+                            for line in ["F5 시점 전환 · F1 HUD 숨기기", "F2 스크린샷 · F6 포토 모드", "T 채팅 · / 명령어 · F3 디버그"] {
+                                ui.label(RichText::new(line).size(12.0).color(Color32::from_gray(200)));
+                            }
+                        });
                     });
                 });
         }
@@ -860,6 +965,21 @@ pub fn build_ui(
                         ui.label(format!("{}번 슬롯에 장착", hotbar.selected + 1));
                         if ui.small_button("비우기").clicked() { hotbar.assign(items::EMPTY); }
                     });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("🛡 장비");
+                        match items::definition(hotbar.armor, blocks).filter(|_| hotbar.armor != items::EMPTY) {
+                            Some(def) => {
+                                ui.label(RichText::new(format!("{} (피해 -{:.0}%)", def.label, items::armor_protection(def.id) * 100.0))
+                                    .color(Color32::from_rgb(200, 230, 236)));
+                                if ui.small_button("벗기").clicked() {
+                                    cmd = UiCommand::UnequipArmor;
+                                }
+                            }
+                            None => {
+                                ui.label(RichText::new("갑옷 없음 · 갑옷을 들고 우클릭하면 입어").color(Color32::from_gray(160)));
+                            }
+                        }
+                    });
                     let query = ui_state.inv_search.trim().to_lowercase();
                     let items = if adventure.mode.creative() {
                         blocks.placeable_blocks().filter_map(|def| items::definition(def.id, blocks))
@@ -899,22 +1019,41 @@ pub fn build_ui(
                         ui.separator();
                         ui.toggle_value(&mut ui_state.show_recipes, "제작");
                         if ui_state.show_recipes {
+                            let stations = adventure.stations;
+                            ui.horizontal_wrapped(|ui| {
+                                for (station, near) in [(Station::Workbench, stations.workbench), (Station::Kiln, stations.kiln), (Station::Cauldron, stations.cauldron)] {
+                                    let color = if near { Color32::from_rgb(140, 214, 150) } else { Color32::from_gray(150) };
+                                    ui.label(RichText::new(format!("{} {}", if near { "●" } else { "○" }, station.label())).color(color));
+                                }
+                                ui.small("작업대·화덕·약초 가마솥은 근처 4칸 안에 있어야 써.");
+                            });
                             let mut recipes: Vec<_> = RECIPES.iter().enumerate()
                                 .filter(|(_, recipe)| recipe.result.item != block_id::OAK_PLANKS
                                     || recipe.inputs[0].0 == block_id::LOG
                                     || hotbar.count(recipe.inputs[0].0) > 0)
-                                .map(|(index, recipe)| (index, recipe, hotbar.can_exchange(recipe.inputs, recipe.result)))
+                                .map(|(index, recipe)| {
+                                    let enough = hotbar.can_exchange(recipe.inputs, recipe.result);
+                                    (index, recipe, enough, enough && stations.has(recipe.station))
+                                })
                                 .collect();
-                            recipes.sort_by_key(|&(_, _, ready)| !ready);
-                            egui::ScrollArea::vertical().id_salt("recipes").max_height(170.0).show(ui, |ui| {
-                                for (index, recipe, enough) in recipes {
+                            recipes.sort_by_key(|&(_, recipe, enough, ready)| (!ready, !enough, !stations.has(recipe.station)));
+                            egui::ScrollArea::vertical().id_salt("recipes").max_height(190.0).show(ui, |ui| {
+                                for (index, recipe, enough, ready) in recipes {
                                     let Some(result) = items::definition(recipe.result.item, blocks) else { continue };
                                     let cost = recipe.inputs.iter().filter_map(|&(id, count)| {
                                         items::definition(id, blocks).map(|def| format!("{} {}/{}", def.label, hotbar.count(id), count))
                                     }).collect::<Vec<_>>().join(" + ");
                                     ui.horizontal_wrapped(|ui| {
-                                        if ui.add_enabled(enough, egui::Button::new(format!("{} ×{}", result.label, recipe.result.count))).clicked() {
+                                        let button = ui.add_enabled(ready, egui::Button::new(format!("{} ×{}", result.label, recipe.result.count)))
+                                            .on_hover_text(result.hint);
+                                        if button.clicked() {
                                             cmd = UiCommand::Craft(index);
+                                        }
+                                        if recipe.station != Station::Hand {
+                                            let near = stations.has(recipe.station);
+                                            let tag = RichText::new(format!("[{}]", recipe.station.label())).small()
+                                                .color(if near { Color32::from_rgb(232, 196, 120) } else if enough { Color32::from_rgb(230, 120, 110) } else { Color32::from_gray(140) });
+                                            ui.label(tag);
                                         }
                                         ui.small(cost);
                                     });
@@ -931,31 +1070,152 @@ pub fn build_ui(
                 .title_bar(false).resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
                 .show(ctx, |ui| {
-                    ui.set_width(474.0_f32.min(ctx.screen_rect().width() - 35.0));
+                    ui.set_width(560.0_f32.min(ctx.screen_rect().width() - 35.0));
                     ui.horizontal(|ui| {
-                        ui.heading("마을 거래소");
+                        ui.label(RichText::new("🏪 마을 거래소").size(22.0).strong().color(Color32::from_rgb(252, 224, 152)));
+                        ui.label(RichText::new(format!("보유 주화 {}개", hotbar.count(item::TOKEN))).color(Color32::from_rgb(255, 214, 120)));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("닫기").clicked() { cmd = UiCommand::Resume; }
                         });
                     });
-                    ui.label(format!("보유 주화 {}개 · 완료한 의뢰 {}건",
-                        hotbar.count(item::TOKEN), adventure.homestead.commissions));
-                    ui.add_space(8.0);
-                    for (index, offer) in OFFERS.into_iter().enumerate() {
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            let cost = offer.cost.iter().map(|&(item, count)| format!("{} {count}", items::definition(item, blocks).map_or("아이템", |d| d.label)))
-                                .collect::<Vec<_>>().join(" + ");
-                            let (item, count) = offer.reward;
-                            ui.label(format!("{cost}  →  {} {count}", items::definition(item, blocks).map_or("아이템", |d| d.label)));
-                            let completed = offer.commission && adventure.homestead.commission_dawn == Some(adventure.dawn);
-                            let label = if completed { "오늘 완료" } else if offer.commission { "오늘의 의뢰" } else { "교환" };
-                            if ui.add_enabled(adventure.homestead.can_trade(hotbar, offer, adventure.dawn), egui::Button::new(label)).clicked() {
-                                cmd = UiCommand::Trade(index);
+                    ui.horizontal(|ui| {
+                        if adventure.market.is_some() {
+                            ui.selectable_value(&mut ui_state.trade_tab, 1, "📈 시장");
+                            ui.selectable_value(&mut ui_state.trade_tab, 2, "👥 주민");
+                        }
+                        ui.selectable_value(&mut ui_state.trade_tab, 0, "📜 의뢰·교환");
+                    });
+                    ui.separator();
+                    let tab = if adventure.market.is_none() { 0 } else { ui_state.trade_tab };
+                    match (tab, adventure.market) {
+                        (1, Some(eco)) => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(format!("🏦 마을 금고 {:.1}", eco.treasury)).color(Color32::from_rgb(236, 210, 150)));
+                                ui.label(RichText::new(format!("😊 행복도 {:.0}%", eco.mood() * 100.0)).color(Color32::from_rgb(170, 226, 170)));
+                                ui.label(RichText::new(format!("⭐ 평판 {:.0}", eco.reputation)).color(Color32::from_rgb(200, 210, 240)));
+                            });
+                            ui.small("값은 마을 재고에 따라 매시간 바뀌어. 모자란 물건을 팔면 평판이 더 올라.");
+                            ui.add_space(4.0);
+                            egui::Grid::new("market_grid").num_columns(6).spacing(Vec2::new(10.0, 6.0)).striped(true).show(ui, |ui| {
+                                for h in ["물건", "재고", "시세", "", "사기", "팔기"] {
+                                    ui.label(RichText::new(h).small().color(Color32::from_gray(170)));
+                                }
+                                ui.end_row();
+                                for (index, good) in crate::game::economy::Good::ALL.into_iter().enumerate() {
+                                    let gi = good as usize;
+                                    if let Some(def) = items::definition(good.item(), blocks) {
+                                        let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+                                        let mut row_rect = r;
+                                        row_rect.set_width(22.0);
+                                        paint_item_icon(ui.painter(), row_rect, def, block_icons);
+                                    }
+                                    // Name drawn after the icon in the same cell would need a nested layout; keep it simple.
+                                    let stock = eco.stock[gi];
+                                    let target = good.target_stock();
+                                    let fill = (stock / (target * 2.0)).clamp(0.0, 1.0);
+                                    let color = if stock < target * 0.35 { Color32::from_rgb(222, 96, 80) }
+                                        else if stock > target * 1.4 { Color32::from_rgb(120, 170, 220) }
+                                        else { Color32::from_rgb(140, 200, 130) };
+                                    ui.add(egui::ProgressBar::new(fill).desired_width(90.0).fill(color)
+                                        .text(format!("{} {:.0}", good.label(), stock)));
+                                    let price = eco.prices[gi];
+                                    let prev = eco.prev_prices[gi];
+                                    let (arrow, acol) = if price > prev * 1.05 { ("▲", Color32::from_rgb(240, 120, 100)) }
+                                        else if price < prev * 0.95 { ("▼", Color32::from_rgb(120, 200, 140)) }
+                                        else { ("–", Color32::from_gray(150)) };
+                                    ui.label(RichText::new(format!("{price:.2}")).strong().color(Color32::from_rgb(255, 226, 160)));
+                                    ui.label(RichText::new(arrow).color(acol));
+                                    let (bu, bt) = eco.buy_quote(good);
+                                    let can_buy = eco.can_sell_to_player(good) && (adventure.mode.creative() || hotbar.count(item::TOKEN) >= bt);
+                                    if ui.add_enabled(can_buy, egui::Button::new(format!("{bu}개 ← 💰{bt}"))).clicked() {
+                                        cmd = UiCommand::MarketBuy(index);
+                                    }
+                                    let (su, st) = eco.sell_quote(good);
+                                    let can_sell = eco.can_buy_from_player(good) && (adventure.mode.creative() || hotbar.count(good.item()) >= su);
+                                    if ui.add_enabled(can_sell, egui::Button::new(format!("{su}개 → 💰{st}"))).clicked() {
+                                        cmd = UiCommand::MarketSell(index);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(adventure.mode.creative() || hotbar.count(item::TOKEN) >= 5,
+                                    egui::Button::new("💛 마을 후원 (주화 5)")).on_hover_text("금고를 채우고 주민 행복도와 평판을 올려").clicked()
+                                {
+                                    cmd = UiCommand::Patronage;
+                                }
+                                ui.small("부유한 마을은 밤에 망령의 습격을 받기도 해. 지켜 주면 보답이 있어.");
+                            });
+                        }
+                        (2, Some(eco)) => {
+                            egui::Grid::new("citizen_grid").num_columns(5).spacing(Vec2::new(12.0, 5.0)).striped(true).show(ui, |ui| {
+                                for h in ["이름", "직업", "지금", "주화", "기분 / 배부름"] {
+                                    ui.label(RichText::new(h).small().color(Color32::from_gray(170)));
+                                }
+                                ui.end_row();
+                                for c in &eco.citizens {
+                                    ui.label(RichText::new(&c.name).strong());
+                                    ui.label(format!("{} {}", c.job.icon(), c.job.label()));
+                                    ui.label(RichText::new(crate::game::economy::activity_at(adventure.hour, c).label()).color(Color32::from_gray(200)));
+                                    ui.label(format!("{:.1}", c.coins));
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::ProgressBar::new(c.happiness).desired_width(70.0).fill(Color32::from_rgb(222, 180, 90)));
+                                        ui.add(egui::ProgressBar::new(c.satiety).desired_width(50.0).fill(Color32::from_rgb(200, 120, 70)));
+                                    });
+                                    ui.end_row();
+                                }
+                            });
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("직업별 시간당 수익").small().color(Color32::from_gray(170)));
+                            ui.horizontal_wrapped(|ui| {
+                                for job in crate::game::economy::Job::ALL {
+                                    if job == crate::game::economy::Job::Idle { continue; }
+                                    ui.label(RichText::new(format!("{} {:.2}", job.icon(), eco.job_income(job))).small());
+                                }
+                            });
+                            ui.small("주민은 아침마다 벌이가 나은 일을 찾아 직업을 바꿔. 낮에는 일터, 저녁엔 광장, 밤엔 집에 있어.");
+                        }
+                        _ => {
+                            ui.label(format!("완료한 의뢰 {}건", adventure.homestead.commissions));
+                            ui.add_space(6.0);
+                            for (index, offer) in OFFERS.into_iter().enumerate() {
+                                ui.separator();
+                                ui.horizontal_wrapped(|ui| {
+                                    let cost = offer.cost.iter().map(|&(item, count)| format!("{} {count}", items::definition(item, blocks).map_or("아이템", |d| d.label)))
+                                        .collect::<Vec<_>>().join(" + ");
+                                    let (item, count) = offer.reward;
+                                    ui.label(format!("{cost}  →  {} {count}", items::definition(item, blocks).map_or("아이템", |d| d.label)));
+                                    let completed = offer.commission && adventure.homestead.commission_dawn == Some(adventure.dawn);
+                                    let label = if completed { "오늘 완료" } else if offer.commission { "오늘의 의뢰" } else { "교환" };
+                                    if ui.add_enabled(adventure.homestead.can_trade(hotbar, offer, adventure.dawn), egui::Button::new(label)).clicked() {
+                                        cmd = UiCommand::Trade(index);
+                                    }
+                                });
                             }
-                        });
+                        }
                     }
                 });
+        }
+
+        ScreenState::Storage => {
+            if let Some(chest) = adventure.storage {
+                draw_storage(ctx, chest, hotbar, blocks, block_icons, &mut cmd);
+            } else {
+                cmd = UiCommand::Resume;
+            }
+        }
+
+        ScreenState::Inscription => {
+            draw_inscription(ctx, &adventure, hotbar, blocks, block_icons, &mut cmd);
+        }
+
+        ScreenState::City => {
+            if let Some(city) = adventure.city {
+                draw_city_hall(ctx, city, hotbar, blocks, block_icons, &adventure, ui_state, &mut cmd);
+            } else {
+                cmd = UiCommand::Resume;
+            }
         }
 
         ScreenState::Journal => {
@@ -967,27 +1227,51 @@ pub fn build_ui(
                 .show(ctx, |ui| {
                     ui.set_width(480.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("모험 탐험 일지").size(22.0).strong().color(Color32::from_rgb(252, 224, 152)));
+                        ui.label(RichText::new("📖 탐험 일지").size(22.0).strong().color(Color32::from_rgb(252, 224, 152)));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("닫기 (J / Esc)").clicked() {
                                 cmd = UiCommand::Resume;
                             }
                         });
                     });
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut ui_state.journal_tab, 0, "📜 기록");
+                        ui.selectable_value(&mut ui_state.journal_tab, 1,
+                            format!("🏆 도전과제 {}/{}", adventure.challenges.count(), Challenge::ALL.len()));
+                    });
                     ui.separator();
-                    ui.label(format!("• 현재 차원: {} ({})", dimension.name_ko(), dimension.name_en()));
-                    if let Some(biome) = biome {
-                        ui.label(format!("• 현재 바이옴: {}", biome.name_ko()));
+                    if ui_state.journal_tab == 1 {
+                        draw_challenge_grid(ui, adventure.challenges);
+                        return;
                     }
-                    ui.label(format!("• 발견한 바이옴: {} / {}", journal.discovered_biomes.len(), Biome::COUNT));
-                    ui.label(format!("• 발견한 랜드마크: {} / 12", journal.discovered_landmarks.len()));
-                    ui.label(format!("• 설치한 블록: {}   |   부순 블록: {}", journal.blocks_placed, journal.blocks_broken));
-                    ui.label(format!("• 탐험 이동 거리: {:.1} m", journal.travel_distance));
-                    ui.label(format!("• 저장된 포토: {} 장", journal.photos.len()));
-                    ui.add_space(10.0);
+                    let stat = |ui: &mut egui::Ui, icon: &str, label: &str, value: String| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon).size(15.0));
+                            ui.label(RichText::new(label).color(Color32::from_gray(190)));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(value).strong().color(Color32::from_rgb(255, 232, 186)));
+                            });
+                        });
+                    };
+                    stat(ui, "🌐", "현재 차원", format!("{} ({})", dimension.name_ko(), dimension.name_en()));
+                    if let Some(biome) = biome {
+                        stat(ui, "🌲", "현재 바이옴", biome.name_ko().to_string());
+                    }
+                    stat(ui, "🗺", "발견한 바이옴", format!("{} / {}", journal.discovered_biomes.len(), Biome::COUNT));
+                    stat(ui, "📍", "발견한 랜드마크", format!("{} / 12", journal.discovered_landmarks.len()));
+                    stat(ui, "🏠", "설치 / 부순 블록", format!("{} / {}", journal.blocks_placed, journal.blocks_broken));
+                    stat(ui, "🔨", "제작한 물건", journal.items_crafted.to_string());
+                    stat(ui, "⚔", "쓰러뜨린 생물", journal.creatures_defeated.to_string());
+                    stat(ui, "🔑", "연 보물 상자", journal.treasures_opened.to_string());
+                    stat(ui, "🎣", "낚은 횟수", journal.fish_caught.to_string());
+                    stat(ui, "👣", "이동 거리", format!("{:.0} m", journal.travel_distance));
+                    stat(ui, "📷", "저장된 사진", format!("{} 장", journal.photos.len()));
+                    ui.add_space(8.0);
                     ui.separator();
-                    ui.label("차원문을 바라보고 상호작용 키를 길게 눌러 공명시켜.");
-                    ui.label("화산 심연과 하늘섬의 차원문은 지상 세계로 돌아와.");
+                    ui.label(RichText::new("💡 모험 팁").strong().color(Color32::from_rgb(252, 224, 152)));
+                    ui.small("• 돌 성채·피라미드·감시탑 같은 유적 안에는 보물 상자가 숨어 있어.");
+                    ui.small("• 탐험 나침반을 들면 화면 위 나침반에 가까운 유적이 📍로 표시돼.");
+                    ui.small("• 차원문을 바라보고 상호작용 키를 길게 눌러 공명시켜.");
                 });
         }
 
@@ -1023,7 +1307,17 @@ pub fn build_ui(
                                         weather_ctrl.set_phase(ph);
                                     }
                                 }
-                                ui.checkbox(&mut photo.hide_hud, "UI 숨기기");
+                                ui.checkbox(&mut photo.hide_hud, "UI 숨기기 (F1)");
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.small_button("↺ 시간 원래대로").clicked() {
+                                    photo.time_override = None;
+                                }
+                                ui.label(
+                                    RichText::new("우클릭 누른 채 둘러보기 · WASD/Space/Shift 이동 · Ctrl 빠르게")
+                                        .small()
+                                        .color(Color32::from_gray(190)),
+                                );
                             });
                         });
                     });
@@ -1033,6 +1327,9 @@ pub fn build_ui(
 
     if !hide_hud && matches!(screen, ScreenState::Playing | ScreenState::Chat) {
         draw_adventure_hud(ctx, &adventure);
+    }
+    if !matches!(screen, ScreenState::Title | ScreenState::WorldSelect) {
+        draw_achievement(ctx, ui_state);
     }
     if let Some(msg) = &ui_state.toast_text {
         egui::Area::new("toast".into())
@@ -1047,37 +1344,216 @@ pub fn build_ui(
     cmd
 }
 
+/// A row of ten pips filled up to `value / max`, with half pips.
+fn pip_row(painter: &egui::Painter, origin: egui::Pos2, value: f32, max: f32, glyph: &str, full: Color32, low: bool, pulse: f32) {
+    let fill = (value / max * 10.0).clamp(0.0, 10.0);
+    painter.text(origin + Vec2::new(0.0, 6.0), Align2::LEFT_CENTER, glyph, egui::FontId::proportional(13.0), full);
+    for i in 0..10 {
+        let shake = if low { ((pulse * 18.0 + i as f32 * 1.7).sin() * 1.2).round() } else { 0.0 };
+        let r = egui::Rect::from_min_size(origin + Vec2::new(20.0 + i as f32 * 14.0, 1.0 + shake), Vec2::new(12.0, 10.0));
+        painter.rect_filled(r, 3.0, Color32::from_rgba_unmultiplied(8, 10, 16, 200));
+        let amount = (fill - i as f32).clamp(0.0, 1.0);
+        if amount > 0.0 {
+            let mut inner = r.shrink(1.5);
+            inner.set_width(inner.width() * if amount < 1.0 { 0.5 } else { 1.0 });
+            painter.rect_filled(inner, 2.0, full);
+            let mut shine = inner;
+            shine.set_height(2.0);
+            painter.rect_filled(shine, 1.0, Color32::from_white_alpha(70));
+        }
+    }
+}
+
 fn draw_adventure_hud(ctx: &egui::Context, state: &AdventureUi<'_>) {
+    let time = ctx.input(|i| i.time) as f32;
+    let screen = ctx.screen_rect();
     if !state.mode.creative() {
         egui::Area::new("adventure_vitals".into())
             .anchor(Align2::LEFT_BOTTOM, Vec2::new(17.0, -20.0))
             .interactable(false)
             .show(ctx, |ui| {
                 pill_frame().show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.add(egui::ProgressBar::new(state.homestead.health / MAX_HEALTH).desired_width(120.0)
-                            .fill(Color32::from_rgb(201, 83, 91)).text(format!("체력 {:.0}/20", state.homestead.health)));
-                        ui.add(egui::ProgressBar::new(state.stamina / MAX_STAMINA).desired_width(120.0)
-                            .fill(Color32::from_rgb(84, 158, 126)).text("기력"));
-                    });
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(166.0, 58.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    let hp = state.homestead.health;
+                    let hunger = state.homestead.hunger;
+                    pip_row(p, rect.left_top(), hp, MAX_HEALTH, "❤", Color32::from_rgb(226, 72, 82), hp <= 6.0, time);
+                    pip_row(p, rect.left_top() + Vec2::new(0.0, 18.0), hunger, MAX_HUNGER, "🍖",
+                        if hunger <= 6.0 { Color32::from_rgb(200, 104, 54) } else { Color32::from_rgb(226, 160, 72) }, hunger <= 3.0, time);
+                    // Stamina bar
+                    let bar = egui::Rect::from_min_size(rect.left_top() + Vec2::new(20.0, 40.0), Vec2::new(138.0, 6.0));
+                    p.text(rect.left_top() + Vec2::new(0.0, 43.0), Align2::LEFT_CENTER, "⚡", egui::FontId::proportional(12.0),
+                        Color32::from_rgb(112, 206, 160));
+                    p.rect_filled(bar, 3.0, Color32::from_rgba_unmultiplied(8, 10, 16, 200));
+                    let mut fg = bar;
+                    fg.set_width(bar.width() * (state.stamina / MAX_STAMINA).clamp(0.0, 1.0));
+                    p.rect_filled(fg, 3.0, Color32::from_rgb(92, 182, 140));
+                    if state.air < 9.95 {
+                        let bubbles = (state.air / 10.0 * 10.0).ceil() as i32;
+                        p.text(rect.right_top() + Vec2::new(8.0, 9.0), Align2::LEFT_CENTER,
+                            format!("💧{}", "●".repeat(bubbles.max(0) as usize)),
+                            egui::FontId::proportional(11.0), Color32::from_rgb(130, 200, 255));
+                    }
+                    if state.armor != items::EMPTY {
+                        let pct = items::armor_protection(state.armor) * 100.0;
+                        let tint = if state.armor == item::DIAMOND_ARMOR { Color32::from_rgb(120, 226, 232) } else { Color32::from_rgb(214, 214, 210) };
+                        p.text(rect.left_top() + Vec2::new(0.0, 56.0), Align2::LEFT_CENTER, format!("🛡 -{pct:.0}%"),
+                            egui::FontId::proportional(11.0), tint);
+                    }
                 });
             });
     }
-    if let Some(prompt) = state.prompt {
-        egui::Area::new("adventure_context".into())
-            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -100.0))
-            .interactable(false)
-            .show(ctx, |ui| { pill_frame().show(ui, |ui| { ui.label(prompt); }); });
+    if !state.mode.creative() {
+        // Experience bar above the hotbar.
+        let (level, progress) = crate::game::alchemy::level_of(state.homestead.experience);
+        let width = 360.0_f32.min(screen.width() - 40.0);
+        let bar = egui::Rect::from_center_size(egui::pos2(screen.center().x, screen.bottom() - 116.0), Vec2::new(width, 5.0));
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "xp_bar".into()));
+        p.rect_filled(bar, 2.5, Color32::from_rgba_unmultiplied(8, 12, 10, 190));
+        let mut fg = bar;
+        fg.set_width(bar.width() * progress.clamp(0.0, 1.0));
+        p.rect_filled(fg, 2.5, Color32::from_rgb(146, 226, 96));
+        if level > 0 {
+            p.text(bar.center_top() + Vec2::new(0.0, -8.0), Align2::CENTER_CENTER, format!("{level}"),
+                egui::FontId::proportional(13.0), Color32::from_rgb(170, 246, 110));
+        }
     }
-    if state.mining > 0.0 {
-        egui::Area::new("mining_progress".into())
-            .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, 46.0))
+    if !state.homestead.effects.active.is_empty() {
+        egui::Area::new("potion_effects".into())
+            .anchor(Align2::RIGHT_TOP, Vec2::new(-14.0, 150.0))
             .interactable(false)
             .show(ctx, |ui| {
-                ui.add(egui::ProgressBar::new(state.mining).desired_width(106.0)
-                    .fill(Color32::from_rgb(222, 177, 98)));
+                pill_frame().show(ui, |ui| {
+                    for a in &state.homestead.effects.active {
+                        let [r, g, b] = a.effect.color();
+                        let secs = a.seconds.max(0.0) as u32;
+                        ui.label(RichText::new(format!("{} {}  {}:{:02}", a.effect.icon(), a.effect.label(), secs / 60, secs % 60))
+                            .color(Color32::from_rgb(r, g, b)));
+                    }
+                });
             });
     }
+    // Context prompt above the hotbar
+    if let Some(prompt) = state.prompt {
+        egui::Area::new("adventure_context".into())
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -112.0))
+            .interactable(false)
+            .show(ctx, |ui| { pill_frame().show(ui, |ui| {
+                ui.label(RichText::new(prompt).color(Color32::from_rgb(255, 236, 196)));
+            }); });
+    }
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, "hud_overlays".into()));
+    let center = screen.center();
+    // Mining progress ring around the crosshair
+    if state.mining > 0.0 {
+        let steps = 40;
+        let end = (state.mining.clamp(0.0, 1.0) * steps as f32) as usize;
+        let pts: Vec<egui::Pos2> = (0..=end).map(|i| {
+            let a = -std::f32::consts::FRAC_PI_2 + i as f32 / steps as f32 * std::f32::consts::TAU;
+            center + Vec2::new(a.cos(), a.sin()) * 15.0
+        }).collect();
+        painter.circle_stroke(center, 15.0, Stroke::new(3.0_f32, Color32::from_black_alpha(110)));
+        if pts.len() > 1 {
+            painter.add(egui::Shape::line(pts, Stroke::new(2.5_f32, Color32::from_rgb(242, 196, 110))));
+        }
+    }
+    // Bow draw indicator
+    if state.bow_charge > 0.0 {
+        let power = crate::game::quests::bow_power(state.bow_charge);
+        let w = 64.0;
+        let bar = egui::Rect::from_center_size(center + Vec2::new(0.0, 26.0), Vec2::new(w, 5.0));
+        painter.rect_filled(bar, 2.5, Color32::from_black_alpha(150));
+        let mut fg = bar;
+        fg.set_width(w * power);
+        painter.rect_filled(fg, 2.5, if power >= 0.99 { Color32::from_rgb(255, 214, 96) } else { Color32::from_rgb(220, 220, 220) });
+    }
+    // Fishing line state
+    if let Some(biting) = state.fishing {
+        let (text, col) = if biting {
+            ("🎣 입질! 우클릭!", Color32::from_rgb(255, 120, 96))
+        } else {
+            ("🎣 찌를 지켜보는 중…", Color32::from_rgb(200, 220, 240))
+        };
+        painter.text(center + Vec2::new(0.0, 40.0), Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), col);
+    }
+    // Spyglass lens: dark surround with a soft ring
+    if state.spyglass {
+        let r = screen.height().min(screen.width()) * 0.42;
+        let dark = Color32::from_black_alpha(235);
+        let ring = 2.0 * r;
+        // Four rects around the lens square, then a thick ring to round it off.
+        painter.rect_filled(egui::Rect::from_min_max(screen.min, egui::pos2(screen.max.x, center.y - r)), 0.0, dark);
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(screen.min.x, center.y + r), screen.max), 0.0, dark);
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(screen.min.x, center.y - r), egui::pos2(center.x - r, center.y + r)), 0.0, dark);
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(center.x + r, center.y - r), egui::pos2(screen.max.x, center.y + r)), 0.0, dark);
+        painter.circle_stroke(center, r + ring * 0.2, Stroke::new(ring * 0.42, dark));
+        painter.circle_stroke(center, r, Stroke::new(3.0_f32, Color32::from_rgb(120, 92, 56)));
+    }
+}
+
+/// Slide-in card for a freshly unlocked challenge.
+fn draw_achievement(ctx: &egui::Context, ui_state: &UiState) {
+    let Some((icon, title, goal)) = ui_state.achievement else { return };
+    let t = ui_state.achievement_timer;
+    let slide = ((4.5 - t) / 0.35).clamp(0.0, 1.0).min((t / 0.35).clamp(0.0, 1.0));
+    egui::Area::new("achievement_card".into())
+        .anchor(Align2::RIGHT_TOP, Vec2::new(-14.0 + (1.0 - slide) * 320.0, 64.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(22, 20, 14, 238))
+                .stroke(Stroke::new(1.5_f32, Color32::from_rgb(240, 196, 98)))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(egui::Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(icon).size(28.0));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("🏆 도전과제 달성!").size(11.0).color(Color32::from_rgb(240, 196, 98)));
+                            ui.label(RichText::new(title).size(16.0).strong().color(Color32::from_rgb(255, 240, 210)));
+                            ui.label(RichText::new(goal).size(11.0).color(Color32::from_gray(200)));
+                        });
+                    });
+                });
+        });
+}
+
+/// Journal challenge grid.
+fn draw_challenge_grid(ui: &mut egui::Ui, book: crate::game::quests::ChallengeBook) {
+    let done = book.count();
+    ui.add(egui::ProgressBar::new(done as f32 / Challenge::ALL.len() as f32)
+        .fill(Color32::from_rgb(222, 165, 74))
+        .text(format!("도전과제 {done} / {}", Challenge::ALL.len())));
+    ui.add_space(6.0);
+    egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+        egui::Grid::new("challenge_grid").num_columns(2).spacing(Vec2::new(8.0, 8.0)).show(ui, |ui| {
+            for (i, c) in Challenge::ALL.iter().enumerate() {
+                let unlocked = book.has(*c);
+                Frame::new()
+                    .fill(if unlocked { Color32::from_rgba_unmultiplied(60, 48, 24, 230) } else { Color32::from_rgba_unmultiplied(28, 32, 42, 220) })
+                    .stroke(Stroke::new(1.0_f32, if unlocked { Color32::from_rgb(222, 178, 92) } else { Color32::from_white_alpha(28) }))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(214.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(if unlocked { c.icon() } else { "🔒" }).size(20.0));
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(c.title()).strong().color(if unlocked {
+                                    Color32::from_rgb(255, 230, 170)
+                                } else {
+                                    Color32::from_gray(170)
+                                }));
+                                ui.label(RichText::new(c.goal()).size(11.0).color(Color32::from_gray(if unlocked { 210 } else { 140 })));
+                            });
+                        });
+                    });
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    });
 }
 
 fn paint_item_icon(painter: &egui::Painter, rect: egui::Rect, def: ItemDefinition, icons: &[egui::TextureHandle]) {
@@ -1127,7 +1603,13 @@ fn draw_hotbar(
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -16.0))
         .show(ctx, |ui| {
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(name).size(13.0).strong().color(Color32::from_rgb(252, 240, 200)));
+                Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(16, 20, 28, 150))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 3))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(name).size(13.0).strong().color(Color32::from_rgb(252, 240, 200)));
+                    });
                 ui.add_space(4.0);
                 pill_frame().show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1139,7 +1621,14 @@ fn draw_hotbar(
                                 Stroke::new(1.0_f32, Color32::from_white_alpha(47))
                             };
                             let p = ui.painter();
-                            p.rect_filled(rect, 7.0, Color32::from_rgba_unmultiplied(26, 30, 40, 200));
+                            if selected {
+                                p.rect_filled(rect.expand(3.0), 9.0, Color32::from_rgba_unmultiplied(255, 200, 96, 46));
+                            }
+                            p.rect_filled(rect, 7.0, if selected {
+                                Color32::from_rgba_unmultiplied(64, 52, 30, 225)
+                            } else {
+                                Color32::from_rgba_unmultiplied(26, 30, 40, 200)
+                            });
                             p.rect_stroke(rect, 7.0, border, egui::StrokeKind::Inside);
                             if let Some(def) = items::definition(id, blocks) {
                                 paint_item_icon(p, rect.shrink(4.0), def, icons);
@@ -1158,8 +1647,8 @@ fn draw_hotbar(
         });
 }
 
-fn draw_compass_strip(ctx: &egui::Context, yaw: f64, sun_azimuth: f64, is_day: bool) {
-    let strip_w = 230.0_f32;
+fn draw_compass_strip(ctx: &egui::Context, yaw: f64, sun_azimuth: f64, is_day: bool, target: Option<(&str, f64, f32)>) {
+    let strip_w = 300.0_f32;
     let strip_h = 26.0_f32;
     let wrap_angle = |a: f64| -> f64 {
         (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
@@ -1231,11 +1720,26 @@ fn draw_compass_strip(ctx: &egui::Context, yaw: f64, sun_azimuth: f64, is_day: b
                 );
             }
 
+            if let Some((_, bearing, _)) = target {
+                let d = wrap_angle(bearing - yaw);
+                let clamped = d.clamp(-fov_span * 0.97, fov_span * 0.97);
+                let x = cx + (clamped * px_per_rad) as f32;
+                let col = if d.abs() < 0.12 { Color32::from_rgb(255, 120, 96) } else { Color32::from_rgb(255, 176, 92) };
+                p.circle_filled(egui::Pos2::new(x, rect.bottom() - 4.0), 3.2, col);
+                p.text(egui::Pos2::new(x, cy - 1.0), Align2::CENTER_CENTER, "📍", egui::FontId::proportional(12.0), col);
+            }
+
             // Center heading tick
             p.line_segment(
                 [egui::Pos2::new(cx, rect.top() + 2.0), egui::Pos2::new(cx, rect.top() + 6.0)],
                 Stroke::new(1.5_f32, Color32::from_rgb(255, 214, 118)),
             );
+            if let Some((label, _, dist)) = target {
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(format!("📍 {label} · {dist:.0}m")).size(11.5)
+                        .color(Color32::from_rgb(255, 214, 160)));
+                });
+            }
         });
 }
 
@@ -1247,4 +1751,469 @@ fn chat_tone_color(tone: ChatTone, alpha: u8) -> Color32 {
         ChatTone::Warning => Color32::from_rgba_unmultiplied(252, 208, 120, alpha),
         ChatTone::Error => Color32::from_rgba_unmultiplied(248, 132, 124, alpha),
     }
+}
+
+fn city_stat(ui: &mut egui::Ui, label: &str, value: String, color: Color32) {
+    ui.vertical(|ui| {
+        ui.label(RichText::new(label).small().color(Color32::from_gray(165)));
+        ui.label(RichText::new(value).size(17.0).strong().color(color));
+    });
+}
+
+/// Small line chart of one city statistic over the recorded days.
+fn city_sparkline(ui: &mut egui::Ui, values: &[f32], color: Color32, label: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(160.0, 46.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, Color32::from_black_alpha(70));
+    painter.text(rect.left_top() + Vec2::new(5.0, 3.0), Align2::LEFT_TOP, label,
+        egui::FontId::proportional(11.0), Color32::from_gray(180));
+    if values.len() < 2 {
+        return;
+    }
+    let lo = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let span = (hi - lo).max(1e-3);
+    let pts: Vec<egui::Pos2> = values.iter().enumerate().map(|(i, v)| {
+        let t = i as f32 / (values.len() - 1) as f32;
+        egui::pos2(rect.left() + 4.0 + t * (rect.width() - 8.0), rect.bottom() - 4.0 - (v - lo) / span * (rect.height() - 20.0))
+    }).collect();
+    painter.add(egui::Shape::line(pts, egui::Stroke::new(1.8_f32, color)));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_city_hall(
+    ctx: &egui::Context,
+    city: &crate::game::city::CityState,
+    hotbar: &HotbarState,
+    blocks: &BlockRegistry,
+    block_icons: &[egui::TextureHandle],
+    adventure: &AdventureUi,
+    ui_state: &mut UiState,
+    cmd: &mut UiCommand,
+) {
+    use crate::game::city::{CityGood, CityState, BUDGET_LABELS, PARTIES, PARTY_COUNT};
+    use crate::world::city::{LotKind, LOTS_PER_SIDE, LOT_COUNT};
+    let creative = adventure.mode.creative();
+    let tokens = hotbar.count(item::TOKEN);
+    let gold = Color32::from_rgb(255, 214, 120);
+    egui::Window::new("city_hall")
+        .title_bar(false).resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
+        .show(ctx, |ui| {
+            ui.set_width(640.0_f32.min(ctx.screen_rect().width() - 35.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("🏤 {} 시청", city.name)).size(22.0).strong().color(Color32::from_rgb(190, 220, 255)));
+                ui.label(RichText::new(format!("보유 주화 {tokens}개")).color(gold));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("닫기").clicked() { *cmd = UiCommand::Resume; }
+                });
+            });
+            ui.horizontal(|ui| {
+                for (i, name) in ["📊 개요", "🏭 기업", "🏪 시장", "📮 정치", "🗺 도시계획"].into_iter().enumerate() {
+                    ui.selectable_value(&mut ui_state.city_tab, i as u8, name);
+                }
+            });
+            ui.separator();
+            match ui_state.city_tab {
+                1 => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("💰 쌓인 배당금 {:.1}", city.player_dividends)).color(gold));
+                        if ui.add_enabled(city.player_dividends >= 1.0, egui::Button::new("배당금 받기")).clicked() {
+                            *cmd = UiCommand::CityClaimDividends;
+                        }
+                        ui.small("주화 5개로 지분을 사면 매일 이익의 일부가 배당돼.");
+                    });
+                    egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+                        egui::Grid::new("city_firms").num_columns(7).spacing(Vec2::new(10.0, 5.0)).striped(true).show(ui, |ui| {
+                            for h in ["회사", "업종", "규모", "직원", "자본", "어제 이익", ""] {
+                                ui.label(RichText::new(h).small().color(Color32::from_gray(170)));
+                            }
+                            ui.end_row();
+                            for (i, f) in city.firms.iter().enumerate() {
+                                let lot = usize::from(f.lot);
+                                ui.label(RichText::new(&f.name).strong());
+                                ui.label(format!("{} · {}", f.kind.sector(), f.kind.label()));
+                                ui.label(format!("Lv.{}{}", city.lots[lot].state.level,
+                                    if f.automation > 0.05 { format!(" 🔧{:.0}%", f.automation * 100.0) } else { String::new() }));
+                                ui.label(format!("{}/{}", city.employees(lot), city.jobs_at(lot)));
+                                ui.label(format!("{:.0}", f.capital));
+                                let pc = if f.last_profit >= 0.0 { Color32::from_rgb(140, 210, 140) } else { Color32::from_rgb(230, 110, 100) };
+                                ui.label(RichText::new(format!("{:+.1}", f.last_profit)).color(pc));
+                                ui.horizontal(|ui| {
+                                    if f.player_shares > 0 {
+                                        ui.label(RichText::new(format!("내 지분 {}", f.player_shares)).small().color(gold));
+                                    }
+                                    if ui.add_enabled(creative || tokens >= 5, egui::Button::new("투자 💰5")).clicked() {
+                                        *cmd = UiCommand::CityInvest(i);
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                    });
+                }
+                2 => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("🏦 거래소 자금 {:.0}", city.exchange)).color(Color32::from_rgb(236, 210, 150)));
+                        ui.label(RichText::new(format!("⭐ 평판 {:.0} (할인 {:.0}%)", city.reputation, (1.0 - city.discount()) * 100.0)).color(Color32::from_rgb(200, 210, 240)));
+                    });
+                    ui.small("도시 공장이 만든 물건을 사고팔 수 있어. 시세는 재고에 따라 매시간 움직여.");
+                    ui.add_space(4.0);
+                    egui::Grid::new("city_market").num_columns(6).spacing(Vec2::new(10.0, 6.0)).striped(true).show(ui, |ui| {
+                        for h in ["", "재고", "시세", "", "사기", "팔기"] {
+                            ui.label(RichText::new(h).small().color(Color32::from_gray(170)));
+                        }
+                        ui.end_row();
+                        for (index, good) in CityGood::ALL.into_iter().enumerate() {
+                            let gi = good as usize;
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+                            if let Some(def) = items::definition(good.item(), blocks) {
+                                paint_item_icon(ui.painter(), r, def, block_icons);
+                            }
+                            let stock = city.stock[gi];
+                            let target = good.target_stock();
+                            let color = if stock < target * 0.35 { Color32::from_rgb(222, 96, 80) }
+                                else if stock > target * 1.4 { Color32::from_rgb(120, 170, 220) }
+                                else { Color32::from_rgb(140, 200, 130) };
+                            ui.add(egui::ProgressBar::new((stock / (target * 2.0)).clamp(0.0, 1.0)).desired_width(110.0).fill(color)
+                                .text(format!("{} {:.0}", good.label(), stock)));
+                            let price = city.prices[gi];
+                            let prev = city.prev_prices[gi];
+                            let (arrow, acol) = if price > prev * 1.05 { ("▲", Color32::from_rgb(240, 120, 100)) }
+                                else if price < prev * 0.95 { ("▼", Color32::from_rgb(120, 200, 140)) }
+                                else { ("–", Color32::from_gray(150)) };
+                            ui.label(RichText::new(format!("{price:.2}")).strong().color(Color32::from_rgb(255, 226, 160)));
+                            ui.label(RichText::new(arrow).color(acol));
+                            let (bu, bt) = city.buy_quote(good);
+                            let can_buy = city.can_sell_to_player(good) && (creative || tokens >= bt);
+                            if ui.add_enabled(can_buy, egui::Button::new(format!("{bu}개 ← 💰{bt}"))).clicked() {
+                                *cmd = UiCommand::CityBuy(index);
+                            }
+                            let (su, st) = city.sell_quote(good);
+                            let can_sell = city.can_buy_from_player(good) && (creative || hotbar.count(good.item()) >= su);
+                            if ui.add_enabled(can_sell, egui::Button::new(format!("{su}개 → 💰{st}"))).clicked() {
+                                *cmd = UiCommand::CitySell(index);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                }
+                3 => {
+                    let g = &city.gov;
+                    let party_name = |p: u8| if usize::from(p) < PARTY_COUNT { PARTIES[usize::from(p)].name } else { "무소속(플레이어)" };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("👔 시장 {} ({})", g.mayor, party_name(g.party))).strong());
+                        ui.label(format!("지지율 {:.0}%", g.approval * 100.0));
+                        let days = (g.next_election - adventure.hour).max(0) / 24;
+                        ui.label(format!("다음 선거까지 {days}일"));
+                        ui.label(format!("세율 {:.0}%", g.tax_rate * 100.0));
+                    });
+                    ui.add_space(4.0);
+                    egui::Grid::new("city_parties").num_columns(4).spacing(Vec2::new(12.0, 5.0)).striped(true).show(ui, |ui| {
+                        for h in ["정당", "공약", "지난 득표", ""] {
+                            ui.label(RichText::new(h).small().color(Color32::from_gray(170)));
+                        }
+                        ui.end_row();
+                        for (i, party) in PARTIES.iter().enumerate() {
+                            ui.label(RichText::new(format!("{} {}", party.icon, party.name)).strong());
+                            ui.label(RichText::new(format!("{} · 세율 {:.0}%", party.pledge, party.tax * 100.0)).small());
+                            match g.last_results.get(i).copied() {
+                                Some(share) => { ui.add(egui::ProgressBar::new(share).desired_width(80.0).text(format!("{:.0}%", share * 100.0))); }
+                                None => { ui.label(RichText::new("선거 전").small().color(Color32::from_gray(150))); }
+                            }
+                            if ui.add_enabled(creative || tokens >= 3, egui::Button::new("후원 💰3")).clicked() {
+                                *cmd = UiCommand::CityDonate(i);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(6.0);
+                    if g.player_mayor {
+                        ui.label(RichText::new("🏤 시장님의 정책 집무실").strong().color(Color32::from_rgb(190, 220, 255)));
+                        let (mut tax, mut budget) = ui_state.city_policy.unwrap_or((g.tax_rate, g.budget));
+                        ui.add(egui::Slider::new(&mut tax, 0.0..=0.4).text("세율").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                        ui.horizontal_wrapped(|ui| {
+                            for (b, label) in budget.iter_mut().zip(BUDGET_LABELS) {
+                                ui.add(egui::Slider::new(b, 0.0..=1.0).text(label).show_value(false));
+                            }
+                        });
+                        ui_state.city_policy = Some((tax, budget));
+                        let sum: f32 = budget.iter().sum::<f32>().max(0.01);
+                        ui.small(BUDGET_LABELS.iter().zip(budget).map(|(l, b)| format!("{l} {:.0}%", b / sum * 100.0)).collect::<Vec<_>>().join(" · "));
+                        if ui.button("📜 정책 공포").clicked() {
+                            *cmd = UiCommand::CityPolicy(tax, budget);
+                        }
+                    } else if g.player_candidate {
+                        ui.label(RichText::new("📮 다음 선거에 후보로 등록돼 있어. 평판과 시민 행복이 득표로 이어져!").color(gold));
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add_enabled(city.reputation >= 30.0, egui::Button::new("📮 시장 선거 출마")).clicked() {
+                                *cmd = UiCommand::CityRunForMayor;
+                            }
+                            ui.small(format!("평판 30 이상 필요 (지금 {:.0}). 장사·투자·도시 방어로 평판이 올라.", city.reputation));
+                        });
+                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("🛡 국방: 병력 {}명 · 장비 {:.1} · 방어력 {:.0} / 위협 {:.0} · 격퇴 {} · 패배 {}",
+                        city.soldiers() * crate::game::city::PEOPLE_PER_RESIDENT as usize, city.defense.equipment,
+                        city.defense_power(), city.defense.threat, city.defense.repelled, city.defense.lost)).small());
+                }
+                4 => {
+                    ui.horizontal(|ui| {
+                        let cell = 38.0;
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(cell * LOTS_PER_SIDE as f32 + 8.0), egui::Sense::click());
+                        let painter = ui.painter();
+                        painter.rect_filled(rect, 4.0, Color32::from_rgb(52, 52, 58));
+                        for i in 0..LOT_COUNT {
+                            let (col, row) = (i % LOTS_PER_SIDE as usize, i / LOTS_PER_SIDE as usize);
+                            let r = egui::Rect::from_min_size(rect.min + Vec2::new(4.0 + col as f32 * cell, 4.0 + row as f32 * cell), Vec2::splat(cell - 4.0));
+                            let lot = &city.lots[i];
+                            let [cr, cg, cb] = lot.state.kind.map_color();
+                            painter.rect_filled(r, 3.0, Color32::from_rgb(cr, cg, cb));
+                            if lot.construction.is_some() {
+                                painter.rect_stroke(r, 3.0, egui::Stroke::new(2.0_f32, Color32::from_rgb(250, 200, 60)), egui::StrokeKind::Inside);
+                            }
+                            if i == ui_state.city_lot {
+                                painter.rect_stroke(r.expand(1.5), 3.0, egui::Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Outside);
+                            }
+                            painter.text(r.center(), Align2::CENTER_CENTER, lot.state.kind.icon(), egui::FontId::proportional(16.0), Color32::WHITE);
+                            if lot.state.level > 1 {
+                                painter.text(r.right_bottom() - Vec2::new(2.0, 1.0), Align2::RIGHT_BOTTOM, lot.state.level.to_string(),
+                                    egui::FontId::proportional(10.0), Color32::WHITE);
+                            }
+                            if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| r.contains(p)) {
+                                ui_state.city_lot = i;
+                                ui_state.city_policy = None;
+                            }
+                        }
+                        ui.vertical(|ui| {
+                            let i = ui_state.city_lot.min(LOT_COUNT - 1);
+                            let lot = &city.lots[i];
+                            ui.label(RichText::new(format!("{} {} Lv.{}", lot.state.kind.icon(), lot.state.kind.label(), lot.state.level)).size(17.0).strong());
+                            if let Some(f) = city.firm_at(i) {
+                                ui.label(format!("🏢 {} · 직원 {}/{}", city.firms[f].name, city.employees(i), city.jobs_at(i)));
+                            }
+                            if lot.state.kind == LotKind::Housing {
+                                let living = city.residents.iter().filter(|r| usize::from(r.home) == i).count();
+                                ui.label(format!("🏠 입주 {}/{}가구", living, lot.housing_capacity()));
+                            }
+                            if let Some(c) = &lot.construction {
+                                let done = 1.0 - c.hours_left / c.total_hours.max(0.1);
+                                let label = if c.target.kind == LotKind::Vacant { "🚧 철거 중".to_string() } else { format!("🔨 {} Lv.{} 공사", c.target.kind.label(), c.target.level) };
+                                ui.add(egui::ProgressBar::new(done.clamp(0.0, 1.0)).desired_width(220.0).text(label));
+                                if c.stalled {
+                                    ui.label(RichText::new("자재(강재·콘크리트)가 모자라 공사가 멈췄어").small().color(Color32::from_rgb(230, 120, 100)));
+                                }
+                            }
+                            ui.add_space(6.0);
+                            if lot.state.kind == LotKind::Vacant && lot.construction.is_none() {
+                                ui.label(RichText::new("빈 땅에 건물 의뢰하기").small().color(Color32::from_gray(180)));
+                                ui.horizontal_wrapped(|ui| {
+                                    for (k, kind) in LotKind::ALL.into_iter().enumerate() {
+                                        if !kind.buildable() { continue; }
+                                        let cost = CityState::commission_cost(kind);
+                                        if ui.add_enabled(creative || tokens >= cost, egui::Button::new(format!("{}{} 💰{cost}", kind.icon(), kind.label()))).clicked() {
+                                            *cmd = UiCommand::CityCommission(i, k);
+                                        }
+                                    }
+                                });
+                            }
+                            if city.gov.player_mayor && lot.construction.is_none() {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(format!("시장 권한 · 시 금고 {:.0}", city.gov.treasury)).small().color(Color32::from_rgb(190, 220, 255)));
+                                ui.horizontal_wrapped(|ui| {
+                                    let kind = lot.state.kind;
+                                    if kind != LotKind::Vacant && kind != LotKind::CityHall && ui.button("🚧 철거").clicked() {
+                                        *cmd = UiCommand::CityDemolish(i);
+                                    }
+                                    if kind.buildable() && lot.state.level < kind.max_level() {
+                                        let k = LotKind::ALL.iter().position(|&x| x == kind).unwrap_or(0);
+                                        if ui.button(format!("⬆ 재건축 Lv.{}", lot.state.level + 1)).clicked() {
+                                            *cmd = UiCommand::CityBuild(i, k);
+                                        }
+                                    }
+                                    if kind == LotKind::Vacant {
+                                        for (k, kind) in LotKind::ALL.into_iter().enumerate() {
+                                            if kind.buildable() && ui.small_button(format!("{} 시 예산", kind.icon())).clicked() {
+                                                *cmd = UiCommand::CityBuild(i, k);
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    });
+                    ui.small("노란 테두리는 공사 중인 구획이야. 가까이 있으면 실제로 철거되고 한 층씩 올라가.");
+                }
+                _ => {
+                    ui.horizontal_wrapped(|ui| {
+                        city_stat(ui, "인구", format!("{}명", city.population()), Color32::WHITE);
+                        city_stat(ui, "도시 총생산", format!("{:.0}", city.gdp()), gold);
+                        city_stat(ui, "실업률", format!("{:.0}%", city.unemployment() * 100.0),
+                            if city.unemployment() > 0.25 { Color32::from_rgb(230, 120, 100) } else { Color32::from_rgb(150, 215, 150) });
+                        city_stat(ui, "행복도", format!("{:.0}%", city.mood() * 100.0), Color32::from_rgb(170, 226, 170));
+                        city_stat(ui, "시 금고", format!("{:.0}", city.gov.treasury), Color32::from_rgb(190, 220, 255));
+                        city_stat(ui, "방어력/위협", format!("{:.0}/{:.0}", city.defense_power(), city.defense.threat),
+                            if city.defense_power() >= city.defense.threat { Color32::from_rgb(150, 215, 150) } else { Color32::from_rgb(230, 120, 100) });
+                    });
+                    ui.add_space(4.0);
+                    let hist = &city.history[city.history.len().saturating_sub(14)..];
+                    ui.horizontal(|ui| {
+                        city_sparkline(ui, &hist.iter().map(|d| d.gdp).collect::<Vec<_>>(), gold, "총생산");
+                        city_sparkline(ui, &hist.iter().map(|d| d.population as f32).collect::<Vec<_>>(), Color32::WHITE, "인구");
+                        city_sparkline(ui, &hist.iter().map(|d| d.unemployment).collect::<Vec<_>>(), Color32::from_rgb(230, 120, 100), "실업률");
+                    });
+                    ui.add_space(4.0);
+                    let mut sectors: Vec<(&str, usize)> = Vec::new();
+                    for f in &city.firms {
+                        let jobs = city.employees(usize::from(f.lot));
+                        match sectors.iter_mut().find(|(s, _)| *s == f.kind.sector()) {
+                            Some(e) => e.1 += jobs,
+                            None => sectors.push((f.kind.sector(), jobs)),
+                        }
+                    }
+                    let soldiers = city.soldiers();
+                    ui.label(RichText::new(format!("산업별 일자리: {} · 공공/국방 {}",
+                        sectors.iter().map(|(s, n)| format!("{s} {}", n * crate::game::city::PEOPLE_PER_RESIDENT as usize)).collect::<Vec<_>>().join(" · "),
+                        soldiers * crate::game::city::PEOPLE_PER_RESIDENT as usize)).small());
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("📰 도시 소식").strong());
+                    egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                        for line in city.news.iter().rev() {
+                            ui.label(RichText::new(line).small());
+                        }
+                        if city.news.is_empty() {
+                            ui.small("아직 조용한 도시야.");
+                        }
+                    });
+                }
+            }
+        });
+}
+
+fn draw_storage(
+    ctx: &egui::Context,
+    chest: &crate::game::alchemy::StorageBox,
+    hotbar: &HotbarState,
+    blocks: &BlockRegistry,
+    block_icons: &[egui::TextureHandle],
+    cmd: &mut UiCommand,
+) {
+    egui::Window::new("storage_box")
+        .title_bar(false).resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
+        .show(ctx, |ui| {
+            ui.set_width(620.0_f32.min(ctx.screen_rect().width() - 35.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("📦 보관함").size(22.0).strong().color(Color32::from_rgb(252, 224, 152)));
+                ui.label(RichText::new(format!("{}/{} 종류", chest.items.len(), crate::game::alchemy::STORAGE_TYPES))
+                    .color(Color32::from_gray(190)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("닫기").clicked() { *cmd = UiCommand::Resume; }
+                });
+            });
+            ui.small("왼쪽 클릭: 전부 옮기기 · 오른쪽 클릭: 하나만 옮기기");
+            ui.separator();
+            let mut grid = |ui: &mut egui::Ui, id: &str, stacks: &[items::ItemStack], store: bool| {
+                egui::ScrollArea::vertical().id_salt(id).max_height(300.0).show(ui, |ui| {
+                    if stacks.is_empty() {
+                        ui.label(RichText::new("비어 있어").color(Color32::from_gray(140)));
+                    }
+                    egui::Grid::new(id).spacing(Vec2::new(4.0, 4.0)).show(ui, |ui| {
+                        for (i, stack) in stacks.iter().enumerate() {
+                            let Some(def) = items::definition(stack.item, blocks) else { continue };
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::click());
+                            let hover = resp.hovered();
+                            ui.painter().rect_filled(rect, 6.0, if hover { Color32::from_rgba_unmultiplied(90, 80, 60, 200) }
+                                else { Color32::from_rgba_unmultiplied(20, 22, 28, 190) });
+                            paint_item_icon(ui.painter(), rect.shrink(7.0), def, block_icons);
+                            ui.painter().text(rect.right_bottom() + Vec2::new(-3.0, -2.0), Align2::RIGHT_BOTTOM,
+                                stack.count.to_string(), egui::FontId::proportional(11.0), Color32::WHITE);
+                            let resp = resp.on_hover_text(def.label);
+                            if resp.clicked() {
+                                *cmd = if store { UiCommand::StorageStore(stack.item, stack.count) } else { UiCommand::StorageTake(stack.item, stack.count) };
+                            } else if resp.secondary_clicked() {
+                                *cmd = if store { UiCommand::StorageStore(stack.item, 1) } else { UiCommand::StorageTake(stack.item, 1) };
+                            }
+                            if (i + 1) % 6 == 0 { ui.end_row(); }
+                        }
+                    });
+                });
+            };
+            ui.columns(2, |cols| {
+                cols[0].label(RichText::new("보관함 안").strong());
+                grid(&mut cols[0], "storage_inside", &chest.items, false);
+                cols[1].label(RichText::new("내 가방").strong());
+                grid(&mut cols[1], "storage_bag", hotbar.contents(), true);
+            });
+        });
+}
+
+fn draw_inscription(
+    ctx: &egui::Context,
+    adventure: &AdventureUi<'_>,
+    hotbar: &HotbarState,
+    blocks: &BlockRegistry,
+    block_icons: &[egui::TextureHandle],
+    cmd: &mut UiCommand,
+) {
+    use crate::game::alchemy::{level_of, max_rank_for_shelves, Rune, MAX_RANK};
+    egui::Window::new("inscription_table")
+        .title_bar(false).resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
+        .show(ctx, |ui| {
+            ui.set_width(520.0_f32.min(ctx.screen_rect().width() - 35.0));
+            let (level, _) = level_of(adventure.homestead.experience);
+            let limit = max_rank_for_shelves(adventure.shelves);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("📜 각인대").size(22.0).strong().color(Color32::from_rgb(200, 170, 255)));
+                ui.label(RichText::new(format!("레벨 {level} · 서가 {}개 (최대 {limit}단계)", adventure.shelves))
+                    .color(Color32::from_rgb(170, 246, 110)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("닫기").clicked() { *cmd = UiCommand::Resume; }
+                });
+            });
+            let held = hotbar.selected_item();
+            ui.horizontal(|ui| {
+                ui.label("새길 도구:");
+                match items::definition(held, blocks) {
+                    Some(def) if held != items::EMPTY => {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
+                        paint_item_icon(ui.painter(), rect, def, block_icons);
+                        ui.label(RichText::new(def.label).strong());
+                    }
+                    _ => { ui.label(RichText::new("손에 도구를 들고 열어 줘").color(Color32::from_gray(150))); }
+                }
+            });
+            ui.small("서가를 각인대 주변 2칸 안에 4개 두면 2단계, 8개 두면 3단계까지 새길 수 있어.");
+            ui.separator();
+            let mut any = false;
+            for (index, rune) in Rune::ALL.into_iter().enumerate() {
+                if !rune.fits(held) { continue; }
+                any = true;
+                let rank = adventure.homestead.rune_rank(held, rune);
+                let next = rank + 1;
+                let (levels, shards) = Rune::cost(next);
+                let creative = adventure.mode.creative();
+                let affordable = creative || (level >= levels && hotbar.count(item::DUSK_SHARD) >= shards);
+                let ready = next <= MAX_RANK && next <= limit && affordable;
+                ui.horizontal(|ui| {
+                    let stars: String = (1..=MAX_RANK).map(|i| if i <= rank { '★' } else { '☆' }).collect();
+                    ui.label(RichText::new(format!("{} {}", rune.label(), stars)).strong().color(Color32::from_rgb(216, 196, 255)));
+                    ui.small(rune.describe());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let text = if next > MAX_RANK { "완성".to_string() }
+                            else if creative { format!("{next}단계 새기기") }
+                            else { format!("{next}단계 · Lv{levels} · 조각{shards}") };
+                        if ui.add_enabled(ready, egui::Button::new(text)).clicked() {
+                            *cmd = UiCommand::Inscribe(index);
+                        }
+                    });
+                });
+            }
+            if !any {
+                ui.label(RichText::new("이 물건에는 새길 수 있는 룬이 없어. 곡괭이·검·활·갑옷·낚싯대를 들어 봐.")
+                    .color(Color32::from_gray(160)));
+            }
+        });
 }

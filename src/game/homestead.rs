@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 const MAX_PLOTS: usize = 256;
 pub const MAX_HEALTH: f32 = 20.0;
 pub const MAX_STAMINA: f32 = 100.0;
+pub const MAX_HUNGER: f32 = 20.0;
 
 #[derive(Clone, Copy)]
 pub struct Offer {
@@ -16,7 +17,7 @@ pub struct Offer {
     pub commission: bool,
 }
 
-pub const OFFERS: [Offer; 5] = [
+pub const OFFERS: [Offer; 8] = [
     Offer {
         cost: &[(item::GRAIN, 3)],
         reward: (item::TOKEN, 2),
@@ -35,6 +36,21 @@ pub const OFFERS: [Offer; 5] = [
     Offer {
         cost: &[(item::TOKEN, 2)],
         reward: (item::RATION, 2),
+        commission: false,
+    },
+    Offer {
+        cost: &[(item::GOLD_INGOT, 1)],
+        reward: (item::TOKEN, 4),
+        commission: false,
+    },
+    Offer {
+        cost: &[(item::TOKEN, 3)],
+        reward: (item::COOKED_MEAT, 3),
+        commission: false,
+    },
+    Offer {
+        cost: &[(item::TOKEN, 6)],
+        reward: (item::IRON_INGOT, 2),
         commission: false,
     },
     Offer {
@@ -71,6 +87,30 @@ pub struct Homestead {
     pub dawns: u64,
     pub commission_dawn: Option<u64>,
     pub overworld_return: Option<[f64; 3]>,
+    /// Survival food meter (`0..=MAX_HUNGER`).
+    pub hunger: f32,
+    /// Overworld bedroll the player last slept in; used as the respawn point.
+    pub bed: Option<[i32; 3]>,
+    /// Agent-based economies of the villages the player has visited.
+    #[serde(default)]
+    pub villages: Vec<crate::game::economy::VillageEconomy>,
+    #[serde(default)]
+    pub cities: Vec<crate::game::city::CityState>,
+    /// Placed storage boxes and their contents.
+    #[serde(default)]
+    pub storage: Vec<crate::game::alchemy::StorageBox>,
+    /// Potion effects running on the player.
+    #[serde(default)]
+    pub effects: crate::game::alchemy::EffectSet,
+    /// Total experience points.
+    #[serde(default)]
+    pub experience: u32,
+    /// Runes carved into tool kinds at the inscription table.
+    #[serde(default)]
+    pub inscriptions: Vec<crate::game::alchemy::Inscription>,
+    /// Tamed fox companions (positions in the Overworld).
+    #[serde(default)]
+    pub companions: Vec<[f64; 3]>,
 }
 
 impl Default for Homestead {
@@ -84,16 +124,52 @@ impl Default for Homestead {
             dawns: 0,
             commission_dawn: None,
             overworld_return: None,
+            hunger: MAX_HUNGER,
+            bed: None,
+            villages: Vec::new(),
+            cities: Vec::new(),
+            storage: Vec::new(),
+            effects: Default::default(),
+            experience: 0,
+            inscriptions: Vec::new(),
+            companions: Vec::new(),
         }
     }
 }
 
 impl Homestead {
     pub fn sanitize(&mut self) {
+        self.villages.truncate(64);
+        for village in &mut self.villages {
+            village.citizens.truncate(16);
+            village.sanitize();
+        }
+        self.cities.truncate(16);
+        for city in &mut self.cities {
+            city.sanitize();
+        }
+        self.storage.truncate(4096);
+        for b in &mut self.storage {
+            b.sanitize();
+        }
+        self.effects.sanitize();
+        self.experience = self.experience.min(1_000_000);
+        self.inscriptions.retain(|i| i.rank >= 1 && i.rank <= crate::game::alchemy::MAX_RANK);
+        self.inscriptions.truncate(64);
+        self.companions.retain(|p| p.iter().all(|v| v.is_finite() && v.abs() <= crate::world::types::WORLD_COORD_LIMIT));
+        self.companions.truncate(8);
         self.plots.truncate(MAX_PLOTS);
         self.livestock.truncate(48);
         self.overworld_return = self.overworld_return.filter(|pos| {
             pos.iter().all(|v| v.is_finite() && v.abs() <= crate::world::types::WORLD_COORD_LIMIT)
+        });
+        self.hunger = if self.hunger.is_finite() {
+            self.hunger.clamp(0.0, MAX_HUNGER)
+        } else {
+            MAX_HUNGER
+        };
+        self.bed = self.bed.filter(|pos| {
+            pos.iter().all(|&v| f64::from(v).abs() <= crate::world::types::WORLD_COORD_LIMIT)
         });
         self.health = if self.health.is_finite() {
             self.health.clamp(1.0, MAX_HEALTH)
@@ -230,5 +306,20 @@ impl Homestead {
             true
         });
         changed
+    }
+}
+
+impl Homestead {
+    pub fn storage_at(&self, dimension: crate::world::dimension::DimensionId, pos: [i32; 3]) -> Option<usize> {
+        self.storage.iter().position(|b| b.dimension == dimension && b.pos == pos)
+    }
+
+    /// Rank of `rune` carved into `item` (0 when none).
+    pub fn rune_rank(&self, item: crate::game::items::ItemId, rune: crate::game::alchemy::Rune) -> u8 {
+        self.inscriptions.iter().find(|i| i.item == item && i.rune == rune).map_or(0, |i| i.rank)
+    }
+
+    pub fn level(&self) -> u32 {
+        crate::game::alchemy::level_of(self.experience).0
     }
 }

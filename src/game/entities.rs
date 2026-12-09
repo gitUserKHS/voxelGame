@@ -24,10 +24,12 @@ pub enum EntityKind {
     Villager,
     EmberWisp,
     StarlightWisp,
+    /// Overworld night stalker that hunts players in the dark and burns away in daylight.
+    DuskWraith,
 }
 
 impl EntityKind {
-    pub const ALL: [EntityKind; 7] = [
+    pub const ALL: [EntityKind; 8] = [
         EntityKind::MeadowSheep,
         EntityKind::WoodlandDeer,
         EntityKind::ForestFox,
@@ -35,6 +37,7 @@ impl EntityKind {
         EntityKind::Villager,
         EntityKind::EmberWisp,
         EntityKind::StarlightWisp,
+        EntityKind::DuskWraith,
     ];
 
     pub fn id_name(self) -> &'static str {
@@ -46,6 +49,7 @@ impl EntityKind {
             EntityKind::Villager => "villager",
             EntityKind::EmberWisp => "ember_wisp",
             EntityKind::StarlightWisp => "starlight_wisp",
+            EntityKind::DuskWraith => "dusk_wraith",
         }
     }
 
@@ -58,6 +62,7 @@ impl EntityKind {
             EntityKind::Villager => "마을 주민",
             EntityKind::EmberWisp => "불꽃 위습",
             EntityKind::StarlightWisp => "별빛 위습",
+            EntityKind::DuskWraith => "어스름 망령",
         }
     }
 
@@ -72,6 +77,7 @@ impl EntityKind {
             "villager" | "주민" => Some(EntityKind::Villager),
             "ember_wisp" | "wisp" | "blaze" | "불꽃위습" => Some(EntityKind::EmberWisp),
             "starlight_wisp" | "allay" | "별빛위습" => Some(EntityKind::StarlightWisp),
+            "dusk_wraith" | "wraith" | "zombie" | "망령" | "어스름망령" => Some(EntityKind::DuskWraith),
             _ => None,
         }
     }
@@ -84,6 +90,7 @@ impl EntityKind {
             EntityKind::SkySongbird => 6.0,
             EntityKind::Villager => 20.0,
             EntityKind::EmberWisp | EntityKind::StarlightWisp => 14.0,
+            EntityKind::DuskWraith => 20.0,
         }
     }
 
@@ -95,6 +102,7 @@ impl EntityKind {
             EntityKind::SkySongbird => (0.38, 0.45),
             EntityKind::Villager => (0.42, 1.98),
             EntityKind::EmberWisp | EntityKind::StarlightWisp => (0.42, 0.78),
+            EntityKind::DuskWraith => (0.36, 1.92),
         }
     }
 
@@ -105,7 +113,37 @@ impl EntityKind {
             EntityKind::SkySongbird | EntityKind::EmberWisp | EntityKind::StarlightWisp
         )
     }
+
+    #[inline]
+    pub fn is_hostile(self) -> bool {
+        matches!(self, EntityKind::EmberWisp | EntityKind::DuskWraith)
+    }
+
+    /// Damage dealt by a hostile creature that reaches the player.
+    pub fn attack_damage(self) -> f32 {
+        match self {
+            EntityKind::DuskWraith => 3.5,
+            _ => 3.0,
+        }
+    }
+
+    fn base_speed(self) -> f32 {
+        match self {
+            EntityKind::MeadowSheep => 1.35,
+            EntityKind::WoodlandDeer => 2.15,
+            EntityKind::ForestFox => 2.35,
+            EntityKind::Villager => 1.55,
+            EntityKind::SkySongbird => 5.2,
+            EntityKind::EmberWisp | EntityKind::StarlightWisp => 2.0,
+            EntityKind::DuskWraith => 2.7,
+        }
+    }
 }
+
+/// Most dusk wraiths that roam near the player at once.
+const MAX_WRAITHS: usize = 6;
+/// Daylight level below which wraiths may appear on the surface.
+const WRAITH_NIGHT: f32 = 0.22;
 
 #[derive(Clone, Copy, Debug)]
 pub struct EntityHit {
@@ -144,6 +182,14 @@ pub struct Entity {
     pub hurt_timer: f32,
     pub panic_timer: f32,
     pub death_timer: f32,
+    /// Villager link into the village economy: village center and citizen index.
+    pub citizen: Option<([i32; 3], u8)>,
+    /// Villagers stand still near `home` (sleeping or resting).
+    pub idle: bool,
+    /// A fox befriended by the player: follows them and fights hostiles.
+    pub tamed: bool,
+    /// Seconds until a companion may bite again.
+    pub attack_cd: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -184,6 +230,10 @@ pub struct EntityManager {
     village_spawn_cooldown: f32,
     seed: u64,
     stock: rustc_hash::FxHashMap<u64, AnimalCare>,
+    /// Current world daylight (0 = midnight, 1 = noon). Set by the frame loop.
+    pub daylight: f32,
+    /// Whether hostile creatures chase the player (off in Creative).
+    pub hostile_targeting: bool,
 }
 
 impl EntityManager {
@@ -195,6 +245,8 @@ impl EntityManager {
             village_spawn_cooldown: 0.0,
             seed,
             stock: rustc_hash::FxHashMap::default(),
+            daylight: 1.0,
+            hostile_targeting: true,
         }
     }
 
@@ -258,11 +310,26 @@ impl EntityManager {
         }
     }
 
-    pub fn hostile_in_reach(&self, player_feet: DVec3) -> Option<DVec3> {
+    /// Returns the position and damage of a hostile creature close enough to strike.
+    pub fn hostile_in_reach(&self, player_feet: DVec3) -> Option<(DVec3, f32)> {
         self.entities.iter().find(|e| {
-            e.hp > 0.0 && e.kind == EntityKind::EmberWisp
-                && (e.pos - (player_feet + DVec3::new(0.0, 0.7, 0.0))).length() < 1.45
-        }).map(|e| e.pos)
+            e.hp > 0.0 && e.death_timer <= 0.0 && match e.kind {
+                EntityKind::EmberWisp => (e.pos - (player_feet + DVec3::new(0.0, 0.7, 0.0))).length() < 1.45,
+                EntityKind::DuskWraith => {
+                    let dx = e.pos.x - player_feet.x;
+                    let dz = e.pos.z - player_feet.z;
+                    dx * dx + dz * dz < 1.25 * 1.25 && (e.pos.y - player_feet.y).abs() < 1.6
+                }
+                _ => false,
+            }
+        }).map(|e| (e.pos, e.kind.attack_damage()))
+    }
+
+    /// Counts living hostile creatures within `radius` of `pos`.
+    pub fn hostiles_near(&self, pos: DVec3, radius: f64) -> usize {
+        self.entities.iter().filter(|e| {
+            e.hp > 0.0 && e.death_timer <= 0.0 && e.kind.is_hostile() && (e.pos - pos).length() < radius
+        }).count()
     }
 
     pub fn constrain_player(
@@ -380,9 +447,8 @@ impl EntityManager {
                     let radius = if idx < 4 { 7.5 } else { 13.5 };
                     let sx = vc.x as f64 + ang.cos() * radius;
                     let sz = vc.z as f64 + ang.sin() * radius;
-                    if self.entities.iter().any(|e| e.kind == EntityKind::Villager
-                        && (e.home.x - sx).abs() < 0.5 && (e.home.z - sz).abs() < 0.5)
-                    {
+                    let tag = Some(([vc.x, vc.y, vc.z], idx as u8));
+                    if self.entities.iter().any(|e| e.kind == EntityKind::Villager && e.citizen == tag) {
                         continue;
                     }
                     let sy = find_entity_ground(world, blocks, sx.floor() as i32, sz.floor() as i32, vc.y, generate);
@@ -409,6 +475,10 @@ impl EntityManager {
                             hurt_timer: 0.0,
                             panic_timer: 0.0,
                             death_timer: 0.0,
+                            citizen: Some(([vc.x, vc.y, vc.z], idx as u8)),
+                            idle: false,
+                            tamed: false,
+                            attack_cd: 0.0,
                         });
                     }
                 }
@@ -450,6 +520,16 @@ impl EntityManager {
                 } else {
                     EntityKind::SkySongbird
                 }
+            }
+            DimensionId::Overworld if self.daylight < WRAITH_NIGHT
+                && r < 0.42
+                && dist >= 24.0
+                && self.entities.iter().filter(|e| e.kind == EntityKind::DuskWraith).count() < MAX_WRAITHS
+                && !world.nearby_village_centers(player_pos).iter().any(|vc| {
+                    (vc.x as f64 - sx).powi(2) + (vc.z as f64 - sz).powi(2) < 44.0 * 44.0
+                }) =>
+            {
+                EntityKind::DuskWraith
             }
             DimensionId::Overworld => {
                 let biome = world.generator().biome_at(ix, iz);
@@ -497,14 +577,7 @@ impl EntityManager {
         };
         let yaw = (self.rand01(227) * std::f64::consts::TAU) as f32;
         let variant = (self.rand01(229) * 4.0) as u8;
-        let speed = match kind {
-            EntityKind::MeadowSheep => 1.35,
-            EntityKind::WoodlandDeer => 2.15,
-            EntityKind::ForestFox => 2.35,
-            EntityKind::Villager => 1.55,
-            EntityKind::SkySongbird => 5.2,
-            EntityKind::EmberWisp | EntityKind::StarlightWisp => 2.0,
-        };
+        let speed = kind.base_speed();
         let id = self.next_id;
         let pos = DVec3::new(sx, spawn_y, sz);
         let state_timer = 1.5 + (self.rand01(233) * 4.0) as f32;
@@ -527,22 +600,110 @@ impl EntityManager {
             hurt_timer: 0.0,
             panic_timer: 0.0,
             death_timer: 0.0,
+            citizen: None,
+            idle: false,
+            tamed: false,
+            attack_cd: 0.0,
         });
         true
+    }
+
+    /// Points a villager's routine at `target` (x/z); `idle` makes it stand still there.
+    pub fn set_villager_goal(&mut self, village: [i32; 3], index: u8, target: DVec3, idle: bool) {
+        if let Some(e) = self.entities.iter_mut().find(|e| e.citizen == Some((village, index)) && e.hp > 0.0) {
+            e.home.x = target.x;
+            e.home.z = target.z;
+            e.idle = idle;
+        }
+    }
+
+    /// Spawns the city resident `tag` (city center, resident index) unless one is alive.
+    pub fn ensure_citizen(&mut self, tag: ([i32; 3], u8), pos: DVec3, variant: u8) {
+        if self.entities.iter().any(|e| e.kind == EntityKind::Villager && e.citizen == Some(tag)) {
+            return;
+        }
+        let id = self.summon(EntityKind::Villager, pos);
+        if let Some(e) = self.entities.iter_mut().find(|e| e.id == id) {
+            e.citizen = Some(tag);
+            e.variant = variant;
+        }
+    }
+
+    /// Befriends a fox. False if it is not a living, untamed fox or there are already eight.
+    pub fn tame(&mut self, id: u64) -> bool {
+        if self.entities.iter().filter(|e| e.tamed).count() >= 8 {
+            return false;
+        }
+        let Some(e) = self.entities.iter_mut().find(|e| e.id == id && e.kind == EntityKind::ForestFox && e.hp > 0.0 && !e.tamed) else {
+            return false;
+        };
+        e.tamed = true;
+        e.hp = e.max_hp;
+        e.panic_timer = 0.0;
+        true
+    }
+
+    pub fn companions(&self) -> Vec<[f64; 3]> {
+        self.entities.iter().filter(|e| e.tamed && e.hp > 0.0).map(|e| [e.pos.x, e.pos.y, e.pos.z]).collect()
+    }
+
+    pub fn restore_companions(&mut self, saved: &[[f64; 3]]) {
+        self.entities.retain(|e| !e.tamed);
+        for p in saved.iter().take(8) {
+            let id = self.summon(EntityKind::ForestFox, DVec3::new(p[0], p[1], p[2]));
+            if let Some(e) = self.entities.iter_mut().find(|e| e.id == id) {
+                e.tamed = true;
+            }
+        }
+    }
+
+    /// Steers companions toward the player or the nearest hostile. Returns bites to apply:
+    /// target id, direction and damage.
+    pub fn update_companions(&mut self, player_pos: DVec3, dt: f32) -> Vec<(u64, DVec3, f32)> {
+        let hostiles: Vec<(u64, DVec3)> = self.entities.iter()
+            .filter(|e| e.kind.is_hostile() && e.hp > 0.0 && e.death_timer <= 0.0)
+            .map(|e| (e.id, e.pos))
+            .collect();
+        let mut bites = Vec::new();
+        for e in self.entities.iter_mut().filter(|e| e.tamed && e.hp > 0.0 && e.death_timer <= 0.0) {
+            e.attack_cd = (e.attack_cd - dt).max(0.0);
+            let feet = player_pos - DVec3::new(0.0, 1.6, 0.0);
+            let target = hostiles.iter()
+                .filter(|(_, p)| (*p - e.pos).length() < 12.0 && (*p - feet).length() < 22.0)
+                .min_by(|a, b| (a.1 - e.pos).length().total_cmp(&(b.1 - e.pos).length()));
+            match target {
+                Some(&(id, p)) => {
+                    let to = p - e.pos;
+                    e.home = p;
+                    e.idle = false;
+                    e.moving = true;
+                    e.yaw = to.z.atan2(to.x) as f32;
+                    e.state_timer = e.state_timer.min(0.4);
+                    if to.length() < 1.5 && e.attack_cd <= 0.0 {
+                        e.attack_cd = 0.9;
+                        bites.push((id, to.normalized(), 5.0));
+                    }
+                }
+                None => {
+                    let to = feet - e.pos;
+                    if to.length() > 28.0 {
+                        // Lost companions catch up.
+                        e.pos = feet + DVec3::new(1.2, 0.2, 1.2);
+                        e.vel = DVec3::default();
+                    }
+                    e.home = feet;
+                    e.idle = to.length() < 3.0;
+                }
+            }
+        }
+        bites
     }
 
     pub fn summon(&mut self, kind: EntityKind, pos: DVec3) -> u64 {
         let yaw = (self.rand01(307) * std::f64::consts::TAU) as f32;
         let variant = (self.rand01(311) * 4.0) as u8;
         let id = self.next_id;
-        let speed = match kind {
-            EntityKind::MeadowSheep => 1.35,
-            EntityKind::WoodlandDeer => 2.15,
-            EntityKind::ForestFox => 2.35,
-            EntityKind::Villager => 1.55,
-            EntityKind::SkySongbird => 5.2,
-            EntityKind::EmberWisp | EntityKind::StarlightWisp => 2.0,
-        };
+        let speed = kind.base_speed();
         let max_hp = kind.max_hp();
         self.entities.push(Entity {
             id,
@@ -562,6 +723,10 @@ impl EntityManager {
             hurt_timer: 0.0,
             panic_timer: 0.0,
             death_timer: 0.0,
+            citizen: None,
+            idle: false,
+            tamed: false,
+            attack_cd: 0.0,
         });
         id
     }
@@ -701,10 +866,13 @@ impl EntityManager {
         let dt_f = dt.clamp(0.001, 0.05) as f32;
 
         // Despawn distant entities past 115m or completed death animation
+        let day = self.daylight > 0.40;
         self.entities.retain(|e| {
             let dx = e.pos.x - player_pos.x;
             let dz = e.pos.z - player_pos.z;
-            (self.stock.contains_key(&e.id) || dx * dx + dz * dz < 115.0 * 115.0) && e.death_timer < 0.55
+            let d2 = dx * dx + dz * dz;
+            let wraith_faded = e.kind == EntityKind::DuskWraith && day && d2 > 40.0 * 40.0;
+            (e.tamed || self.stock.contains_key(&e.id) || d2 < 115.0 * 115.0) && e.death_timer < 0.55 && !wraith_faded
         });
         self.stock.retain(|id, _| self.entities.iter().any(|e| e.id == *id && e.hp > 0.0));
 
@@ -769,6 +937,20 @@ impl EntityManager {
             e.state_timer -= dt_f;
             e.wing_phase += dt_f * 11.5;
 
+            if e.kind == EntityKind::DuskWraith && day {
+                // Sunlight burns wraiths standing under the open sky.
+                let exposed = e.pos.y + 0.5 >= world.generator().surface_height(e.pos.x.floor() as i32, e.pos.z.floor() as i32) as f64;
+                if exposed {
+                    e.hp = (e.hp - dt_f * 3.2).max(0.0);
+                    e.hurt_timer = e.hurt_timer.max(0.18);
+                    if e.hp <= 0.0 {
+                        e.death_timer = 0.001;
+                        i += 1;
+                        continue;
+                    }
+                }
+            }
+
             if e.state_timer <= 0.0 {
                 let h = hash64(seed_val ^ (e.pos.x.to_bits().wrapping_mul(17)));
                 let roll = ((h >> 11) & 0xFF) as f32 / 255.0;
@@ -779,14 +961,18 @@ impl EntityManager {
                         e.yaw += (roll - 0.5) * 1.8;
                     }
                     _ => {
-                        e.moving = e.panic_timer > 0.0 || roll > 0.35;
-                        e.state_timer = 1.6 + roll * 3.5;
+                        let to_home_x = e.home.x - e.pos.x;
+                        let to_home_z = e.home.z - e.pos.z;
+                        let home_d2 = to_home_x * to_home_x + to_home_z * to_home_z;
+                        // Villagers follow their routine closely; wildlife roams widely.
+                        let leash = if e.kind == EntityKind::Villager || e.tamed { 3.5 } else { 24.0 };
+                        e.moving = e.panic_timer > 0.0 || roll > 0.35 || home_d2 > leash * leash;
+                        if e.idle && e.panic_timer <= 0.0 && home_d2 <= leash * leash {
+                            e.moving = false;
+                        }
+                        e.state_timer = if home_d2 > leash * leash { 0.8 } else { 1.6 + roll * 3.5 };
                         if e.moving {
-                            let to_home_x = e.home.x - e.pos.x;
-                            let to_home_z = e.home.z - e.pos.z;
-                            if e.panic_timer <= 0.0
-                                && to_home_x * to_home_x + to_home_z * to_home_z > 24.0 * 24.0
-                            {
+                            if e.panic_timer <= 0.0 && home_d2 > leash * leash {
                                 e.yaw = (to_home_z as f32).atan2(to_home_x as f32);
                             } else {
                                 e.yaw += (roll - 0.5) * 2.4;
@@ -832,18 +1018,32 @@ impl EntityManager {
                 }
             }
 
+            let hunting = self.hostile_targeting && match e.kind {
+                EntityKind::EmberWisp => (player_pos - e.pos).length() < 14.0,
+                EntityKind::DuskWraith => (player_pos - e.pos).length() < 26.0 && e.panic_timer < 2.6,
+                _ => false,
+            };
+            if hunting {
+                e.moving = true;
+                let to_player = player_pos - e.pos;
+                e.yaw = to_player.z.atan2(to_player.x) as f32;
+            }
             if e.moving {
-                if e.kind == EntityKind::EmberWisp && (player_pos - e.pos).length() < 14.0 {
-                    let to_player = player_pos - e.pos;
-                    e.yaw = to_player.z.atan2(to_player.x) as f32;
-                }
-                let cur_speed = if e.panic_timer > 0.0 {
+                let cur_speed = if hunting {
+                    e.speed * if e.kind == EntityKind::DuskWraith { 1.15 } else { 1.0 }
+                } else if e.panic_timer > 0.0 {
                     e.speed * 1.85
                 } else if domesticated {
                     e.speed * 0.72
                 } else {
                     e.speed
                 };
+                let close = hunting && e.kind == EntityKind::DuskWraith && {
+                    let dx = player_pos.x - e.pos.x;
+                    let dz = player_pos.z - e.pos.z;
+                    dx * dx + dz * dz < 0.9 * 0.9
+                };
+                let cur_speed = if close { 0.0 } else { cur_speed };
                 let dir_x = (e.yaw as f64).cos();
                 let dir_z = (e.yaw as f64).sin();
                 let nx = e.pos.x + dir_x * (cur_speed as f64) * dt;
@@ -862,7 +1062,7 @@ impl EntityManager {
                         e.pos.x = nx;
                         e.pos.z = nz;
                         let hover = e.home.y + (e.wing_phase * 0.25).sin() as f64 * 0.85;
-                        let height = if e.kind == EntityKind::EmberWisp && (player_pos - e.pos).length() < 14.0 {
+                        let height = if hunting {
                             player_pos.y - 0.65
                         } else { hover };
                         e.pos.y += (height - e.pos.y) * (dt * 3.0).min(1.0);
@@ -1067,6 +1267,98 @@ fn emit_part_fx(
     }
 }
 
+/// A thin box from `a` to `b` (arrows, fishing line, bobber).
+pub fn emit_segment(a: DVec3, b: DVec3, thickness: f32, color: [f32; 4], verts: &mut Vec<EntityVertex>, indices: &mut Vec<u32>) {
+    let d = b - a;
+    let len = d.length() as f32;
+    if len < 1e-4 {
+        return;
+    }
+    let yaw = (d.z as f32).atan2(d.x as f32);
+    let horiz = ((d.x * d.x + d.z * d.z).sqrt()) as f32;
+    let pitch = (d.y as f32).atan2(horiz);
+    emit_part_fx(
+        verts, indices,
+        [a.x as f32, a.y as f32, a.z as f32], yaw,
+        [0.0, 0.0, 0.0], [len * 0.5, 0.0, 0.0], [len, thickness, thickness],
+        pitch, 0.0, 0.0, color,
+    );
+}
+
+/// Pose of the player's own voxel avatar, drawn in third-person and photo views.
+#[derive(Clone, Copy, Debug)]
+pub struct AvatarPose {
+    pub feet: DVec3,
+    pub yaw: f32,
+    pub head_pitch: f32,
+    pub walk_phase: f32,
+    pub walk_amount: f32,
+    /// `0` at rest, rising to `1` through an attack or use swing.
+    pub swing: f32,
+    pub sneaking: bool,
+    /// Linear tint of the held item, if any.
+    pub held: Option<[f32; 3]>,
+    pub held_is_block: bool,
+    /// Linear tint of worn armor, if any.
+    pub armor: Option<[f32; 3]>,
+}
+
+pub fn emit_player_avatar(pose: &AvatarPose, verts: &mut Vec<EntityVertex>, indices: &mut Vec<u32>) {
+    let o = [
+        pose.feet.x as f32,
+        pose.feet.y as f32 - if pose.sneaking { 0.12 } else { 0.0 },
+        pose.feet.z as f32,
+    ];
+    let yaw = pose.yaw;
+    let stride = pose.walk_phase.sin() * 0.62 * pose.walk_amount;
+    let attack = (pose.swing * std::f32::consts::PI).sin();
+    let tunic = [0.10, 0.32, 0.31, 0.0];
+    let sleeve = [0.09, 0.27, 0.27, 0.0];
+    let skin = [0.80, 0.56, 0.42, 0.0];
+    let pants = [0.20, 0.18, 0.24, 0.0];
+    let boots = [0.28, 0.17, 0.09, 0.0];
+    let hair = [0.26, 0.15, 0.08, 0.0];
+    let belt = [0.82, 0.58, 0.22, 0.0];
+    let mut part = |pivot: [f32; 3], offset: [f32; 3], size: [f32; 3], pitch: f32, color: [f32; 4]| {
+        emit_part_fx(verts, indices, o, yaw, pivot, offset, size, pitch, 0.0, 0.0, color);
+    };
+    let lean = if pose.sneaking { 0.28 } else { 0.0 };
+    for (side, leg_swing) in [(-0.13_f32, stride), (0.13, -stride)] {
+        part([0.0, 0.72, side], [0.0, -0.30, 0.0], [0.22, 0.60, 0.22], leg_swing - lean * 0.3, pants);
+        part([0.0, 0.72, side], [0.02, -0.64, 0.0], [0.26, 0.16, 0.24], leg_swing - lean * 0.3, boots);
+    }
+    part([0.0, 0.72, 0.0], [0.0, 0.33, 0.0], [0.26, 0.66, 0.50], -lean, tunic);
+    part([0.0, 0.72, 0.0], [0.0, 0.06, 0.0], [0.28, 0.08, 0.52], -lean, belt);
+    if let Some([r, g, b]) = pose.armor {
+        part([0.0, 0.72, 0.0], [0.0, 0.38, 0.0], [0.31, 0.50, 0.55], -lean, [r, g, b, 0.0]);
+    }
+    let shoulder = [0.0, 1.34, 0.0];
+    // Left arm swings opposite the legs; the right arm also swings for attacks.
+    part([shoulder[0], shoulder[1], -0.36], [0.0, -0.28, 0.0], [0.20, 0.64, 0.20], -stride * 0.8, sleeve);
+    part([shoulder[0], shoulder[1], -0.36], [0.0, -0.58, 0.0], [0.19, 0.08, 0.19], -stride * 0.8, skin);
+    let right = stride * 0.8 + attack * 1.45 + if pose.held.is_some() { 0.32 } else { 0.0 };
+    part([shoulder[0], shoulder[1], 0.36], [0.0, -0.28, 0.0], [0.20, 0.64, 0.20], right, sleeve);
+    part([shoulder[0], shoulder[1], 0.36], [0.0, -0.58, 0.0], [0.19, 0.08, 0.19], right, skin);
+    if let Some([r, g, b]) = pose.held {
+        let color = [r, g, b, 0.0];
+        if pose.held_is_block {
+            part([shoulder[0], shoulder[1], 0.36], [0.12, -0.70, 0.0], [0.24, 0.24, 0.24], right, color);
+        } else {
+            part([shoulder[0], shoulder[1], 0.36], [0.22, -0.66, 0.0], [0.46, 0.07, 0.07], right, [0.36, 0.22, 0.12, 0.0]);
+            part([shoulder[0], shoulder[1], 0.36], [0.42, -0.66, 0.0], [0.16, 0.20, 0.08], right, color);
+        }
+    }
+    let head = [0.0, 1.60, 0.0];
+    let look = pose.head_pitch.clamp(-1.2, 1.2);
+    part(head, [0.0, 0.0, 0.0], [0.44, 0.44, 0.44], look, skin);
+    part(head, [-0.03, 0.19, 0.0], [0.48, 0.12, 0.48], look, hair);
+    part(head, [-0.17, 0.02, 0.0], [0.14, 0.36, 0.48], look, hair);
+    for side in [-0.10_f32, 0.10] {
+        part(head, [0.225, 0.03, side], [0.02, 0.07, 0.07], look, [0.08, 0.10, 0.16, 0.0]);
+    }
+    part(head, [0.10, -0.25, 0.0], [0.30, 0.10, 0.50], 0.0, belt);
+}
+
 fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Vec<u32>) {
     let hurt_flash = (e.hurt_timer / 0.35).clamp(0.0, 1.0);
     let death_roll = if e.death_timer > 0.0 {
@@ -1160,6 +1452,10 @@ fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Ve
             emit(verts, indices, o, yaw, [0.42, 0.50, 0.0], [0.0, 0.0, 0.0], [0.28, 0.24, 0.28], 0.0, fur);
             emit(verts, indices, o, yaw, [-0.48, 0.42, 0.0], [0.0, 0.0, 0.0], [0.38, 0.18, 0.18], 0.22, fur);
             emit(verts, indices, o, yaw, [-0.70, 0.47, 0.0], [0.0, 0.0, 0.0], [0.14, 0.16, 0.16], 0.22, white);
+            if e.tamed {
+                // A red scarf marks a companion.
+                emit(verts, indices, o, yaw, [0.30, 0.46, 0.0], [0.0, 0.0, 0.0], [0.09, 0.30, 0.32], 0.0, [0.86, 0.14, 0.16, 0.0]);
+            }
         }
         EntityKind::SkySongbird => {
             let plumage = match e.variant {
@@ -1176,13 +1472,22 @@ fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Ve
             emit(verts, indices, o, yaw, [0.0, 0.20, 0.22], [0.0, 0.0, 0.14], [0.24, 0.05, 0.32], -flap, plumage);
         }
         EntityKind::Villager => {
+            // Variants 3–5 dress city folk: office suit, work overalls, garrison uniform.
             let robe = match e.variant {
                 0 => [0.54, 0.30, 0.20, 0.0],
                 1 => [0.20, 0.48, 0.42, 0.0],
+                3 => [0.12, 0.16, 0.26, 0.0],
+                4 => [0.86, 0.46, 0.12, 0.0],
+                5 => [0.30, 0.36, 0.20, 0.0],
                 _ => [0.46, 0.34, 0.58, 0.0],
             };
             let skin = [0.84, 0.66, 0.52, 0.0];
-            let hat = [0.76, 0.62, 0.34, 0.0];
+            let hat = match e.variant {
+                3 => [0.10, 0.08, 0.07, 0.0],
+                4 => [0.96, 0.80, 0.16, 0.0],
+                5 => [0.22, 0.27, 0.15, 0.0],
+                _ => [0.76, 0.62, 0.34, 0.0],
+            };
             emit(verts, indices, o, yaw, [0.0, 0.68, -0.11], [0.0, -0.34, 0.0], [0.20, 0.68, 0.20], swing, [0.28, 0.22, 0.18, 0.0]);
             emit(verts, indices, o, yaw, [0.0, 0.68, 0.11], [0.0, -0.34, 0.0], [0.20, 0.68, 0.20], -swing, [0.28, 0.22, 0.18, 0.0]);
             emit(verts, indices, o, yaw, [0.0, 1.05, 0.0], [0.0, 0.0, 0.0], [0.28, 0.74, 0.44], 0.0, robe);
@@ -1201,6 +1506,24 @@ fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Ve
             emit(verts, indices, o, orbit, [0.0, 0.35, 0.0], [0.0, 0.0, 0.0], [0.36, 0.36, 0.36], 0.25, core_col);
             emit(verts, indices, o, -orbit * 1.4, [0.32, 0.42, 0.0], [0.0, 0.0, 0.0], [0.14, 0.14, 0.14], 0.0, core_col);
             emit(verts, indices, o, -orbit * 1.4, [-0.32, 0.28, 0.0], [0.0, 0.0, 0.0], [0.14, 0.14, 0.14], 0.0, core_col);
+        }
+        EntityKind::DuskWraith => {
+            // Gaunt shadow figure in a tattered cloak with ember eyes and reaching arms.
+            let cloak = [0.06, 0.055, 0.09, 0.0];
+            let shade = [0.11, 0.10, 0.16, 0.0];
+            let tatter = [0.16, 0.13, 0.24, 0.0];
+            let eyes = [1.0, 0.50, 0.92, 4.5];
+            let reach = -1.25 + (e.walk_phase * 0.5).sin() * 0.12;
+            emit(verts, indices, o, yaw, [0.0, 0.78, -0.12], [0.0, -0.36, 0.0], [0.18, 0.76, 0.18], swing, shade);
+            emit(verts, indices, o, yaw, [0.0, 0.78, 0.12], [0.0, -0.36, 0.0], [0.18, 0.76, 0.18], -swing, shade);
+            emit(verts, indices, o, yaw, [0.0, 1.16, 0.0], [0.0, 0.0, 0.0], [0.30, 0.78, 0.48], 0.0, cloak);
+            emit(verts, indices, o, yaw, [-0.02, 0.70, 0.0], [0.0, 0.0, 0.0], [0.34, 0.30, 0.52], 0.0, tatter);
+            emit(verts, indices, o, yaw, [0.0, 1.46, -0.31], [0.0, -0.32, 0.0], [0.14, 0.66, 0.14], reach + swing * 0.2, shade);
+            emit(verts, indices, o, yaw, [0.0, 1.46, 0.31], [0.0, -0.32, 0.0], [0.14, 0.66, 0.14], reach - swing * 0.2, shade);
+            emit(verts, indices, o, yaw, [0.0, 1.76, 0.0], [0.0, 0.0, 0.0], [0.40, 0.42, 0.40], 0.0, cloak);
+            emit(verts, indices, o, yaw, [0.02, 1.86, 0.0], [0.0, 0.0, 0.0], [0.46, 0.16, 0.46], 0.0, tatter);
+            emit(verts, indices, o, yaw, [0.205, 1.76, -0.09], [0.0, 0.0, 0.0], [0.02, 0.06, 0.08], 0.0, eyes);
+            emit(verts, indices, o, yaw, [0.205, 1.76, 0.09], [0.0, 0.0, 0.0], [0.02, 0.06, 0.08], 0.0, eyes);
         }
     }
 }

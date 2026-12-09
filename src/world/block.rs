@@ -108,7 +108,45 @@ pub mod block_id {
     pub const SUNGRAIN_SEEDLING: BlockId = 97;
     pub const SUNGRAIN_GREEN: BlockId = 98;
     pub const SUNGRAIN_RIPE: BlockId = 99;
-    pub const BLOCK_COUNT: usize = 100;
+    // Survival crafting stations and furnishings (100..=103)
+    pub const WORKBENCH: BlockId = 100;
+    pub const KILN: BlockId = 101;
+    pub const BEDROLL: BlockId = 102;
+    pub const WOOL: BlockId = 103;
+    // Adventure blocks (104..=106)
+    pub const TREASURE_CHEST: BlockId = 104;
+    pub const CRATE: BlockId = 105;
+    pub const BRICKS: BlockId = 106;
+    pub const SPRING_PAD: BlockId = 107;
+    pub const BLAST_BARREL: BlockId = 108;
+    pub const CONCRETE: BlockId = 109;
+    pub const ASPHALT: BlockId = 110;
+    pub const ROAD_MARKING: BlockId = 111;
+    pub const STEEL_FRAME: BlockId = 112;
+    pub const CURTAIN_WALL: BlockId = 113;
+    pub const LIT_WINDOW: BlockId = 114;
+    pub const NEON_SIGN: BlockId = 115;
+    pub const SOLAR_PANEL: BlockId = 116;
+    pub const SERVER_RACK: BlockId = 117;
+    pub const MACHINE_BLOCK: BlockId = 118;
+    pub const SCAFFOLD: BlockId = 119;
+    // Homesteading and resonance circuits (120..=133)
+    pub const STORAGE_BOX: BlockId = 120;
+    pub const DOOR_CLOSED: BlockId = 121;
+    pub const DOOR_OPEN: BlockId = 122;
+    pub const LADDER: BlockId = 123;
+    pub const LEVER_OFF: BlockId = 124;
+    pub const LEVER_ON: BlockId = 125;
+    pub const WIRE_OFF: BlockId = 126;
+    pub const WIRE_ON: BlockId = 127;
+    pub const PLATE_OFF: BlockId = 128;
+    pub const PLATE_ON: BlockId = 129;
+    pub const LAMP_OFF: BlockId = 130;
+    pub const LAMP_ON: BlockId = 131;
+    pub const HERB_CAULDRON: BlockId = 132;
+    pub const INSCRIPTION_TABLE: BlockId = 133;
+    pub const BOOKSHELF: BlockId = 134;
+    pub const BLOCK_COUNT: usize = 135;
 }
 
 pub mod tex_layer {
@@ -143,7 +181,47 @@ pub mod tex_layer {
     pub const RIFT_PORTAL: u16 = 88;
     pub const AETHER_PORTAL: u16 = 89;
     pub const LAVA: u16 = 90;
-    pub const TEXTURE_LAYER_COUNT: u32 = 91;
+    pub const WORKBENCH_TOP: u16 = 91;
+    pub const WORKBENCH_SIDE: u16 = 92;
+    pub const KILN_TOP: u16 = 93;
+    pub const KILN_SIDE: u16 = 94;
+    pub const BEDROLL_TOP: u16 = 95;
+    pub const BEDROLL_SIDE: u16 = 96;
+    pub const WOOL_FIBER: u16 = 97;
+    pub const CHEST_TOP: u16 = 98;
+    pub const CHEST_SIDE: u16 = 99;
+    pub const CRATE_SIDE: u16 = 100;
+    pub const BRICKS: u16 = 101;
+    pub const SPRING_TOP: u16 = 102;
+    pub const SPRING_SIDE: u16 = 103;
+    pub const BARREL_TOP: u16 = 104;
+    pub const BARREL_SIDE: u16 = 105;
+    pub const CONCRETE: u16 = 106;
+    pub const ASPHALT: u16 = 107;
+    pub const ROAD_MARKING: u16 = 108;
+    pub const STEEL_FRAME: u16 = 109;
+    pub const CURTAIN_WALL: u16 = 110;
+    pub const LIT_WINDOW: u16 = 111;
+    pub const NEON_SIGN: u16 = 112;
+    pub const SOLAR_PANEL: u16 = 113;
+    pub const SERVER_RACK: u16 = 114;
+    pub const MACHINE_SIDE: u16 = 115;
+    pub const SCAFFOLD: u16 = 116;
+    pub const STORAGE_TOP: u16 = 117;
+    pub const STORAGE_SIDE: u16 = 118;
+    pub const DOOR: u16 = 119;
+    pub const LADDER: u16 = 120;
+    pub const LEVER_HANDLE: u16 = 121;
+    pub const WIRE_OFF: u16 = 122;
+    pub const WIRE_ON: u16 = 123;
+    pub const LAMP_OFF: u16 = 124;
+    pub const LAMP_ON: u16 = 125;
+    pub const CAULDRON_TOP: u16 = 126;
+    pub const CAULDRON_SIDE: u16 = 127;
+    pub const INSCRIBE_TOP: u16 = 128;
+    pub const INSCRIBE_SIDE: u16 = 129;
+    pub const BOOKSHELF: u16 = 130;
+    pub const TEXTURE_LAYER_COUNT: u32 = 131;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +302,44 @@ pub const fn is_flora(id: BlockId) -> bool {
     (id >= block_id::TALL_GRASS && id <= block_id::PETAL_CARPET) || is_sungrain(id)
 }
 
+/// Blocks drawn as small boxes instead of full cubes (doors, ladders, circuit parts).
+#[inline]
+pub const fn is_shaped(id: BlockId) -> bool {
+    id >= block_id::DOOR_CLOSED && id <= block_id::PLATE_ON
+}
+
+/// Parts of a resonance circuit: they carry, emit or react to a signal.
+#[inline]
+pub const fn is_circuit(id: BlockId) -> bool {
+    matches!(
+        id,
+        block_id::LEVER_OFF
+            | block_id::LEVER_ON
+            | block_id::WIRE_OFF
+            | block_id::WIRE_ON
+            | block_id::PLATE_OFF
+            | block_id::PLATE_ON
+            | block_id::LAMP_OFF
+            | block_id::LAMP_ON
+            | block_id::DOOR_CLOSED
+            | block_id::DOOR_OPEN
+            | block_id::BLAST_BARREL
+    )
+}
+
+/// The item a block state stands for (lit, open or powered variants map to their base).
+#[inline]
+pub const fn base_state(id: BlockId) -> BlockId {
+    match id {
+        block_id::DOOR_OPEN => block_id::DOOR_CLOSED,
+        block_id::LEVER_ON => block_id::LEVER_OFF,
+        block_id::WIRE_ON => block_id::WIRE_OFF,
+        block_id::PLATE_ON => block_id::PLATE_OFF,
+        block_id::LAMP_ON => block_id::LAMP_OFF,
+        other => other,
+    }
+}
+
 pub const fn is_sungrain(id: BlockId) -> bool {
     id >= block_id::SUNGRAIN_SEEDLING && id <= block_id::SUNGRAIN_RIPE
 }
@@ -252,11 +368,24 @@ pub const fn is_water_or_waterlogged(id: BlockId) -> bool {
 
 #[inline]
 pub const fn needs_support(id: BlockId) -> bool {
-    is_flora(id) || id == block_id::CACTUS
+    is_flora(id)
+        || id == block_id::CACTUS
+        || matches!(
+            id,
+            block_id::LEVER_OFF | block_id::LEVER_ON | block_id::WIRE_OFF | block_id::WIRE_ON | block_id::PLATE_OFF | block_id::PLATE_ON
+        )
 }
 
 pub fn has_valid_ground_support(id: BlockId, below: BlockId) -> bool {
     match id {
+        block_id::LEVER_OFF
+        | block_id::LEVER_ON
+        | block_id::WIRE_OFF
+        | block_id::WIRE_ON
+        | block_id::PLATE_OFF
+        | block_id::PLATE_ON => {
+            below != block_id::AIR && !is_flora(below) && !is_shaped(below) && !is_fluid(below) && !is_bucket(below)
+        }
         block_id::SUNGRAIN_SEEDLING..=block_id::SUNGRAIN_RIPE => below == block_id::GARDEN_SOIL,
         block_id::TALL_GRASS
         | block_id::WILDFLOWER_GOLD
@@ -377,6 +506,7 @@ pub const fn is_placeable(id: BlockId) -> bool {
         && id != block_id::GARDEN_SOIL
         && !is_sungrain(id)
         && !is_fluid(id)
+        && base_state(id) == id
         && (id as usize) < block_id::BLOCK_COUNT
 }
 
@@ -2013,6 +2143,168 @@ impl BlockRegistry {
                 ..blocks[TALL_GRASS as usize].clone()
             });
         }
+        let plank = blocks[OAK_PLANKS as usize].clone();
+        blocks.push(BlockDefinition {
+            id: WORKBENCH, name: "workbench", display_ko: "작업대", display_en: "Workbench",
+            category: BlockCategory::Building,
+            top_layer: WORKBENCH_TOP, side_layer: WORKBENCH_SIDE, bottom_layer: OAK_PLANKS as u16,
+            swatch_rgb: [168, 118, 70],
+            ..plank.clone()
+        });
+        blocks.push(BlockDefinition {
+            id: KILN, name: "kiln", display_ko: "화덕", display_en: "Kiln",
+            category: BlockCategory::Building,
+            roughness: 0.82, metallic: 0.02, specular: 0.30, emission: 2.4, light_level: 13,
+            top_layer: KILN_TOP, side_layer: KILN_SIDE, bottom_layer: COBBLESTONE as u16,
+            swatch_rgb: [126, 112, 104],
+            ..blocks[COBBLESTONE as usize].clone()
+        });
+        blocks.push(BlockDefinition {
+            id: BEDROLL, name: "bedroll", display_ko: "잠자리", display_en: "Bedroll",
+            category: BlockCategory::Decorative,
+            roughness: 0.94, specular: 0.10,
+            top_layer: BEDROLL_TOP, side_layer: BEDROLL_SIDE, bottom_layer: OAK_PLANKS as u16,
+            swatch_rgb: [184, 72, 64],
+            ..plank.clone()
+        });
+        blocks.push(BlockDefinition {
+            id: WOOL, name: "wool", display_ko: "양털 블록", display_en: "Wool",
+            category: BlockCategory::Decorative,
+            roughness: 0.97, specular: 0.08,
+            top_layer: WOOL_FIBER, side_layer: WOOL_FIBER, bottom_layer: WOOL_FIBER,
+            swatch_rgb: [236, 226, 206],
+            ..plank.clone()
+        });
+        blocks.push(BlockDefinition {
+            id: TREASURE_CHEST, name: "treasure_chest", display_ko: "보물 상자", display_en: "Treasure Chest",
+            category: BlockCategory::Decorative,
+            metallic: 0.18, specular: 0.45,
+            top_layer: CHEST_TOP, side_layer: CHEST_SIDE, bottom_layer: OAK_PLANKS as u16,
+            swatch_rgb: [196, 138, 56],
+            ..plank.clone()
+        });
+        blocks.push(BlockDefinition {
+            id: CRATE, name: "crate", display_ko: "나무 상자", display_en: "Crate",
+            category: BlockCategory::Building,
+            top_layer: CRATE_SIDE, side_layer: CRATE_SIDE, bottom_layer: CRATE_SIDE,
+            swatch_rgb: [150, 104, 60],
+            ..plank
+        });
+        blocks.push(BlockDefinition {
+            id: block_id::BRICKS, name: "bricks", display_ko: "벽돌", display_en: "Bricks",
+            category: BlockCategory::Building,
+            top_layer: tex_layer::BRICKS, side_layer: tex_layer::BRICKS, bottom_layer: tex_layer::BRICKS,
+            swatch_rgb: [168, 84, 64],
+            ..blocks[COBBLESTONE as usize].clone()
+        });
+        let wood = blocks[OAK_PLANKS as usize].clone();
+        blocks.push(BlockDefinition {
+            id: SPRING_PAD, name: "spring_pad", display_ko: "탄성 발판", display_en: "Spring Pad",
+            category: BlockCategory::Decorative,
+            top_layer: tex_layer::SPRING_TOP, side_layer: tex_layer::SPRING_SIDE, bottom_layer: OAK_PLANKS as u16,
+            swatch_rgb: [70, 196, 178],
+            ..wood.clone()
+        });
+        blocks.push(BlockDefinition {
+            id: BLAST_BARREL, name: "blast_barrel", display_ko: "폭약 통", display_en: "Blast Barrel",
+            category: BlockCategory::Decorative,
+            top_layer: tex_layer::BARREL_TOP, side_layer: tex_layer::BARREL_SIDE, bottom_layer: tex_layer::BARREL_TOP,
+            swatch_rgb: [178, 64, 48],
+            ..wood
+        });
+        let stone = blocks[COBBLESTONE as usize].clone();
+        let city = |id: BlockId, name: &'static str, ko: &'static str, en: &'static str, top: u16, side: u16,
+                    rgb: [u8; 3], rough: f32, metal: f32, emission: f32, light: u8| BlockDefinition {
+            id, name, display_ko: ko, display_en: en, category: BlockCategory::Building,
+            top_layer: top, side_layer: side, bottom_layer: if top == tex_layer::SOLAR_PANEL { tex_layer::STEEL_FRAME } else { top },
+            swatch_rgb: rgb, roughness: rough, metallic: metal, specular: if metal > 0.5 { 0.9 } else { 0.5 },
+            emission, light_level: light,
+            ..stone.clone()
+        };
+        blocks.push(city(block_id::CONCRETE, "concrete", "콘크리트", "Concrete", tex_layer::CONCRETE, tex_layer::CONCRETE,
+            [176, 176, 170], 0.85, 0.0, 0.0, 0));
+        blocks.push(city(block_id::ASPHALT, "asphalt", "아스팔트", "Asphalt", tex_layer::ASPHALT, tex_layer::ASPHALT,
+            [52, 54, 58], 0.9, 0.0, 0.0, 0));
+        blocks.push(city(block_id::ROAD_MARKING, "road_marking", "차선 아스팔트", "Lane Asphalt", tex_layer::ROAD_MARKING, tex_layer::ASPHALT,
+            [70, 68, 56], 0.85, 0.0, 0.0, 0));
+        blocks.push(city(block_id::STEEL_FRAME, "steel_frame", "강철 골조", "Steel Frame", tex_layer::STEEL_FRAME, tex_layer::STEEL_FRAME,
+            [118, 126, 136], 0.38, 0.85, 0.0, 0));
+        blocks.push(city(block_id::CURTAIN_WALL, "curtain_wall", "유리 외벽", "Curtain Wall", tex_layer::CURTAIN_WALL, tex_layer::CURTAIN_WALL,
+            [92, 140, 176], 0.08, 0.7, 0.0, 0));
+        blocks.push(city(block_id::LIT_WINDOW, "lit_window", "불 켜진 창", "Lit Window", tex_layer::LIT_WINDOW, tex_layer::LIT_WINDOW,
+            [236, 206, 140], 0.2, 0.1, 1.6, 0));
+        blocks.push(city(block_id::NEON_SIGN, "neon_sign", "네온 간판", "Neon Sign", tex_layer::NEON_SIGN, tex_layer::NEON_SIGN,
+            [236, 82, 176], 0.3, 0.0, 5.0, 10));
+        blocks.push(city(block_id::SOLAR_PANEL, "solar_panel", "태양광 패널", "Solar Panel", tex_layer::SOLAR_PANEL, tex_layer::STEEL_FRAME,
+            [38, 58, 108], 0.12, 0.6, 0.0, 0));
+        blocks.push(city(block_id::SERVER_RACK, "server_rack", "서버 랙", "Server Rack", tex_layer::STEEL_FRAME, tex_layer::SERVER_RACK,
+            [40, 44, 52], 0.3, 0.7, 2.0, 4));
+        blocks.push(city(block_id::MACHINE_BLOCK, "machine_block", "공장 기계", "Factory Machine", tex_layer::STEEL_FRAME, tex_layer::MACHINE_SIDE,
+            [196, 150, 54], 0.45, 0.7, 0.0, 0));
+        blocks.push(city(block_id::SCAFFOLD, "scaffold", "공사 비계", "Scaffold", tex_layer::SCAFFOLD, tex_layer::SCAFFOLD,
+            [214, 170, 60], 0.6, 0.5, 0.0, 0));
+        // Homesteading furniture and resonance-circuit parts.
+        let plank = blocks[OAK_PLANKS as usize].clone();
+        let stone = blocks[COBBLESTONE as usize].clone();
+        let shaped = |id: BlockId, name: &'static str, ko: &'static str, en: &'static str, layer: u16, rgb: [u8; 3],
+                      collidable: bool, emission: f32, light: u8| BlockDefinition {
+            id, name, display_ko: ko, display_en: en, category: BlockCategory::Decorative,
+            solid: collidable, opaque: false, collidable,
+            top_layer: layer, side_layer: layer, bottom_layer: layer,
+            swatch_rgb: rgb, emission, light_level: light,
+            ..plank.clone()
+        };
+        blocks.push(BlockDefinition {
+            id: block_id::STORAGE_BOX, name: "storage_box", display_ko: "보관함", display_en: "Storage Box",
+            category: BlockCategory::Decorative,
+            top_layer: tex_layer::STORAGE_TOP, side_layer: tex_layer::STORAGE_SIDE, bottom_layer: tex_layer::STORAGE_TOP,
+            swatch_rgb: [168, 116, 62],
+            ..plank.clone()
+        });
+        blocks.push(shaped(block_id::DOOR_CLOSED, "door", "나무 문", "Wooden Door", tex_layer::DOOR, [150, 100, 58], true, 0.0, 0));
+        blocks.push(shaped(block_id::DOOR_OPEN, "door_open", "열린 나무 문", "Open Wooden Door", tex_layer::DOOR, [150, 100, 58], false, 0.0, 0));
+        blocks.push(shaped(block_id::LADDER, "ladder", "사다리", "Ladder", tex_layer::LADDER, [160, 116, 70], false, 0.0, 0));
+        blocks.push(shaped(block_id::LEVER_OFF, "lever", "레버", "Lever", tex_layer::LEVER_HANDLE, [120, 104, 88], false, 0.0, 0));
+        blocks.push(shaped(block_id::LEVER_ON, "lever_on", "켜진 레버", "Lever (On)", tex_layer::LEVER_HANDLE, [120, 104, 88], false, 0.6, 0));
+        blocks.push(shaped(block_id::WIRE_OFF, "resonance_wire", "공명선", "Resonance Wire", tex_layer::WIRE_OFF, [96, 64, 140], false, 0.0, 0));
+        blocks.push(shaped(block_id::WIRE_ON, "resonance_wire_on", "빛나는 공명선", "Resonance Wire (On)", tex_layer::WIRE_ON, [190, 120, 255], false, 2.2, 3));
+        blocks.push(shaped(block_id::PLATE_OFF, "pressure_plate", "누름판", "Pressure Plate", block_id::LIMESTONE as u16, [196, 190, 176], false, 0.0, 0));
+        blocks.push(shaped(block_id::PLATE_ON, "pressure_plate_on", "눌린 누름판", "Pressure Plate (On)", block_id::LIMESTONE as u16, [196, 190, 176], false, 0.0, 0));
+        blocks.push(BlockDefinition {
+            id: block_id::LAMP_OFF, name: "resonance_lamp", display_ko: "공명 램프", display_en: "Resonance Lamp",
+            category: BlockCategory::Decorative, is_glass: false,
+            top_layer: tex_layer::LAMP_OFF, side_layer: tex_layer::LAMP_OFF, bottom_layer: tex_layer::LAMP_OFF,
+            swatch_rgb: [120, 96, 70], roughness: 0.4, specular: 0.6,
+            ..stone.clone()
+        });
+        blocks.push(BlockDefinition {
+            id: block_id::LAMP_ON, name: "resonance_lamp_on", display_ko: "켜진 공명 램프", display_en: "Resonance Lamp (On)",
+            category: BlockCategory::Decorative,
+            top_layer: tex_layer::LAMP_ON, side_layer: tex_layer::LAMP_ON, bottom_layer: tex_layer::LAMP_ON,
+            swatch_rgb: [255, 214, 140], roughness: 0.4, specular: 0.6, emission: 3.2, light_level: 15,
+            ..stone.clone()
+        });
+        blocks.push(BlockDefinition {
+            id: block_id::HERB_CAULDRON, name: "herb_cauldron", display_ko: "약초 가마솥", display_en: "Herb Cauldron",
+            category: BlockCategory::Decorative,
+            top_layer: tex_layer::CAULDRON_TOP, side_layer: tex_layer::CAULDRON_SIDE, bottom_layer: tex_layer::CAULDRON_SIDE,
+            swatch_rgb: [64, 66, 72], metallic: 0.7, roughness: 0.45, specular: 0.7, emission: 0.4, light_level: 6,
+            ..stone.clone()
+        });
+        blocks.push(BlockDefinition {
+            id: block_id::INSCRIPTION_TABLE, name: "inscription_table", display_ko: "각인대", display_en: "Inscription Table",
+            category: BlockCategory::Decorative,
+            top_layer: tex_layer::INSCRIBE_TOP, side_layer: tex_layer::INSCRIBE_SIDE, bottom_layer: tex_layer::OBSIDIAN,
+            swatch_rgb: [70, 46, 90], emission: 0.8, light_level: 7,
+            ..stone
+        });
+        blocks.push(BlockDefinition {
+            id: block_id::BOOKSHELF, name: "bookshelf", display_ko: "서가", display_en: "Bookshelf",
+            category: BlockCategory::Decorative,
+            top_layer: OAK_PLANKS as u16, side_layer: tex_layer::BOOKSHELF, bottom_layer: OAK_PLANKS as u16,
+            swatch_rgb: [140, 90, 60],
+            ..plank
+        });
         Self { blocks }
     }
 

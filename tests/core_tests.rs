@@ -63,12 +63,13 @@ fn farm_harvest_and_trade_respect_inventory_and_irrigation() {
     assert_eq!(inventory.count(item::TOKEN), 2);
     inventory.add(ItemStack::new(item::GRAIN, 10));
     inventory.add(ItemStack::new(item::FLEECE, 4));
-    assert!(farm.trade(&mut inventory, OFFERS[4], 3));
-    assert!(!farm.trade(&mut inventory, OFFERS[4], 3));
+    let commission = OFFERS.iter().position(|offer| offer.commission).unwrap();
+    assert!(farm.trade(&mut inventory, OFFERS[commission], 3));
+    assert!(!farm.trade(&mut inventory, OFFERS[commission], 3));
     let restored: Homestead = toml::from_str(&toml::to_string(&farm).unwrap()).unwrap();
     let stock: Inventory = toml::from_str(&toml::to_string(&inventory).unwrap()).unwrap();
     assert_eq!(stock.count(item::TOKEN), 10);
-    assert!(restored.can_trade(&stock, OFFERS[4], 4));
+    assert!(restored.can_trade(&stock, OFFERS[commission], 4));
 }
 
 #[test]
@@ -226,8 +227,8 @@ fn structure_clearance_removes_the_whole_tree_across_section_borders() {
 fn test_block_registry_and_placeable() {
     let reg = BlockRegistry::new();
     assert_eq!(reg.all().len(), block_id::BLOCK_COUNT);
-    assert_eq!(block_id::BLOCK_COUNT, 100);
-    assert_eq!(tex_layer::TEXTURE_LAYER_COUNT, 91);
+    assert_eq!(block_id::BLOCK_COUNT, 135);
+    assert_eq!(tex_layer::TEXTURE_LAYER_COUNT, 131);
     for id in block_id::TALL_GRASS..=block_id::PETAL_CARPET {
         assert!(is_flora(id));
         assert!(is_placeable(id));
@@ -730,7 +731,13 @@ fn test_isometric_block_icons_generation() {
         .iter()
         .any(|p| p.a() > 200));
     let equipment: Vec<_> = generate_equipment_icons(&reg).collect();
-    for id in [item::HOE, item::SWORD, item::SEED, item::GRAIN] {
+    assert_eq!(equipment.len(), items::EQUIPMENT_AND_RESOURCES.len());
+    for (index, def) in items::EQUIPMENT_AND_RESOURCES.iter().enumerate() {
+        assert_eq!(def.id, item::SEED + index as u16, "{} breaks append-only item ids", def.name);
+    }
+    for id in [item::HOE, item::SWORD, item::SEED, item::GRAIN, item::COAL, item::IRON_INGOT,
+        item::DIAMOND_PICKAXE, item::IRON_SWORD, item::COOKED_MEAT, item::DUSK_SHARD, item::RECALL_CHARM]
+    {
         let index = icon_index(id).unwrap() - block_id::BLOCK_COUNT;
         assert!(equipment[index].pixels.iter().any(|p| p.a() > 200));
     }
@@ -1101,4 +1108,675 @@ fn test_random_tick_grass_spread_decay_and_ice_melt() {
     let _ = world.set_block(5, 186, 5, block_id::AMBER_LANTERN);
     ticker.tick_single_block(IVec3::new(5, 185, 5), &world, &blocks, &mut fluids, &mut touched);
     assert_eq!(world.get_block(5, 185, 5, false), block_id::WATER);
+}
+
+
+#[test]
+fn pickaxe_tiers_gate_ore_drops_and_speed_up_mining() {
+    let blocks = BlockRegistry::new();
+    // Coal and diamond ores drop their gems; metal ores drop the ore block for smelting.
+    assert_eq!(items::block_drops(block_id::COAL_ORE, item::PICKAXE)[0], ItemStack::new(item::COAL, 1));
+    assert_eq!(items::block_drops(block_id::IRON_ORE, item::PICKAXE)[0].count, 0);
+    assert_eq!(items::block_drops(block_id::IRON_ORE, item::STONE_PICKAXE)[0], ItemStack::new(block_id::IRON_ORE, 1));
+    assert_eq!(items::block_drops(block_id::DIAMOND_ORE, item::STONE_PICKAXE)[0].count, 0);
+    assert_eq!(items::block_drops(block_id::DIAMOND_ORE, item::IRON_PICKAXE)[0], ItemStack::new(item::DIAMOND, 1));
+    assert_eq!(items::block_drops(block_id::OBSIDIAN, item::IRON_PICKAXE)[0].count, 0);
+    assert_eq!(items::block_drops(block_id::OBSIDIAN, item::DIAMOND_PICKAXE)[0].count, 1);
+    // Stronger pickaxes mine strictly faster; the bare hand is much slower.
+    let times: Vec<f32> = [items::EMPTY, item::PICKAXE, item::STONE_PICKAXE, item::IRON_PICKAXE, item::DIAMOND_PICKAXE]
+        .iter().map(|&tool| items::mining_seconds(block_id::STONE, tool, &blocks)).collect();
+    assert!(times.windows(2).all(|pair| pair[0] > pair[1]), "{times:?}");
+    assert!(items::mining_seconds(block_id::DEEPSLATE, item::PICKAXE, &blocks)
+        > items::mining_seconds(block_id::STONE, item::PICKAXE, &blocks));
+    assert!(items::attack_damage(item::DIAMOND_SWORD) > items::attack_damage(item::IRON_SWORD));
+    assert!(items::attack_damage(item::IRON_SWORD) > items::attack_damage(item::SWORD));
+    assert!(items::is_sword(item::DIAMOND_SWORD) && !items::is_sword(item::AXE));
+}
+
+#[test]
+fn recipes_need_their_station_and_every_result_is_a_valid_item() {
+    use koa_voxel::game::items::{find_nearby_stations, NearbyStations, Station};
+    let blocks = BlockRegistry::new();
+    for recipe in RECIPES {
+        assert!(items::valid_item(recipe.result.item), "invalid recipe result {}", recipe.result.item);
+        assert!(recipe.inputs.iter().all(|&(id, count)| items::valid_item(id) && count > 0));
+        assert!(items::definition(recipe.result.item, &blocks).is_some());
+    }
+    // The first workbench can be made by hand from planks.
+    let bench = RECIPES.iter().find(|r| r.result.item == block_id::WORKBENCH).unwrap();
+    assert_eq!(bench.station, Station::Hand);
+    let ingot = RECIPES.iter().find(|r| r.result.item == item::IRON_INGOT).unwrap();
+    assert_eq!(ingot.station, Station::Kiln);
+    let none = NearbyStations::default();
+    assert!(none.has(Station::Hand) && !none.has(Station::Workbench) && !none.has(Station::Kiln));
+
+    let world = World::new(91, TerrainPreset::Balanced, None, None);
+    world.set_block(3, 250, -2, block_id::KILN);
+    let found = find_nearby_stations(|x, y, z| world.get_block(x, y, z, false), [0, 250, 0]);
+    assert!(found.kiln && !found.workbench);
+    world.set_block(9, 250, 0, block_id::WORKBENCH);
+    let found = find_nearby_stations(|x, y, z| world.get_block(x, y, z, false), [0, 250, 0]);
+    assert!(!found.workbench, "a workbench nine blocks away is out of reach");
+    // Station blocks are placeable and save through the region format.
+    for id in [block_id::WORKBENCH, block_id::KILN, block_id::BEDROLL, block_id::WOOL] {
+        assert!(block_id_is_placeable(id));
+        assert!(blocks.get(id).collidable);
+    }
+    assert!(blocks.get(block_id::KILN).light_level > 0);
+}
+
+fn block_id_is_placeable(id: u16) -> bool {
+    koa_voxel::world::block::is_placeable(id)
+}
+
+#[test]
+fn food_values_and_hunger_survive_save_round_trip() {
+    use koa_voxel::game::homestead::MAX_HUNGER;
+    assert!(items::food_value(item::COOKED_MEAT).unwrap().0 > items::food_value(item::RAW_MEAT).unwrap().0);
+    assert!(items::food_value(item::RATION).is_some());
+    assert!(items::food_value(item::GRAIN).is_none());
+    let mut farm = Homestead::default();
+    assert_eq!(farm.hunger, MAX_HUNGER);
+    farm.hunger = 7.5;
+    farm.bed = Some([4, 70, -9]);
+    let restored: Homestead = toml::from_str(&toml::to_string(&farm).unwrap()).unwrap();
+    assert_eq!(restored.hunger, 7.5);
+    assert_eq!(restored.bed, Some([4, 70, -9]));
+    // Saves written before hunger existed load with a full stomach.
+    let legacy: Homestead = toml::from_str("health = 12.0\ncommissions = 0\ndawns = 3\n").unwrap();
+    assert_eq!(legacy.hunger, MAX_HUNGER);
+    assert_eq!(legacy.bed, None);
+    let mut broken = Homestead::default();
+    broken.hunger = f32::NAN;
+    broken.sanitize();
+    assert_eq!(broken.hunger, MAX_HUNGER);
+}
+
+#[test]
+fn dusk_wraith_hunts_at_night_and_burns_in_daylight() {
+    let blocks = BlockRegistry::new();
+    let world = World::new(424242, TerrainPreset::Balanced, None, None);
+    for x in -12..=12 {
+        for z in -12..=12 {
+            world.set_block(x, 249, z, block_id::STONE);
+        }
+    }
+    let player = DVec3::new(0.5, 251.62, 0.5);
+    let mut mgr = EntityManager::new(7);
+    mgr.daylight = 0.0;
+    let id = mgr.summon(EntityKind::DuskWraith, DVec3::new(6.5, 250.0, 0.5));
+    let start = mgr.entities.iter().find(|e| e.id == id).unwrap().pos;
+    for _ in 0..60 {
+        mgr.update_with_spawning(0.05, player, &world, &blocks, false);
+    }
+    let after = mgr.entities.iter().find(|e| e.id == id).unwrap().pos;
+    assert!((after - player).length() < (start - player).length() - 1.0, "wraith should approach the player");
+    assert!(mgr.hostiles_near(player, 10.0) >= 1);
+
+    // Sunlight on the open surface (above the generator's surface height) burns it away.
+    mgr.daylight = 1.0;
+    for _ in 0..200 {
+        mgr.update_with_spawning(0.05, player, &world, &blocks, false);
+    }
+    assert!(mgr.entities.iter().all(|e| e.id != id || e.hp <= 0.0), "wraith should burn in daylight");
+}
+
+#[test]
+fn camera_views_cycle_and_third_person_camera_stops_at_walls() {
+    use koa_voxel::game::player::{third_person_camera, CameraView, THIRD_PERSON_DISTANCE};
+    let mut view = CameraView::FirstPerson;
+    for _ in 0..3 {
+        view = view.next();
+    }
+    assert_eq!(view, CameraView::FirstPerson);
+    let eye = DVec3::new(0.0, 80.0, 0.0);
+    let (pos, yaw, pitch) = third_person_camera(CameraView::FirstPerson, eye, 0.3, 0.1, |_, _, _| Some(0.0));
+    assert_eq!((pos, yaw, pitch), (eye, 0.3, 0.1));
+    // Behind the player with nothing in the way: full distance, opposite the view direction.
+    let (back, _, _) = third_person_camera(CameraView::ThirdPersonBack, eye, 0.0, 0.0, |_, _, _| None);
+    assert!((back.x + THIRD_PERSON_DISTANCE).abs() < 1e-9);
+    // A wall 1.5 blocks back pulls the camera in front of it.
+    let (blocked, _, _) = third_person_camera(CameraView::ThirdPersonBack, eye, 0.0, 0.0, |_, _, _| Some(1.5));
+    assert!((eye - blocked).length() < 1.5);
+    // The front view looks back at the player.
+    let (front, front_yaw, front_pitch) = third_person_camera(CameraView::ThirdPersonFront, eye, 0.0, 0.4, |_, _, _| None);
+    assert!(front.x > 0.0);
+    assert!((front_yaw - std::f64::consts::PI).abs() < 1e-9 && (front_pitch + 0.4).abs() < 1e-9);
+}
+
+#[test]
+fn treasure_loot_is_deterministic_and_valid() {
+    use koa_voxel::game::quests::treasure_loot;
+    for dim in [DimensionId::Overworld, DimensionId::EmberDepths, DimensionId::AetherIsles] {
+        for x in 0..20 {
+            let loot = treasure_loot(99, [x * 37, 64, -x * 11], dim);
+            assert_eq!(loot, treasure_loot(99, [x * 37, 64, -x * 11], dim));
+            assert_eq!(loot.len(), 4);
+            for stack in &loot {
+                assert!(items::valid_item(stack.item) && stack.count > 0, "{stack:?}");
+            }
+            let mut ids: Vec<_> = loot[..3].iter().map(|s| s.item).collect();
+            ids.dedup();
+            assert_eq!(ids.len(), 3);
+        }
+    }
+    assert_ne!(treasure_loot(1, [0, 64, 0], DimensionId::Overworld), treasure_loot(1, [900, 64, 0], DimensionId::Overworld));
+}
+
+#[test]
+fn challenges_unlock_once_and_survive_old_journals() {
+    use koa_voxel::game::quests::{Challenge, ChallengeBook};
+    use koa_voxel::world::adventure::JournalState;
+    let mut book = ChallengeBook::default();
+    assert!(book.unlock(Challenge::TreasureHunter));
+    assert!(!book.unlock(Challenge::TreasureHunter));
+    assert!(book.has(Challenge::TreasureHunter) && !book.has(Challenge::FirstLog));
+    assert_eq!(book.count(), 1);
+    let bits: BTreeSet<u64> = Challenge::ALL.iter().map(|c| c.bit()).collect();
+    assert_eq!(bits.len(), Challenge::ALL.len());
+    let mut journal = JournalState::default();
+    journal.challenges = book;
+    journal.treasures_opened = 3;
+    let restored: JournalState = toml::from_str(&toml::to_string(&journal).unwrap()).unwrap();
+    assert_eq!(restored.challenges, book);
+    assert_eq!(restored.treasures_opened, 3);
+    let mut legacy = toml::to_string(&JournalState::default()).unwrap();
+    legacy = legacy.lines().filter(|l| !l.starts_with("challenges") && !l.starts_with("treasures") && !l.starts_with("fish"))
+        .collect::<Vec<_>>().join("\n");
+    let old: JournalState = toml::from_str(&legacy).unwrap();
+    assert_eq!(old.challenges.count(), 0);
+}
+
+#[test]
+fn armor_equips_from_the_bag_and_reduces_damage() {
+    let mut bag = Inventory::empty();
+    bag.collect(ItemStack::new(item::IRON_ARMOR, 1));
+    bag.collect(ItemStack::new(item::DIAMOND_ARMOR, 1));
+    assert!(bag.equip_armor(WorldMode::Survival, item::IRON_ARMOR));
+    assert_eq!(bag.count(item::IRON_ARMOR), 0);
+    assert!((bag.protection() - 0.40).abs() < 1e-6);
+    // Swapping returns the old piece to the bag.
+    assert!(bag.equip_armor(WorldMode::Survival, item::DIAMOND_ARMOR));
+    assert_eq!(bag.count(item::IRON_ARMOR), 1);
+    assert_eq!(bag.armor, item::DIAMOND_ARMOR);
+    assert!(!bag.equip_armor(WorldMode::Survival, item::SWORD));
+    // Death drops include worn armor.
+    let dropped = bag.clone().take_contents();
+    assert!(dropped.iter().any(|s| s.item == item::DIAMOND_ARMOR));
+    assert!(bag.unequip_armor(WorldMode::Survival));
+    assert_eq!(bag.count(item::DIAMOND_ARMOR), 1);
+    assert_eq!(bag.protection(), 0.0);
+}
+
+#[test]
+fn bow_arrows_fall_and_fishing_bites_inside_a_window() {
+    use koa_voxel::game::quests::{bow_power, Arrow, FishingLine, BITE_WINDOW};
+    assert_eq!(bow_power(0.0), 0.0);
+    assert!(bow_power(0.3) < bow_power(0.6));
+    assert!((bow_power(5.0) - 1.0).abs() < 1e-6);
+    let mut arrow = Arrow::fire(DVec3::new(0.0, 100.0, 0.0), DVec3::new(1.0, 0.0, 0.0), 1.0, DimensionId::Overworld);
+    for _ in 0..30 {
+        arrow.integrate(1.0 / 60.0);
+    }
+    assert!(arrow.pos.x > 15.0 && arrow.pos.y < 100.0);
+    let mut line = FishingLine::cast(DVec3::new(0.0, 62.0, 0.0), 7);
+    let mut bites = 0;
+    let mut t = 0.0;
+    while t < 30.0 {
+        if line.update(0.05) {
+            bites += 1;
+            assert!(line.biting());
+            assert!(items::valid_item(line.catch().item));
+        }
+        t += 0.05;
+    }
+    assert!(bites >= 2, "a fish should bite a few times in 30 s, got {bites}");
+    assert!(BITE_WINDOW > 0.5);
+}
+
+#[test]
+fn leaves_sometimes_drop_apples_and_new_items_have_icons() {
+    let drops = (0..200).filter_map(|x| items::bonus_drop(block_id::LEAVES, [x, 70, 3], 5)).count();
+    assert!(drops > 5 && drops < 60, "{drops}");
+    assert!(items::bonus_drop(block_id::STONE, [0, 70, 0], 5).is_none());
+    let blocks = BlockRegistry::new();
+    for id in item::BOW..=item::LAST {
+        let def = items::definition(id, &blocks).expect("new item has a definition");
+        assert!(!def.label.is_empty());
+        assert!(icon_index(id).is_some());
+    }
+    assert!(items::food_value(item::GOLDEN_APPLE).unwrap().1 > items::food_value(item::APPLE).unwrap().1);
+    assert_eq!(items::block_drops(block_id::TREASURE_CHEST, items::EMPTY)[0].item, block_id::CRATE);
+}
+
+#[test]
+fn village_economy_balances_prices_jobs_and_daily_routines() {
+    use koa_voxel::game::economy::{activity_at, Activity, Good, Job, VillageEconomy};
+    let mut eco = VillageEconomy::new([0, 70, 0], 4321, 0, &[[6, 70, 6], [-6, 70, 6]], &[(Job::Smith, [9, 70, 0])]);
+    assert_eq!(eco.citizens.len(), 8);
+    let names: BTreeSet<_> = eco.citizens.iter().map(|c| c.name.clone()).collect();
+    assert_eq!(names.len(), 8, "citizen names are unique");
+    assert_eq!(eco.citizens.iter().find(|c| c.job == Job::Smith).unwrap().work, [9, 70, 0]);
+
+    // Ten simulated days stay finite and keep goods flowing.
+    eco.advance_to(240);
+    for g in Good::ALL {
+        assert!(eco.stock[g as usize].is_finite() && eco.stock[g as usize] >= 0.0);
+        assert!(eco.price(g) > 0.0 && eco.price(g).is_finite());
+    }
+    assert!(eco.mood() > 0.4, "citizens stay reasonably happy: {}", eco.mood());
+    // Catch-up is capped so a long absence cannot stall the frame.
+    eco.advance_to(240 + 24 * 400);
+    assert_eq!(eco.last_hour, 240 + 24 * 400);
+
+    // Scarcity raises prices; gluts lower them.
+    eco.stock[Good::Bread as usize] = 0.0;
+    let scarce = eco.target_price(Good::Bread);
+    eco.stock[Good::Bread as usize] = 200.0;
+    let glut = eco.target_price(Good::Bread);
+    assert!(scarce > Good::Bread.base_price() && glut < Good::Bread.base_price());
+
+    // A bread shortage pulls a new baker into the trade at the next morning review.
+    let mut town = VillageEconomy::new([0, 70, 0], 99, 0, &[[4, 70, 4]], &[]);
+    for c in &mut town.citizens {
+        c.job = if c.job == Job::Baker { Job::Idle } else { c.job };
+    }
+    town.stock[Good::Bread as usize] = 0.0;
+    town.stock[Good::Grain as usize] = 120.0;
+    town.prices[Good::Bread as usize] = town.target_price(Good::Bread);
+    town.prices[Good::Grain as usize] = town.target_price(Good::Grain);
+    town.advance_to(24);
+    assert!(town.citizens.iter().any(|c| c.job == Job::Baker), "someone took up baking");
+
+    // Routine: work by day, sleep at night.
+    let worker = town.citizens.iter().find(|c| c.job != Job::Idle).unwrap();
+    assert_eq!(activity_at(24 + 3, worker), Activity::Working);
+    assert_eq!(activity_at(24 + 18, worker), Activity::Sleeping);
+}
+
+#[test]
+fn market_trades_move_stock_and_coins_and_survive_saves() {
+    use koa_voxel::game::economy::{Good, VillageEconomy};
+    let mut eco = VillageEconomy::new([10, 70, 10], 7, 0, &[], &[]);
+    let (units, tokens) = eco.buy_quote(Good::Grain);
+    assert!(units >= 1 && tokens >= 1);
+    let before = (eco.stock[Good::Grain as usize], eco.treasury);
+    assert!(eco.can_sell_to_player(Good::Grain));
+    eco.player_bought(Good::Grain);
+    assert!(eco.stock[Good::Grain as usize] < before.0 && eco.treasury > before.1);
+    let (sell_units, sell_tokens) = eco.sell_quote(Good::Iron);
+    assert!(sell_units >= 1 && sell_tokens >= 1);
+    // Selling never pays more than buying costs (no free money loop).
+    let (bu, bt) = eco.buy_quote(Good::Iron);
+    assert!(f32::from(sell_tokens) / f32::from(sell_units) <= f32::from(bt) / f32::from(bu) + 1e-4);
+    eco.patronage(5);
+    assert!(eco.reputation > 0.0);
+
+    let mut farm = Homestead::default();
+    farm.villages.push(eco.clone());
+    let restored: Homestead = toml::from_str(&toml::to_string(&farm).unwrap()).unwrap();
+    assert_eq!(restored.villages.len(), 1);
+    assert_eq!(restored.villages[0].citizens.len(), 8);
+    assert_eq!(restored.villages[0].center, [10, 70, 10]);
+    let legacy: Homestead = toml::from_str("health = 12.0\n").unwrap();
+    assert!(legacy.villages.is_empty());
+}
+
+#[test]
+fn buried_vaults_hide_treasure_underground() {
+    let world = World::new(2026, TerrainPreset::Balanced, None, None);
+    let origin = IVec3::new(0, 80, 0);
+    let (label, anchor) = locate_nearest_structure(world.generator(), world.structures().map(|m| &**m), origin, "vault")
+        .expect("a vault exists near the origin");
+    assert_eq!(label, "Buried Vault");
+    assert!(anchor.y < world.generator().surface_height(anchor.x, anchor.z) - 10);
+    let mut chests = 0;
+    for dz in -5..=5 {
+        for dx in -5..=5 {
+            if world.get_block(anchor.x + dx, anchor.y, anchor.z + dz, true) == block_id::TREASURE_CHEST {
+                chests += 1;
+            }
+        }
+    }
+    assert_eq!(chests, 2);
+    let blocks = BlockRegistry::new();
+    assert!(blocks.get(block_id::SPRING_PAD).collidable && blocks.get(block_id::BLAST_BARREL).collidable);
+    assert!(RECIPES.iter().any(|r| r.result.item == item::GLIDER));
+}
+
+#[test]
+fn village_farm_irrigation_stays_inside_its_rim() {
+    use koa_voxel::world::structures::VillageBuildingKind;
+    let blocks = BlockRegistry::new();
+    let mut farms = 0;
+    for seed in [2026u64, 99999, 7, 31337] {
+        let world = World::new(seed, TerrainPreset::Balanced, None, None);
+        let mut plans: Vec<_> = world.structures().map(|m| m.village_plans.clone()).unwrap_or_default();
+        for c in world.nearby_village_centers(DVec3::new(0.0, 80.0, 0.0)).into_iter().take(3) {
+            let _ = world.get_block(c.x, c.y, c.z, true);
+            if let Some(p) = koa_voxel::world::structures::cached_village_plan(world.generator(), c) {
+                plans.push((*p).clone());
+            }
+        }
+        for plan in &plans {
+            for b in plan.buildings.iter().filter(|b| b.kind == VillageBuildingKind::FarmPlot) {
+                farms += 1;
+                let a = b.anchor;
+                let r = b.half_w.max(b.half_d) + 4;
+                let waters = |w: &World| {
+                    let mut n = Vec::new();
+                    for y in a.y - 4..=a.y + 4 {
+                        for z in a.z - r..=a.z + r {
+                            for x in a.x - r..=a.x + r {
+                                if is_water(w.get_block(x, y, z, true)) {
+                                    n.push(IVec3::new(x, y, z));
+                                }
+                            }
+                        }
+                    }
+                    n
+                };
+                let before = waters(&world);
+                assert!(!before.is_empty());
+                for p in &before {
+                    for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)] {
+                        let n = world.get_block(p.x + dx, p.y + dy, p.z + dz, true);
+                        assert!(is_water(n) || blocks.get(n).collidable, "farm water at {p:?} leaks toward {n}");
+                    }
+                }
+                let mut sim = FluidSimulator::new();
+                for p in &before {
+                    sim.notify_neighbors(*p, &world);
+                }
+                for _ in 0..40 {
+                    let _ = sim.step(0.25, &world, &blocks);
+                }
+                assert_eq!(waters(&world), before, "farm channel must not overflow");
+                let ripe = (-b.half_w..=b.half_w).flat_map(|dx| (-b.half_d..=b.half_d).map(move |dz| (dx, dz)))
+                    .filter(|&(dx, dz)| world.get_block(a.x + dx, a.y + 1, a.z + dz, true) == block_id::SUNGRAIN_RIPE
+                        || world.get_block(a.x + dz, a.y + 1, a.z + dx, true) == block_id::SUNGRAIN_RIPE)
+                    .count();
+                assert!(ripe > 0, "village farms grow real crops");
+            }
+        }
+    }
+    assert!(farms >= 2, "found {farms} farms");
+}
+
+#[test]
+fn cities_generate_on_flat_land_with_streets_and_lots() {
+    use koa_voxel::world::city::{building_block, initial_lots, lot_at, lot_origin, LotKind, CITY_HALL_LOT};
+    let mut found = None;
+    for seed in [2026u64, 7, 99999, 424242, 31337, 5] {
+        let world = World::new(seed, TerrainPreset::Balanced, None, None);
+        if let Some((label, anchor)) = locate_nearest_structure(world.generator(), None, IVec3::new(0, 80, 0), "city") {
+            assert_eq!(label, "City");
+            found = Some((seed, world, anchor));
+            break;
+        }
+    }
+    let (seed, world, center) = found.expect("some seed has a city within reach");
+    let cities = koa_voxel::world::structures::city_placements_near(world.generator(), center, 8);
+    assert_eq!(cities.len(), 1, "seed {seed}");
+    let (c, city_seed) = cities[0];
+    let lots = initial_lots(city_seed);
+    assert_eq!(lots[CITY_HALL_LOT].kind, LotKind::CityHall);
+    assert!(lots.iter().any(|l| l.kind == LotKind::Barracks) && lots.iter().any(|l| l.kind == LotKind::PowerPlant));
+    // Streets are asphalt at street level, the hall stands in the middle lot.
+    let street = world.get_block(c.x - koa_voxel::world::city::CITY_HALF + 1, c.y, c.z, true);
+    assert!(street == block_id::ASPHALT || street == block_id::ROAD_MARKING, "street block {street}");
+    let hall = lot_origin(c, CITY_HALL_LOT);
+    assert_eq!(lot_at(c, hall.x + 5, hall.z + 5), Some(CITY_HALL_LOT));
+    let mut matches = 0;
+    let mut total = 0;
+    for y in 0..20 {
+        for z in 0..16 {
+            for x in 0..16 {
+                let want = building_block(lots[CITY_HALL_LOT], x, y, z);
+                total += 1;
+                if world.get_block(hall.x + x, c.y + y, hall.z + z, true) == want {
+                    matches += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(matches, total, "city hall matches its blueprint");
+}
+
+
+#[test]
+fn city_simulation_stays_stable_for_a_month() {
+    use koa_voxel::game::city::{CityState, MAX_RESIDENTS};
+    use koa_voxel::world::city::{LotKind, CITY_HALL_LOT};
+    for seed in [12345_u64, 0xDEAD_BEEF, 77, u64::MAX - 3] {
+        let mut city = CityState::new([0, 70, 0], seed, 0);
+        assert_eq!(city.lots[CITY_HALL_LOT].state.kind, LotKind::CityHall);
+        assert!(city.lots.iter().any(|l| l.state.kind == LotKind::Barracks && l.state.level >= 2));
+        let start_pop = city.population();
+        let mut elections = std::collections::BTreeSet::new();
+        let mut unemployment = 0.0;
+        for day in 1..=30 {
+            city.advance_to(day * 24);
+            elections.insert(city.gov.terms);
+            unemployment += city.unemployment();
+            assert!(city.residents.len() <= MAX_RESIDENTS);
+            assert!(city.gov.treasury.is_finite() && city.exchange.is_finite());
+            assert!(city.prices.iter().all(|p| p.is_finite() && *p > 0.0));
+            assert!(city.mood() > 0.2, "seed {seed} day {day}: mood {}", city.mood());
+        }
+        assert!(city.population() >= start_pop / 2, "seed {seed}: city emptied out");
+        assert!(unemployment / 30.0 < 0.5, "seed {seed}: average unemployment {}", unemployment / 30.0);
+        assert!(city.firms.len() >= 4, "seed {seed}: economy collapsed");
+        assert!(elections.len() >= 3, "seed {seed}: weekly elections should run");
+        assert_eq!(city.lots[CITY_HALL_LOT].state.kind, LotKind::CityHall);
+    }
+}
+
+#[test]
+fn city_state_survives_a_save_round_trip_with_large_seeds() {
+    use koa_voxel::game::city::CityState;
+    let mut farm = Homestead::default();
+    let mut city = CityState::new([128, 72, -256], u64::MAX - 11, 0);
+    city.advance_to(50);
+    farm.cities.push(city);
+    let restored: Homestead = toml::from_str(&toml::to_string(&farm).unwrap()).unwrap();
+    assert_eq!(restored.cities.len(), 1);
+    let c = &restored.cities[0];
+    assert_eq!(c.seed, u64::MAX - 11);
+    assert_eq!(c.name, farm.cities[0].name);
+    assert_eq!(c.residents.len(), farm.cities[0].residents.len());
+    assert_eq!(c.lots.len(), farm.cities[0].lots.len());
+}
+
+#[test]
+fn city_players_can_trade_invest_and_govern() {
+    use koa_voxel::game::city::{CityGood, CityState};
+    use koa_voxel::world::city::LotKind;
+    let mut city = CityState::new([0, 70, 0], 4242, 0);
+    city.advance_to(24 * 3);
+    let (units, tokens) = city.buy_quote(CityGood::Steel);
+    assert!(units > 0 && tokens > 0);
+    let firm = city.firms.iter().position(|f| f.last_profit > 0.0).unwrap_or(0);
+    assert!(city.invest(firm, 5));
+    assert!(city.firms[firm].player_shares > 0);
+    // Not the mayor yet: no demolitions or policies.
+    let lot = (0..25).find(|&i| city.lots[i].state.kind == LotKind::Housing).unwrap();
+    assert!(!city.order_demolition(lot));
+    city.reputation = 35.0;
+    assert!(city.run_for_mayor());
+    city.gov.player_mayor = true;
+    city.set_policy(0.3, [1.0, 1.0, 0.0, 0.0]);
+    assert!((city.gov.tax_rate - 0.3).abs() < 1e-5);
+    assert!((city.gov.budget.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+    city.gov.treasury = 500.0;
+    assert!(city.order_demolition(lot));
+    assert!(city.lots[lot].construction.is_some());
+    for h in 0..24 {
+        city.advance_to(24 * 3 + h + 1);
+    }
+    assert_eq!(city.lots[lot].state.kind, LotKind::Vacant, "demolition finishes within a day");
+    let (visual, height) = city.lots[lot].desired_visual();
+    assert_eq!(visual.kind, LotKind::Vacant);
+    assert!(height >= 1);
+}
+
+// ---------------------------------------------------------------------------------
+// Homestead additions: circuits, storage, potions, experience, inscriptions, companions
+
+fn circuit_world(parts: &[(IVec3, u16)]) -> std::collections::HashMap<IVec3, u16> {
+    parts.iter().copied().collect()
+}
+
+#[test]
+fn lever_powers_wire_line_and_lamp() {
+    use koa_voxel::game::circuits::solve;
+    let mut w = circuit_world(&[(IVec3::new(0, 0, 0), block_id::LEVER_ON)]);
+    for x in 1..=5 {
+        w.insert(IVec3::new(x, 0, 0), block_id::WIRE_OFF);
+    }
+    w.insert(IVec3::new(6, 0, 0), block_id::LAMP_OFF);
+    let get = |p: IVec3| w.get(&p).copied().unwrap_or(block_id::AIR);
+    let update = solve(get, IVec3::new(0, 0, 0));
+    assert!(update.changes.contains(&(IVec3::new(6, 0, 0), block_id::LAMP_ON)));
+    assert_eq!(update.changes.iter().filter(|(_, id)| *id == block_id::WIRE_ON).count(), 5);
+
+    // Lever off: everything goes dark again.
+    let mut lit = w.clone();
+    lit.insert(IVec3::new(0, 0, 0), block_id::LEVER_OFF);
+    for (p, id) in update.changes {
+        lit.insert(p, id);
+    }
+    let get = |p: IVec3| lit.get(&p).copied().unwrap_or(block_id::AIR);
+    let update = solve(get, IVec3::new(0, 0, 0));
+    assert!(update.changes.contains(&(IVec3::new(6, 0, 0), block_id::LAMP_OFF)));
+    assert_eq!(update.changes.iter().filter(|(_, id)| *id == block_id::WIRE_OFF).count(), 5);
+}
+
+#[test]
+fn signal_fades_after_fifteen_wires() {
+    use koa_voxel::game::circuits::solve;
+    let mut w = circuit_world(&[(IVec3::new(0, 0, 0), block_id::LEVER_ON)]);
+    for x in 1..=20 {
+        w.insert(IVec3::new(x, 0, 0), block_id::WIRE_OFF);
+    }
+    let get = |p: IVec3| w.get(&p).copied().unwrap_or(block_id::AIR);
+    let update = solve(get, IVec3::new(0, 0, 0));
+    let on: Vec<i32> = update.changes.iter().filter(|(_, id)| *id == block_id::WIRE_ON).map(|(p, _)| p.x).collect();
+    assert_eq!(on.len(), 15);
+    assert!(on.iter().all(|&x| x <= 15));
+}
+
+#[test]
+fn powered_plate_opens_tall_door_and_ignites_barrel() {
+    use koa_voxel::game::circuits::solve;
+    let w = circuit_world(&[
+        (IVec3::new(0, 0, 0), block_id::PLATE_ON),
+        (IVec3::new(1, 0, 0), block_id::WIRE_OFF),
+        (IVec3::new(2, 0, 0), block_id::DOOR_CLOSED),
+        (IVec3::new(2, 1, 0), block_id::DOOR_CLOSED),
+        (IVec3::new(1, 0, 1), block_id::BLAST_BARREL),
+    ]);
+    let get = |p: IVec3| w.get(&p).copied().unwrap_or(block_id::AIR);
+    let update = solve(get, IVec3::new(0, 0, 0));
+    assert!(update.changes.contains(&(IVec3::new(2, 0, 0), block_id::DOOR_OPEN)));
+    assert!(update.changes.contains(&(IVec3::new(2, 1, 0), block_id::DOOR_OPEN)));
+    assert_eq!(update.ignite, vec![IVec3::new(1, 0, 1)]);
+}
+
+#[test]
+fn unwired_door_is_left_alone() {
+    use koa_voxel::game::circuits::solve;
+    let w = circuit_world(&[(IVec3::new(0, 0, 0), block_id::DOOR_OPEN)]);
+    let get = |p: IVec3| w.get(&p).copied().unwrap_or(block_id::AIR);
+    assert!(solve(get, IVec3::new(0, 0, 0)).changes.is_empty());
+}
+
+#[test]
+fn storage_box_limits_kinds_and_round_trips() {
+    use koa_voxel::game::alchemy::{StorageBox, STORAGE_TYPES};
+    let mut chest = StorageBox { dimension: DimensionId::Overworld, pos: [1, 2, 3], items: Vec::new() };
+    for i in 0..STORAGE_TYPES as u16 {
+        assert_eq!(chest.put(ItemStack::new(1 + i, 5)), 5);
+    }
+    assert_eq!(chest.put(ItemStack::new(item::DIAMOND, 1)), 0, "28th kind must not fit");
+    assert_eq!(chest.put(ItemStack::new(1, 3)), 3, "existing kind still stacks");
+    assert_eq!(chest.take(1, 100), 8);
+    assert_eq!(chest.count(1), 0);
+    assert_eq!(chest.put(ItemStack::new(item::DIAMOND, 2)), 2);
+
+    let mut home = Homestead::default();
+    home.storage.push(chest.clone());
+    let text = toml::to_string(&home).unwrap();
+    let back: Homestead = toml::from_str(&text).unwrap();
+    assert_eq!(back.storage, vec![chest]);
+}
+
+#[test]
+fn potions_grant_timed_effects() {
+    use koa_voxel::game::alchemy::{Effect, EffectSet};
+    for id in item::POTION_SWIFT..=item::POTION_STONESKIN {
+        assert!(Effect::of_potion(id).is_some(), "potion {id} has an effect");
+        assert!(RECIPES.iter().any(|r| r.result.item == id && r.station == items::Station::Cauldron));
+    }
+    assert!(Effect::of_potion(item::GLASS_VIAL).is_none());
+    let mut set = EffectSet::default();
+    set.add(Effect::Swift, 5.0);
+    set.add(Effect::Swift, 2.0);
+    assert!(set.has(Effect::Swift));
+    assert!(set.tick(3.0).is_empty());
+    assert_eq!(set.tick(3.0), vec![Effect::Swift]);
+    assert!(!set.has(Effect::Swift));
+}
+
+#[test]
+fn experience_levels_and_inscription_rules() {
+    use koa_voxel::game::alchemy::{level_of, max_rank_for_shelves, points_for_level, Rune};
+    assert_eq!(level_of(0).0, 0);
+    for level in 0..30 {
+        assert_eq!(level_of(points_for_level(level)).0, level);
+    }
+    assert!(Rune::Haste.fits(item::IRON_PICKAXE));
+    assert!(Rune::Keen.fits(item::IRON_SWORD));
+    assert!(Rune::Power.fits(item::BOW));
+    assert!(!Rune::Power.fits(item::IRON_SWORD));
+    assert!(Rune::Lure.fits(item::FISHING_ROD));
+    assert_eq!(max_rank_for_shelves(0), 1);
+    assert_eq!(max_rank_for_shelves(4), 2);
+    assert_eq!(max_rank_for_shelves(8), 3);
+}
+
+#[test]
+fn new_blocks_are_shaped_and_drop_base_state() {
+    use koa_voxel::world::block::{base_state, is_shaped};
+    let blocks = BlockRegistry::default();
+    for id in [block_id::DOOR_CLOSED, block_id::LADDER, block_id::LEVER_OFF, block_id::WIRE_OFF, block_id::PLATE_OFF] {
+        assert!(is_shaped(id));
+        assert!(!blocks.get(id).opaque);
+        assert!(is_placeable(id));
+    }
+    for (on, off) in [(block_id::DOOR_OPEN, block_id::DOOR_CLOSED), (block_id::LEVER_ON, block_id::LEVER_OFF),
+        (block_id::WIRE_ON, block_id::WIRE_OFF), (block_id::PLATE_ON, block_id::PLATE_OFF), (block_id::LAMP_ON, block_id::LAMP_OFF)]
+    {
+        assert_eq!(base_state(on), off);
+        assert!(!is_placeable(on));
+        assert_eq!(items::block_drops(on, items::EMPTY)[0].item, off);
+    }
+    assert!(blocks.get(block_id::DOOR_CLOSED).collidable);
+    assert!(!blocks.get(block_id::DOOR_OPEN).collidable);
+    assert!(!blocks.get(block_id::LADDER).collidable);
+    assert!(blocks.get(block_id::LAMP_ON).light_level > 0);
+}
+
+#[test]
+fn tamed_fox_is_saved_and_restored() {
+    let mut entities = EntityManager::new(7);
+    let id = entities.summon(EntityKind::ForestFox, DVec3::new(5.0, 70.0, 5.0));
+    assert!(entities.tame(id));
+    assert!(!entities.tame(id), "already tamed");
+    let saved = entities.companions();
+    assert_eq!(saved.len(), 1);
+    let mut fresh = EntityManager::new(7);
+    fresh.restore_companions(&saved);
+    assert_eq!(fresh.companions().len(), 1);
+    assert!(fresh.entities.iter().any(|e| e.tamed && e.kind == EntityKind::ForestFox));
 }

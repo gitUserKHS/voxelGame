@@ -142,6 +142,7 @@ fn emission_of(id: u32) -> f32 {
         case 60u: { return 6.2; } // Magma
         case 62u: { return 5.5; } // RiftPortal
         case 63u: { return 5.5; } // AetherPortal
+        case 101u: { return 1.4; } // Kiln fire mouth
         case 72u, 73u, 74u, 75u, 76u, 77u, 78u, 79u, 80u: { return 7.5; } // Lava
         default: { return 0.0; }
     }
@@ -302,7 +303,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
         }
     }
 
-    if is_leaf_or_flora(in.block_id) && albedo_sample.a < 0.42 {
+    // Leaves, flora and shaped homestead parts (door windows, ladder gaps) are alpha-tested.
+    let shaped_cutout = in.block_id >= 121u && in.block_id <= 129u;
+    if (is_leaf_or_flora(in.block_id) || shaped_cutout) && albedo_sample.a < 0.42 {
         discard;
     }
 
@@ -408,7 +411,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
     let sheen_f = pow(1.0 - ndv, 4.2) * (1.0 - roughness) * mix(0.24, 0.92, puddle);
     let sheen = mix(horizon_col, sky_col, 0.5) * sheen_f * in.sky_light;
 
-    let emit = albedo * emission_of(in.block_id) * max(emissive_mask, 0.25);
+    let emit = albedo * emission_of(in.block_id) * max(emissive_mask, select(0.25, 0.0, in.block_id == 101u));
 
     let gate_delta = frame.gate_signal.xyz - in.world_pos;
     let gate_distance = length(gate_delta);

@@ -1,5 +1,6 @@
 pub mod adventure;
 pub mod block;
+pub mod city;
 pub mod dimension;
 pub mod fluids;
 pub mod lighting;

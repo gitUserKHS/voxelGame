@@ -27,10 +27,11 @@ pub enum Action {
     CycleTimePreset,
     CycleWeather,
     ToggleDebugF3,
+    ToggleCameraView,
 }
 
 impl Action {
-    pub const ALL: [Action; 21] = [
+    pub const ALL: [Action; 22] = [
         Action::MoveForward,
         Action::MoveBackward,
         Action::MoveLeft,
@@ -52,6 +53,7 @@ impl Action {
         Action::CycleTimePreset,
         Action::CycleWeather,
         Action::ToggleDebugF3,
+        Action::ToggleCameraView,
     ];
 
     pub fn label_ko(self) -> &'static str {
@@ -77,6 +79,7 @@ impl Action {
             Action::CycleTimePreset => "시간대 전환",
             Action::CycleWeather => "날씨 전환",
             Action::ToggleDebugF3 => "성능/디버그 표시",
+            Action::ToggleCameraView => "1인칭 / 3인칭 시점 전환",
         }
     }
 }
@@ -110,6 +113,7 @@ impl Default for ControlsConfig {
         b.insert(Action::CycleTimePreset, "KeyG".into());
         b.insert(Action::CycleWeather, "KeyY".into());
         b.insert(Action::ToggleDebugF3, "F3".into());
+        b.insert(Action::ToggleCameraView, "F5".into());
         Self { bindings: b }
     }
 }

@@ -350,6 +350,18 @@ pub struct JournalState {
     pub travel_distance: f64,
     pub photos: Vec<PhotoRecord>,
     pub unlocked_rewards: BTreeSet<BlockId>,
+    #[serde(default)]
+    pub items_crafted: u64,
+    #[serde(default)]
+    pub creatures_defeated: u64,
+    #[serde(default)]
+    pub challenges: crate::game::quests::ChallengeBook,
+    #[serde(default)]
+    pub treasures_opened: u64,
+    #[serde(default)]
+    pub fish_caught: u64,
+    #[serde(default)]
+    pub market_trades: u64,
 }
 
 impl JournalState {

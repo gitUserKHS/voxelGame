@@ -18,6 +18,48 @@ pub mod item {
     pub const SWORD: ItemId = 262;
     pub const PICKAXE: ItemId = 263;
     pub const AXE: ItemId = 264;
+    pub const COAL: ItemId = 265;
+    pub const IRON_INGOT: ItemId = 266;
+    pub const COPPER_INGOT: ItemId = 267;
+    pub const GOLD_INGOT: ItemId = 268;
+    pub const DIAMOND: ItemId = 269;
+    pub const STONE_PICKAXE: ItemId = 270;
+    pub const IRON_PICKAXE: ItemId = 271;
+    pub const DIAMOND_PICKAXE: ItemId = 272;
+    pub const IRON_SWORD: ItemId = 273;
+    pub const DIAMOND_SWORD: ItemId = 274;
+    pub const RAW_MEAT: ItemId = 275;
+    pub const COOKED_MEAT: ItemId = 276;
+    pub const DUSK_SHARD: ItemId = 277;
+    pub const RECALL_CHARM: ItemId = 278;
+    pub const BOW: ItemId = 279;
+    pub const ARROW: ItemId = 280;
+    pub const SPYGLASS: ItemId = 281;
+    pub const EXPLORER_COMPASS: ItemId = 282;
+    pub const BUILDER_WAND: ItemId = 283;
+    pub const IRON_ARMOR: ItemId = 284;
+    pub const DIAMOND_ARMOR: ItemId = 285;
+    pub const APPLE: ItemId = 286;
+    pub const GOLDEN_APPLE: ItemId = 287;
+    pub const FISHING_ROD: ItemId = 288;
+    pub const RAW_FISH: ItemId = 289;
+    pub const COOKED_FISH: ItemId = 290;
+    pub const GLIDER: ItemId = 291;
+    pub const STEEL_PLATE: ItemId = 292;
+    pub const MICROCHIP: ItemId = 293;
+    pub const BATTERY: ItemId = 294;
+    pub const ROBOT_CORE: ItemId = 295;
+    pub const GLASS_VIAL: ItemId = 296;
+    pub const POTION_SWIFT: ItemId = 297;
+    pub const POTION_LEAP: ItemId = 298;
+    pub const POTION_MENDING: ItemId = 299;
+    pub const POTION_EMBER: ItemId = 300;
+    pub const POTION_GILLS: ItemId = 301;
+    pub const POTION_MIGHT: ItemId = 302;
+    pub const POTION_FEATHER: ItemId = 303;
+    pub const POTION_STONESKIN: ItemId = 304;
+    /// Last appended equipment/resource id. Item ids are append-only for save compatibility.
+    pub const LAST: ItemId = POTION_STONESKIN;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +103,7 @@ pub struct ItemDefinition {
 }
 
 use item::*;
-pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 9] = [
+pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 49] = [
     ItemDefinition {
         id: SEED,
         name: "sungrain_seeds",
@@ -134,6 +176,326 @@ pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 9] = [
         color: [137, 162, 167],
         hint: "통나무와 목재를 빠르게 부숴.",
     },
+    ItemDefinition {
+        id: COAL,
+        name: "coal",
+        label: "석탄",
+        category: ItemCategory::Resource,
+        color: [46, 44, 48],
+        hint: "화덕 연료야. 나무판과 엮으면 등불이 돼.",
+    },
+    ItemDefinition {
+        id: IRON_INGOT,
+        name: "iron_ingot",
+        label: "철 주괴",
+        category: ItemCategory::Resource,
+        color: [205, 196, 188],
+        hint: "철 곡괭이와 철검의 재료야.",
+    },
+    ItemDefinition {
+        id: COPPER_INGOT,
+        name: "copper_ingot",
+        label: "구리 주괴",
+        category: ItemCategory::Resource,
+        color: [214, 124, 78],
+        hint: "작업대에서 양동이를 만들어.",
+    },
+    ItemDefinition {
+        id: GOLD_INGOT,
+        name: "gold_ingot",
+        label: "금 주괴",
+        category: ItemCategory::Resource,
+        color: [246, 200, 72],
+        hint: "주민에게 비싸게 팔거나 귀환 부적을 만들어.",
+    },
+    ItemDefinition {
+        id: DIAMOND,
+        name: "diamond",
+        label: "금강석",
+        category: ItemCategory::Resource,
+        color: [112, 226, 232],
+        hint: "가장 단단한 도구의 재료야.",
+    },
+    ItemDefinition {
+        id: STONE_PICKAXE,
+        name: "stone_pickaxe",
+        label: "돌 곡괭이",
+        category: ItemCategory::Tool,
+        color: [150, 156, 160],
+        hint: "철과 구리 광석까지 캘 수 있어.",
+    },
+    ItemDefinition {
+        id: IRON_PICKAXE,
+        name: "iron_pickaxe",
+        label: "철 곡괭이",
+        category: ItemCategory::Tool,
+        color: [214, 210, 204],
+        hint: "금과 금강석 광석까지 캘 수 있어.",
+    },
+    ItemDefinition {
+        id: DIAMOND_PICKAXE,
+        name: "diamond_pickaxe",
+        label: "금강석 곡괭이",
+        category: ItemCategory::Tool,
+        color: [120, 230, 236],
+        hint: "흑요석까지 무엇이든 빠르게 캐.",
+    },
+    ItemDefinition {
+        id: IRON_SWORD,
+        name: "iron_sword",
+        label: "철검",
+        category: ItemCategory::Tool,
+        color: [220, 216, 210],
+        hint: "좌클릭 공격 · 우클릭 길게 눌러 방어",
+    },
+    ItemDefinition {
+        id: DIAMOND_SWORD,
+        name: "diamond_sword",
+        label: "금강석 검",
+        category: ItemCategory::Tool,
+        color: [126, 232, 238],
+        hint: "좌클릭 공격 · 우클릭 길게 눌러 방어",
+    },
+    ItemDefinition {
+        id: RAW_MEAT,
+        name: "raw_meat",
+        label: "생고기",
+        category: ItemCategory::Resource,
+        color: [214, 106, 100],
+        hint: "화덕에서 구우면 든든해져. 우클릭으로 먹을 수도 있어.",
+    },
+    ItemDefinition {
+        id: COOKED_MEAT,
+        name: "cooked_meat",
+        label: "구운 고기",
+        category: ItemCategory::Resource,
+        color: [170, 94, 52],
+        hint: "우클릭으로 먹어 허기를 크게 채워.",
+    },
+    ItemDefinition {
+        id: DUSK_SHARD,
+        name: "dusk_shard",
+        label: "어스름 조각",
+        category: ItemCategory::Resource,
+        color: [108, 84, 170],
+        hint: "밤의 망령이 남긴 조각이야. 귀환 부적의 재료.",
+    },
+    ItemDefinition {
+        id: RECALL_CHARM,
+        name: "recall_charm",
+        label: "귀환 부적",
+        category: ItemCategory::Tool,
+        color: [236, 186, 96],
+        hint: "우클릭으로 잠자리(없으면 시작점)로 돌아가.",
+    },
+    ItemDefinition {
+        id: BOW,
+        name: "bow",
+        label: "활",
+        category: ItemCategory::Tool,
+        color: [150, 98, 52],
+        hint: "우클릭을 길게 눌러 당겼다 놓으면 화살을 쏴.",
+    },
+    ItemDefinition {
+        id: ARROW,
+        name: "arrow",
+        label: "화살",
+        category: ItemCategory::Resource,
+        color: [196, 190, 178],
+        hint: "활에 쓰는 화살이야. 박힌 화살은 다시 주울 수 있어.",
+    },
+    ItemDefinition {
+        id: SPYGLASS,
+        name: "spyglass",
+        label: "망원경",
+        category: ItemCategory::Tool,
+        color: [200, 140, 78],
+        hint: "우클릭을 누르고 있으면 멀리 확대해서 봐.",
+    },
+    ItemDefinition {
+        id: EXPLORER_COMPASS,
+        name: "explorer_compass",
+        label: "탐험 나침반",
+        category: ItemCategory::Tool,
+        color: [208, 66, 60],
+        hint: "들고 있으면 가까운 유적의 방향과 거리를 알려 줘.",
+    },
+    ItemDefinition {
+        id: BUILDER_WAND,
+        name: "builder_wand",
+        label: "건축 지팡이",
+        category: ItemCategory::Tool,
+        color: [236, 196, 96],
+        hint: "블록 면을 우클릭하면 같은 블록을 최대 3×3으로 한 겹 더 쌓아.",
+    },
+    ItemDefinition {
+        id: IRON_ARMOR,
+        name: "iron_armor",
+        label: "철 갑옷",
+        category: ItemCategory::Tool,
+        color: [204, 202, 198],
+        hint: "우클릭으로 입으면 받는 피해가 40% 줄어.",
+    },
+    ItemDefinition {
+        id: DIAMOND_ARMOR,
+        name: "diamond_armor",
+        label: "금강석 갑옷",
+        category: ItemCategory::Tool,
+        color: [110, 220, 228],
+        hint: "우클릭으로 입으면 받는 피해가 60% 줄어.",
+    },
+    ItemDefinition {
+        id: APPLE,
+        name: "apple",
+        label: "사과",
+        category: ItemCategory::Resource,
+        color: [214, 52, 46],
+        hint: "나뭇잎에서 가끔 떨어져. 우클릭으로 먹어.",
+    },
+    ItemDefinition {
+        id: GOLDEN_APPLE,
+        name: "golden_apple",
+        label: "황금 사과",
+        category: ItemCategory::Resource,
+        color: [250, 206, 74],
+        hint: "먹으면 체력을 크게 회복해.",
+    },
+    ItemDefinition {
+        id: FISHING_ROD,
+        name: "fishing_rod",
+        label: "낚싯대",
+        category: ItemCategory::Tool,
+        color: [164, 112, 62],
+        hint: "물을 우클릭해 던지고, 찌가 물리면 다시 우클릭해.",
+    },
+    ItemDefinition {
+        id: RAW_FISH,
+        name: "raw_fish",
+        label: "생선",
+        category: ItemCategory::Resource,
+        color: [126, 168, 196],
+        hint: "화덕에서 구우면 든든해져.",
+    },
+    ItemDefinition {
+        id: COOKED_FISH,
+        name: "cooked_fish",
+        label: "구운 생선",
+        category: ItemCategory::Resource,
+        color: [206, 146, 82],
+        hint: "우클릭으로 먹어 허기를 채워.",
+    },
+    ItemDefinition {
+        id: GLIDER,
+        name: "glider",
+        label: "글라이더",
+        category: ItemCategory::Tool,
+        color: [96, 178, 220],
+        hint: "가방에 있으면 떨어지는 중에 Space를 눌러 활공해.",
+    },
+    ItemDefinition {
+        id: STEEL_PLATE,
+        name: "steel_plate",
+        label: "강철판",
+        category: ItemCategory::Resource,
+        color: [150, 160, 172],
+        hint: "화덕에서 철과 석탄으로 만들어. 골조와 기계의 재료야.",
+    },
+    ItemDefinition {
+        id: MICROCHIP,
+        name: "microchip",
+        label: "마이크로칩",
+        category: ItemCategory::Resource,
+        color: [60, 150, 96],
+        hint: "구리와 금으로 만드는 전자 부품. 도시 기술 산업의 핵심이야.",
+    },
+    ItemDefinition {
+        id: BATTERY,
+        name: "battery",
+        label: "축전지",
+        category: ItemCategory::Resource,
+        color: [70, 110, 200],
+        hint: "전기를 담아 두는 부품. 기계와 로봇에 들어가.",
+    },
+    ItemDefinition {
+        id: ROBOT_CORE,
+        name: "robot_core",
+        label: "로봇 코어",
+        category: ItemCategory::Resource,
+        color: [220, 226, 236],
+        hint: "도시 연구소가 비싸게 사 가는 첨단 부품이야.",
+    },
+    ItemDefinition {
+        id: GLASS_VIAL,
+        name: "glass_vial",
+        label: "빈 약병",
+        category: ItemCategory::Resource,
+        color: [200, 226, 236],
+        hint: "약초 가마솥에서 물약을 담는 병이야.",
+    },
+    ItemDefinition {
+        id: POTION_SWIFT,
+        name: "potion_swift",
+        label: "신속의 물약",
+        category: ItemCategory::Tool,
+        color: [96, 190, 240],
+        hint: "마시면 3분 동안 더 빨리 달려.",
+    },
+    ItemDefinition {
+        id: POTION_LEAP,
+        name: "potion_leap",
+        label: "도약의 물약",
+        category: ItemCategory::Tool,
+        color: [120, 230, 120],
+        hint: "마시면 3분 동안 훨씬 높이 뛰어.",
+    },
+    ItemDefinition {
+        id: POTION_MENDING,
+        name: "potion_mending",
+        label: "재생의 물약",
+        category: ItemCategory::Tool,
+        color: [240, 110, 160],
+        hint: "마시면 45초 동안 체력이 빠르게 차올라.",
+    },
+    ItemDefinition {
+        id: POTION_EMBER,
+        name: "potion_ember",
+        label: "불꽃 저항 물약",
+        category: ItemCategory::Tool,
+        color: [240, 140, 50],
+        hint: "마시면 3분 동안 용암과 불에 다치지 않아.",
+    },
+    ItemDefinition {
+        id: POTION_GILLS,
+        name: "potion_gills",
+        label: "아가미 물약",
+        category: ItemCategory::Tool,
+        color: [60, 120, 220],
+        hint: "마시면 3분 동안 물속에서 숨이 막히지 않고 빨리 헤엄쳐.",
+    },
+    ItemDefinition {
+        id: POTION_MIGHT,
+        name: "potion_might",
+        label: "힘의 물약",
+        category: ItemCategory::Tool,
+        color: [200, 50, 40],
+        hint: "마시면 3분 동안 근접 공격이 50% 세져.",
+    },
+    ItemDefinition {
+        id: POTION_FEATHER,
+        name: "potion_feather",
+        label: "깃털 물약",
+        category: ItemCategory::Tool,
+        color: [236, 232, 214],
+        hint: "마시면 3분 동안 천천히 떨어지고 낙하 피해를 받지 않아.",
+    },
+    ItemDefinition {
+        id: POTION_STONESKIN,
+        name: "potion_stoneskin",
+        label: "강철 피부 물약",
+        category: ItemCategory::Tool,
+        color: [150, 156, 170],
+        hint: "마시면 3분 동안 받는 피해가 40% 줄어.",
+    },
 ];
 
 pub fn definition(id: ItemId, blocks: &BlockRegistry) -> Option<ItemDefinition> {
@@ -168,7 +530,77 @@ pub fn definition(id: ItemId, blocks: &BlockRegistry) -> Option<ItemDefinition> 
 }
 
 pub const fn valid_item(id: ItemId) -> bool {
-    is_placeable(id) || (id >= SEED && id <= AXE)
+    is_placeable(id) || (id >= SEED && id <= item::LAST)
+}
+
+/// Food value restored when eaten: `(hunger, health)`.
+pub const fn food_value(id: ItemId) -> Option<(f32, f32)> {
+    match id {
+        RATION => Some((7.0, 3.0)),
+        COOKED_MEAT => Some((8.0, 2.0)),
+        RAW_MEAT => Some((3.0, 0.0)),
+        APPLE => Some((4.0, 1.0)),
+        GOLDEN_APPLE => Some((6.0, 8.0)),
+        RAW_FISH => Some((2.0, 0.0)),
+        COOKED_FISH => Some((6.0, 1.0)),
+        _ => None,
+    }
+}
+
+/// Fraction of incoming damage absorbed by worn armor.
+pub const fn armor_protection(id: ItemId) -> f32 {
+    match id {
+        IRON_ARMOR => 0.40,
+        DIAMOND_ARMOR => 0.60,
+        _ => 0.0,
+    }
+}
+
+pub const fn is_armor(id: ItemId) -> bool {
+    matches!(id, IRON_ARMOR | DIAMOND_ARMOR)
+}
+
+pub const fn is_sword(id: ItemId) -> bool {
+    matches!(id, SWORD | IRON_SWORD | DIAMOND_SWORD)
+}
+
+/// Melee damage dealt with the held item.
+pub const fn attack_damage(id: ItemId) -> f32 {
+    match id {
+        SWORD => 7.0,
+        IRON_SWORD => 9.5,
+        DIAMOND_SWORD => 12.5,
+        AXE => 5.0,
+        PICKAXE | STONE_PICKAXE | IRON_PICKAXE | DIAMOND_PICKAXE => 4.0,
+        _ => 3.0,
+    }
+}
+
+/// Pickaxe tier: `0` none, `1` wood, `2` stone, `3` iron, `4` diamond.
+pub const fn pickaxe_tier(id: ItemId) -> u8 {
+    match id {
+        PICKAXE => 1,
+        STONE_PICKAXE => 2,
+        IRON_PICKAXE => 3,
+        DIAMOND_PICKAXE => 4,
+        _ => 0,
+    }
+}
+
+/// Pickaxe tier needed for a block to drop anything, with its relative hardness.
+pub const fn masonry_requirement(block: BlockId) -> Option<(u8, f32)> {
+    Some(match block {
+        b::STONE | b::COBBLESTONE | b::GRANITE | b::LIMESTONE | b::KILN | b::MOSS_BRICK | b::BRICKS => (1, 1.0),
+        b::CONCRETE | b::ASPHALT | b::ROAD_MARKING => (1, 1.2),
+        b::STEEL_FRAME | b::MACHINE_BLOCK | b::SERVER_RACK => (2, 1.4),
+        b::BASALT => (1, 1.15),
+        b::DEEPSLATE => (1, 1.6),
+        b::COAL_ORE => (1, 1.25),
+        b::IRON_ORE | b::COPPER_ORE => (2, 1.35),
+        b::GOLD_ORE | b::DIAMOND_ORE => (3, 1.45),
+        b::OBSIDIAN => (4, 6.5),
+        _ => return None,
+    })
 }
 
 pub fn placeable_block(id: ItemId) -> Option<BlockId> {
@@ -193,6 +625,9 @@ pub struct Inventory {
     pub selected: usize,
     #[serde(default)]
     contents: Vec<ItemStack>,
+    /// Worn armor piece (kept outside `contents`).
+    #[serde(default)]
+    pub armor: ItemId,
 }
 
 impl Default for Inventory {
@@ -220,6 +655,7 @@ impl Inventory {
             slots: [EMPTY; HOTBAR_SLOTS],
             selected: 0,
             contents: Vec::new(),
+            armor: EMPTY,
         }
     }
     pub fn selected_item(&self) -> ItemId {
@@ -366,7 +802,59 @@ impl Inventory {
 
     pub fn take_contents(&mut self) -> Vec<ItemStack> {
         self.slots.fill(EMPTY);
-        std::mem::take(&mut self.contents)
+        let mut all = std::mem::take(&mut self.contents);
+        if self.armor != EMPTY {
+            all.push(ItemStack::new(std::mem::replace(&mut self.armor, EMPTY), 1));
+        }
+        all
+    }
+
+    /// Wears one `id` armor piece from the bag; any previous armor goes back into the bag.
+    pub fn equip_armor(&mut self, mode: WorldMode, id: ItemId) -> bool {
+        if !is_armor(id) || id == self.armor || !self.can_use(mode, id) {
+            return false;
+        }
+        let previous = self.armor;
+        if !mode.creative() {
+            if previous != EMPTY && !self.can_receive(ItemStack::new(previous, 1)) {
+                return false;
+            }
+            self.spend(id, 1);
+            if previous != EMPTY {
+                self.add(ItemStack::new(previous, 1));
+            }
+        }
+        self.armor = id;
+        true
+    }
+
+    /// Takes worn armor off back into the bag.
+    pub fn unequip_armor(&mut self, mode: WorldMode) -> bool {
+        if self.armor == EMPTY {
+            return false;
+        }
+        if !mode.creative() {
+            let stack = ItemStack::new(self.armor, 1);
+            if !self.can_receive(stack) {
+                return false;
+            }
+            self.add(stack);
+        }
+        self.armor = EMPTY;
+        true
+    }
+
+    pub fn protection(&self) -> f32 {
+        armor_protection(self.armor)
+    }
+
+    /// Linear color tint of worn armor for the player avatar.
+    pub fn armor_tint(&self) -> Option<[f32; 3]> {
+        match self.armor {
+            IRON_ARMOR => Some([0.62, 0.62, 0.64]),
+            DIAMOND_ARMOR => Some([0.16, 0.66, 0.72]),
+            _ => None,
+        }
     }
 
     pub fn sanitize(&mut self, mode: WorldMode) {
@@ -385,6 +873,60 @@ impl Inventory {
             self.slots[i] = if self.can_use(mode, id) { id } else { EMPTY };
         }
         self.selected = self.selected.min(HOTBAR_SLOTS - 1);
+        if !is_armor(self.armor) {
+            self.armor = EMPTY;
+        }
+    }
+}
+
+/// Where a recipe can be made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Station {
+    /// Anywhere, from the inventory.
+    Hand,
+    /// Within reach of a placed workbench.
+    Workbench,
+    /// Within reach of a placed kiln.
+    Kiln,
+    /// Within reach of a herb cauldron (potions).
+    Cauldron,
+}
+
+impl Station {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hand => "손",
+            Self::Workbench => "작업대",
+            Self::Kiln => "화덕",
+            Self::Cauldron => "약초 가마솥",
+        }
+    }
+    pub const fn block(self) -> Option<BlockId> {
+        match self {
+            Self::Hand => None,
+            Self::Workbench => Some(b::WORKBENCH),
+            Self::Kiln => Some(b::KILN),
+            Self::Cauldron => Some(b::HERB_CAULDRON),
+        }
+    }
+}
+
+/// Which crafting stations are close to the player.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NearbyStations {
+    pub workbench: bool,
+    pub kiln: bool,
+    pub cauldron: bool,
+}
+
+impl NearbyStations {
+    pub const fn has(self, station: Station) -> bool {
+        match station {
+            Station::Hand => true,
+            Station::Workbench => self.workbench,
+            Station::Kiln => self.kiln,
+            Station::Cauldron => self.cauldron,
+        }
     }
 }
 
@@ -392,68 +934,160 @@ impl Inventory {
 pub struct Recipe {
     pub inputs: &'static [(ItemId, u16)],
     pub result: ItemStack,
+    pub station: Station,
 }
 
-pub const RECIPES: [Recipe; 12] = [
-    Recipe {
-        inputs: &[(b::LOG, 1)],
-        result: ItemStack::new(b::OAK_PLANKS, 4),
-    },
-    Recipe {
-        inputs: &[(b::PINE_LOG, 1)],
-        result: ItemStack::new(b::OAK_PLANKS, 4),
-    },
-    Recipe {
-        inputs: &[(b::BIRCH_LOG, 1)],
-        result: ItemStack::new(b::OAK_PLANKS, 4),
-    },
-    Recipe {
-        inputs: &[(b::CHERRY_LOG, 1)],
-        result: ItemStack::new(b::OAK_PLANKS, 4),
-    },
-    Recipe {
-        inputs: &[(b::ACACIA_LOG, 1)],
-        result: ItemStack::new(b::OAK_PLANKS, 4),
-    },
-    Recipe {
-        inputs: &[(b::PALM_LOG, 1)],
-        result: ItemStack::new(b::OAK_PLANKS, 4),
-    },
-    Recipe {
-        inputs: &[(b::OAK_PLANKS, 4)],
-        result: ItemStack::new(PICKAXE, 1),
-    },
-    Recipe {
-        inputs: &[(b::OAK_PLANKS, 2), (b::COBBLESTONE, 1)],
-        result: ItemStack::new(HOE, 1),
-    },
-    Recipe {
-        inputs: &[(b::OAK_PLANKS, 1), (b::COBBLESTONE, 2)],
-        result: ItemStack::new(SWORD, 1),
-    },
-    Recipe {
-        inputs: &[(b::OAK_PLANKS, 2), (b::COBBLESTONE, 3)],
-        result: ItemStack::new(AXE, 1),
-    },
-    Recipe {
-        inputs: &[(GRAIN, 3)],
-        result: ItemStack::new(RATION, 1),
-    },
-    Recipe {
-        inputs: &[(b::COBBLESTONE, 3)],
-        result: ItemStack::new(b::BUCKET_EMPTY, 1),
-    },
+const fn hand(inputs: &'static [(ItemId, u16)], item: ItemId, count: u16) -> Recipe {
+    Recipe { inputs, result: ItemStack::new(item, count), station: Station::Hand }
+}
+const fn bench(inputs: &'static [(ItemId, u16)], item: ItemId, count: u16) -> Recipe {
+    Recipe { inputs, result: ItemStack::new(item, count), station: Station::Workbench }
+}
+const fn kiln(inputs: &'static [(ItemId, u16)], item: ItemId, count: u16) -> Recipe {
+    Recipe { inputs, result: ItemStack::new(item, count), station: Station::Kiln }
+}
+const fn brew(inputs: &'static [(ItemId, u16)], item: ItemId) -> Recipe {
+    Recipe { inputs, result: ItemStack::new(item, 1), station: Station::Cauldron }
+}
+
+pub const RECIPES: [Recipe; 87] = [
+    hand(&[(b::LOG, 1)], b::OAK_PLANKS, 4),
+    hand(&[(b::PINE_LOG, 1)], b::OAK_PLANKS, 4),
+    hand(&[(b::BIRCH_LOG, 1)], b::OAK_PLANKS, 4),
+    hand(&[(b::CHERRY_LOG, 1)], b::OAK_PLANKS, 4),
+    hand(&[(b::ACACIA_LOG, 1)], b::OAK_PLANKS, 4),
+    hand(&[(b::PALM_LOG, 1)], b::OAK_PLANKS, 4),
+    hand(&[(b::OAK_PLANKS, 4)], b::WORKBENCH, 1),
+    bench(&[(b::OAK_PLANKS, 4)], PICKAXE, 1),
+    bench(&[(b::OAK_PLANKS, 2), (b::COBBLESTONE, 3)], STONE_PICKAXE, 1),
+    bench(&[(b::OAK_PLANKS, 2), (IRON_INGOT, 3)], IRON_PICKAXE, 1),
+    bench(&[(b::OAK_PLANKS, 2), (DIAMOND, 3)], DIAMOND_PICKAXE, 1),
+    bench(&[(b::OAK_PLANKS, 2), (b::COBBLESTONE, 1)], HOE, 1),
+    bench(&[(b::OAK_PLANKS, 1), (b::COBBLESTONE, 2)], SWORD, 1),
+    bench(&[(b::OAK_PLANKS, 1), (IRON_INGOT, 2)], IRON_SWORD, 1),
+    bench(&[(b::OAK_PLANKS, 1), (DIAMOND, 2)], DIAMOND_SWORD, 1),
+    bench(&[(b::OAK_PLANKS, 2), (b::COBBLESTONE, 3)], AXE, 1),
+    bench(&[(COPPER_INGOT, 3)], b::BUCKET_EMPTY, 1),
+    bench(&[(b::COBBLESTONE, 8)], b::KILN, 1),
+    bench(&[(b::OAK_PLANKS, 3), (FLEECE, 3)], b::BEDROLL, 1),
+    bench(&[(FLEECE, 4)], b::WOOL, 1),
+    bench(&[(COAL, 1), (b::OAK_PLANKS, 1)], b::AMBER_LANTERN, 2),
+    bench(&[(b::COBBLESTONE, 4)], b::MOSS_BRICK, 4),
+    bench(&[(GOLD_INGOT, 2), (DUSK_SHARD, 2)], RECALL_CHARM, 1),
+    bench(&[(b::OAK_PLANKS, 3), (FLEECE, 2)], BOW, 1),
+    bench(&[(b::OAK_PLANKS, 1), (b::COBBLESTONE, 1)], ARROW, 4),
+    bench(&[(COPPER_INGOT, 2), (b::CLEAR_GLASS, 1)], SPYGLASS, 1),
+    bench(&[(IRON_INGOT, 2), (COPPER_INGOT, 1)], EXPLORER_COMPASS, 1),
+    bench(&[(GOLD_INGOT, 2), (b::OAK_PLANKS, 2)], BUILDER_WAND, 1),
+    bench(&[(IRON_INGOT, 6)], IRON_ARMOR, 1),
+    bench(&[(DIAMOND, 6)], DIAMOND_ARMOR, 1),
+    bench(&[(APPLE, 1), (GOLD_INGOT, 2)], GOLDEN_APPLE, 1),
+    bench(&[(b::OAK_PLANKS, 3), (FLEECE, 1)], FISHING_ROD, 1),
+    bench(&[(b::OAK_PLANKS, 8)], b::CRATE, 1),
+    kiln(&[(IRON_INGOT, 1), (COAL, 1)], STEEL_PLATE, 2),
+    kiln(&[(b::COBBLESTONE, 2), (b::SAND, 1)], b::CONCRETE, 4),
+    kiln(&[(b::GRAVEL, 2), (COAL, 1)], b::ASPHALT, 4),
+    bench(&[(b::ASPHALT, 4), (b::SAND, 1)], b::ROAD_MARKING, 4),
+    bench(&[(STEEL_PLATE, 2)], b::STEEL_FRAME, 4),
+    bench(&[(b::CLEAR_GLASS, 2), (STEEL_PLATE, 1)], b::CURTAIN_WALL, 4),
+    bench(&[(b::CURTAIN_WALL, 4), (b::AMBER_LANTERN, 1)], b::LIT_WINDOW, 4),
+    bench(&[(COPPER_INGOT, 2), (GOLD_INGOT, 1)], MICROCHIP, 2),
+    bench(&[(COPPER_INGOT, 1), (IRON_INGOT, 1), (COAL, 1)], BATTERY, 1),
+    bench(&[(MICROCHIP, 1), (b::CLEAR_GLASS, 2)], b::NEON_SIGN, 2),
+    bench(&[(MICROCHIP, 1), (b::CLEAR_GLASS, 2), (STEEL_PLATE, 1)], b::SOLAR_PANEL, 2),
+    bench(&[(MICROCHIP, 2), (STEEL_PLATE, 2)], b::SERVER_RACK, 1),
+    bench(&[(STEEL_PLATE, 3), (BATTERY, 1)], b::MACHINE_BLOCK, 1),
+    bench(&[(MICROCHIP, 2), (BATTERY, 1), (STEEL_PLATE, 2)], ROBOT_CORE, 1),
+    bench(&[(b::OAK_PLANKS, 3), (STEEL_PLATE, 1)], b::SCAFFOLD, 6),
+    bench(&[(FLEECE, 4), (b::OAK_PLANKS, 3), (COPPER_INGOT, 1)], GLIDER, 1),
+    bench(&[(FLEECE, 1), (b::OAK_PLANKS, 2), (COPPER_INGOT, 1)], b::SPRING_PAD, 2),
+    bench(&[(COAL, 3), (DUSK_SHARD, 1), (b::OAK_PLANKS, 2)], b::BLAST_BARREL, 2),
+    kiln(&[(b::IRON_ORE, 1), (COAL, 1)], IRON_INGOT, 1),
+    kiln(&[(b::COPPER_ORE, 1), (COAL, 1)], COPPER_INGOT, 1),
+    kiln(&[(b::GOLD_ORE, 1), (COAL, 1)], GOLD_INGOT, 1),
+    kiln(&[(b::IRON_ORE, 2), (b::OAK_PLANKS, 3)], IRON_INGOT, 2),
+    kiln(&[(GRAIN, 3)], RATION, 1),
+    kiln(&[(RAW_MEAT, 2), (COAL, 1)], COOKED_MEAT, 2),
+    kiln(&[(RAW_MEAT, 1), (b::OAK_PLANKS, 2)], COOKED_MEAT, 1),
+    kiln(&[(b::SAND, 2), (COAL, 1)], b::CLEAR_GLASS, 2),
+    kiln(&[(b::COBBLESTONE, 2), (COAL, 1)], b::STONE, 2),
+    kiln(&[(b::CLAY, 2), (COAL, 1)], b::TERRACOTTA_RED, 2),
+    kiln(&[(b::CLAY, 4), (COAL, 1)], b::BRICKS, 4),
+    kiln(&[(RAW_FISH, 2), (COAL, 1)], COOKED_FISH, 2),
+    kiln(&[(RAW_FISH, 1), (b::OAK_PLANKS, 2)], COOKED_FISH, 1),
+    kiln(&[(b::GRAVEL, 3), (COAL, 1)], b::COBBLESTONE, 3),
+    kiln(&[(b::MUD, 2), (COAL, 1)], b::TERRACOTTA_OCHRE, 2),
+    kiln(&[(b::LOG, 2)], COAL, 1),
+    // Homestead furniture and resonance circuits.
+    bench(&[(b::OAK_PLANKS, 8)], b::STORAGE_BOX, 1),
+    bench(&[(b::OAK_PLANKS, 6)], b::DOOR_CLOSED, 2),
+    bench(&[(b::OAK_PLANKS, 3)], b::LADDER, 4),
+    bench(&[(b::COBBLESTONE, 1), (b::OAK_PLANKS, 1)], b::LEVER_OFF, 1),
+    bench(&[(b::COBBLESTONE, 2)], b::PLATE_OFF, 1),
+    bench(&[(COPPER_INGOT, 1), (DUSK_SHARD, 1)], b::WIRE_OFF, 12),
+    bench(&[(COPPER_INGOT, 1), (b::GLOW_CRYSTAL, 1)], b::WIRE_OFF, 12),
+    bench(&[(b::AMBER_LANTERN, 1), (COPPER_INGOT, 1), (b::CLEAR_GLASS, 1)], b::LAMP_OFF, 1),
+    bench(&[(IRON_INGOT, 5), (COAL, 1)], b::HERB_CAULDRON, 1),
+    bench(&[(DIAMOND, 2), (b::OBSIDIAN, 4), (FLEECE, 2)], b::INSCRIPTION_TABLE, 1),
+    bench(&[(b::OAK_PLANKS, 6), (b::REED, 3)], b::BOOKSHELF, 1),
+    bench(&[(b::CLEAR_GLASS, 3)], GLASS_VIAL, 4),
+    // Potions at the herb cauldron.
+    brew(&[(GLASS_VIAL, 1), (b::WILDFLOWER_BLUE, 1), (GRAIN, 1)], POTION_SWIFT),
+    brew(&[(GLASS_VIAL, 1), (b::WILDFLOWER_GOLD, 1), (FLEECE, 1)], POTION_LEAP),
+    brew(&[(GLASS_VIAL, 1), (APPLE, 1), (b::WILDFLOWER_CORAL, 1)], POTION_MENDING),
+    brew(&[(GLASS_VIAL, 1), (b::MAGMA, 1), (COAL, 1)], POTION_EMBER),
+    brew(&[(GLASS_VIAL, 1), (b::KELP, 2), (RAW_FISH, 1)], POTION_GILLS),
+    brew(&[(GLASS_VIAL, 1), (COOKED_MEAT, 1), (DUSK_SHARD, 1)], POTION_MIGHT),
+    brew(&[(GLASS_VIAL, 1), (FLEECE, 2), (b::PETAL_CARPET, 1)], POTION_FEATHER),
+    brew(&[(GLASS_VIAL, 1), (IRON_INGOT, 1), (b::MUSHROOM, 1)], POTION_STONESKIN),
 ];
+
+/// Scans the cells around `feet` for crafting stations.
+pub fn find_nearby_stations(
+    mut block_at: impl FnMut(i32, i32, i32) -> BlockId,
+    feet: [i32; 3],
+) -> NearbyStations {
+    let mut found = NearbyStations::default();
+    for dy in -2..=3 {
+        for dz in -4..=4 {
+            for dx in -4..=4 {
+                match block_at(feet[0] + dx, feet[1] + dy, feet[2] + dz) {
+                    b::WORKBENCH => found.workbench = true,
+                    b::KILN => found.kiln = true,
+                    b::HERB_CAULDRON => found.cauldron = true,
+                    _ => {}
+                }
+                if found.workbench && found.kiln && found.cauldron {
+                    return found;
+                }
+            }
+        }
+    }
+    found
+}
 
 pub fn mining_seconds(block: BlockId, held: ItemId, blocks: &BlockRegistry) -> f32 {
     if !blocks.get(block).collidable {
         return 0.20;
     }
-    if is_masonry(block) {
-        return if held == PICKAXE { 0.72 } else { 3.6 };
+    if let Some((required, hardness)) = masonry_requirement(block) {
+        let tier = pickaxe_tier(held);
+        let speed: f32 = match tier {
+            0 => 5.0,
+            1 => 1.0,
+            2 => 0.72,
+            3 => 0.52,
+            _ => 0.40,
+        };
+        // Using too weak a pickaxe still works, just as slowly as the bare hand.
+        let speed = if tier < required { speed.max(4.0) } else { speed };
+        return 0.72 * hardness * speed;
     }
     if is_wood(block) {
         return if held == AXE { 0.42 } else { 1.65 };
+    }
+    if is_leaves(block) {
+        return 0.30;
     }
     0.54
 }
@@ -468,39 +1102,45 @@ fn is_wood(block: BlockId) -> bool {
             | b::ACACIA_LOG
             | b::PALM_LOG
             | b::OAK_PLANKS
+            | b::WORKBENCH
+            | b::BEDROLL
+            | b::TREASURE_CHEST
+            | b::CRATE
+            | b::SPRING_PAD
+            | b::BLAST_BARREL
     )
 }
 
-fn is_masonry(block: BlockId) -> bool {
-    matches!(
-        block,
-        b::STONE
-            | b::COBBLESTONE
-            | b::DEEPSLATE
-            | b::BASALT
-            | b::GRANITE
-            | b::LIMESTONE
-            | b::OBSIDIAN
-            | b::COAL_ORE
-            | b::IRON_ORE
-            | b::COPPER_ORE
-            | b::GOLD_ORE
-            | b::DIAMOND_ORE
-    )
+pub const fn is_leaves(block: BlockId) -> bool {
+    matches!(block, b::LEAVES | b::PINE_LEAVES | b::BIRCH_LEAVES | b::CHERRY_LEAVES
+        | b::AUTUMN_LEAVES_RED | b::AUTUMN_LEAVES_GOLD | b::ACACIA_LEAVES | b::PALM_LEAVES)
+}
+
+/// Deterministic bonus drop for a broken block at `pos` (apples from leaves).
+pub fn bonus_drop(block: BlockId, pos: [i32; 3], seed: u64) -> Option<ItemStack> {
+    if !is_leaves(block) {
+        return None;
+    }
+    let h = crate::world::terrain::hash64(
+        seed ^ (pos[0] as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (pos[1] as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+            ^ (pos[2] as u64).wrapping_mul(0x1656_67B1_9E37_79F9),
+    );
+    (h % 9 == 0).then_some(ItemStack::new(APPLE, 1))
 }
 
 pub fn block_drops(block: BlockId, held: ItemId) -> [ItemStack; 2] {
     let item = match block {
+        b::TREASURE_CHEST => b::CRATE,
         b::GRASS | b::SAVANNA_GRASS | b::GARDEN_SOIL => b::DIRT,
         b::TALL_GRASS | b::SAVANNA_TALL_GRASS | b::SUNGRAIN_SEEDLING | b::SUNGRAIN_GREEN => SEED,
         b::SUNGRAIN_RIPE => return [ItemStack::new(GRAIN, 3), ItemStack::new(SEED, 1)],
         b::STONE => b::COBBLESTONE,
-        _ => block,
+        b::COAL_ORE => COAL,
+        b::DIAMOND_ORE => DIAMOND,
+        _ => crate::world::block::base_state(block),
     };
-    let count = if valid_item(item) && (!is_masonry(block) || held == PICKAXE) {
-        1
-    } else {
-        0
-    };
+    let harvestable = masonry_requirement(block).is_none_or(|(tier, _)| pickaxe_tier(held) >= tier);
+    let count = if valid_item(item) && harvestable { 1 } else { 0 };
     [ItemStack::new(item, count), ItemStack::new(EMPTY, 0)]
 }

@@ -1,10 +1,16 @@
+pub mod alchemy;
+pub mod circuits;
 pub mod clock;
 pub mod commands;
 pub mod drops;
+pub mod city;
+pub mod economy;
+pub mod serde_u64;
 pub mod entities;
 pub mod gates;
 pub mod homestead;
 pub mod items;
 pub mod photo;
 pub mod player;
+pub mod quests;
 pub mod weather;

@@ -7,14 +7,21 @@ pub enum ScreenState {
     Pause,
     Inventory,
     Trade,
+    /// City hall: economy, companies, politics and planning of one city.
+    City,
+    /// A storage box's contents next to the player's bag.
+    Storage,
+    /// Inscription table: carve runes into the held tool.
+    Inscription,
     Journal,
     PhotoMode,
     Settings,
 }
 
 impl ScreenState {
+    /// Screens that always lock the cursor. Photo mode grabs it only while looking around.
     pub fn wants_cursor_grab(self) -> bool {
-        matches!(self, ScreenState::Playing | ScreenState::PhotoMode)
+        matches!(self, ScreenState::Playing)
     }
 
     pub fn pauses_world_sim(self) -> bool {
