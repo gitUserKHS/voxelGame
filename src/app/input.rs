@@ -194,10 +194,13 @@ pub fn keycode_to_str(code: KeyCode) -> Option<&'static str> {
         KeyCode::F1 => "F1",
         KeyCode::F2 => "F2",
         KeyCode::F3 => "F3",
+        KeyCode::F4 => "F4",
+        KeyCode::F5 => "F5",
         KeyCode::F6 => "F6",
         KeyCode::F7 => "F7",
         KeyCode::F8 => "F8",
         KeyCode::F9 => "F9",
+        KeyCode::F12 => "F12",
         _ => return None,
     })
 }
@@ -241,10 +244,13 @@ pub fn str_to_keycode(name: &str) -> Option<KeyCode> {
         "F1" => KeyCode::F1,
         "F2" => KeyCode::F2,
         "F3" => KeyCode::F3,
+        "F4" => KeyCode::F4,
+        "F5" => KeyCode::F5,
         "F6" => KeyCode::F6,
         "F7" => KeyCode::F7,
         "F8" => KeyCode::F8,
         "F9" => KeyCode::F9,
+        "F12" => KeyCode::F12,
         _ => return None,
     })
 }

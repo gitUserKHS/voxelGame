@@ -1160,7 +1160,9 @@ pub fn locate_nearest_structure(
     let want_city = matches!(stripped, "city" | "metropolis" | "town" | "도시");
 
     let mut best: Option<(&'static str, IVec3, f64)> = None;
+    let found = std::cell::Cell::new(false);
     let mut consider = |label: &'static str, pos: IVec3| {
+        found.set(true);
         let d2 = (f64::from(pos.x) - f64::from(origin.x)).powi(2)
             + (f64::from(pos.z) - f64::from(origin.z)).powi(2);
         if best.is_none_or(|b| d2 < b.2) {
@@ -1197,13 +1199,21 @@ pub fn locate_nearest_structure(
         }
     }
 
-    let r_cells = 4;
     let rx0 = floor_div(origin.x, GRID_CELL);
     let rz0 = floor_div(origin.z, GRID_CELL);
     let mut cell_places = Vec::new();
     let mut cell_villages = Vec::new();
+    // Search about 1.5 km first, then widen to about 4 km in rings when nothing turned up.
+    let mut inner = -1;
+    for r_cells in [4, 10] {
+        if found.get() {
+            break;
+        }
     for rz in (rz0 - r_cells)..=(rz0 + r_cells) {
         for rx in (rx0 - r_cells)..=(rx0 + r_cells) {
+            if (rx - rx0).abs().max((rz - rz0).abs()) <= inner {
+                continue;
+            }
             cell_places.clear();
             cell_villages.clear();
             let Some(candidate) = grid_candidate(gen, rx, rz) else { continue };
@@ -1219,6 +1229,8 @@ pub fn locate_nearest_structure(
                 }
             }
         }
+    }
+        inner = r_cells;
     }
 
     best.map(|(l, p, _)| (l, p))
@@ -1453,7 +1465,7 @@ fn build_village_building(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &Vill
                             let is_door = rz == hd && rx == 0 && y <= 2;
                             let is_win = y == 2 && ((on_x && rz == 0) || (on_z && rz == -hd && rx == 0));
                             let mat = if is_door {
-                                block_id::AIR
+                                block_id::DOOR_CLOSED
                             } else if is_win {
                                 block_id::CLEAR_GLASS
                             } else {
@@ -1512,7 +1524,7 @@ fn build_village_building(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &Vill
                             let door = rz == hd && rx == 0 && y <= 2;
                             let win = y == 2 && !door && (rx == 0 || rz == -hd / 2);
                             let corner = (rx.abs() == hw && rz == -hd) || (rx == -hw && rz == hd) || (rx == 1 && rz == hd);
-                            w.set(rx, y, rz, if door { block_id::AIR } else if win { block_id::CLEAR_GLASS } else if corner { pal.trim } else { pal.wall });
+                            w.set(rx, y, rz, if door { block_id::DOOR_CLOSED } else if win { block_id::CLEAR_GLASS } else if corner { pal.trim } else { pal.wall });
                         }
                     }
                 }
@@ -1639,7 +1651,9 @@ fn build_village_building(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &Vill
                             let corner = rx.abs() == 2 && rz.abs() == 2;
                             let door = y <= 2 && rx == 0 && rz == 2;
                             let win = !door && y % 4 == 2 && (rx == 0 || rz == 0);
-                            let mat = if door || win {
+                            let mat = if door {
+                                block_id::DOOR_CLOSED
+                            } else if win {
                                 block_id::AIR
                             } else if corner {
                                 pal.trim
@@ -1675,7 +1689,7 @@ fn build_village_building(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &Vill
                         if rim {
                             let door = y <= 2 && rx == 0 && rz == r;
                             if door {
-                                w.set(rx, y, rz, block_id::AIR);
+                                w.set(rx, y, rz, block_id::DOOR_CLOSED);
                             } else {
                                 let mat = if y <= 3 {
                                     pal.foundation

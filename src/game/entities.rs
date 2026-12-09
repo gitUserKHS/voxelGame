@@ -1,7 +1,7 @@
 use crate::world::block::{block_id, is_flora, is_fluid, is_lava, BlockRegistry};
 use crate::world::dimension::DimensionId;
 use crate::world::terrain::{hash64, Biome};
-use crate::world::types::{DVec3, SEA_LEVEL};
+use crate::world::types::{BlockId, DVec3, SEA_LEVEL};
 use crate::world::world::World;
 use bytemuck::{Pod, Zeroable};
 
@@ -1072,6 +1072,9 @@ impl EntityManager {
                         let iz = nz.floor() as i32;
                         let cur_y = e.pos.y.floor() as i32;
                         let mut found_ground = None;
+                        // Villagers slip through closed doors; other creatures are kept out.
+                        let villager = e.kind == EntityKind::Villager;
+                        let blocks_body = |b: BlockId| blocks.get(b).collidable && !(villager && b == block_id::DOOR_CLOSED);
                         for dy in [-1_i32, 0, -2, 1] {
                             let test_y = cur_y + dy - 1;
                             let floor_b = world.get_block(ix, test_y, iz, false);
@@ -1080,9 +1083,9 @@ impl EntityManager {
                             if blocks.get(floor_b).collidable
                                 && floor_b != block_id::MAGMA
                                 && !is_lava(floor_b)
-                                && !blocks.get(body_b).collidable
+                                && !blocks_body(body_b)
                                 && !is_fluid(body_b)
-                                && !blocks.get(head_b).collidable
+                                && !blocks_body(head_b)
                             {
                                 found_ground = Some((test_y + 1) as f64);
                                 break;

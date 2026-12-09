@@ -1053,6 +1053,10 @@ fn test_chat_commands_and_gamerules() {
 
     run_cmd!("/locate structure village");
     assert!(chat.messages.back().unwrap().text.contains("Village"));
+    run_cmd!("/locate city");
+    assert!(chat.messages.back().unwrap().text.contains("City"), "bare /locate city works");
+    run_cmd!("/locate structure 도시");
+    assert!(chat.messages.back().unwrap().text.contains("City"));
 
     world_mode = WorldMode::Survival;
     run_cmd!("/gm creative");
@@ -1779,4 +1783,50 @@ fn tamed_fox_is_saved_and_restored() {
     fresh.restore_companions(&saved);
     assert_eq!(fresh.companions().len(), 1);
     assert!(fresh.entities.iter().any(|e| e.tamed && e.kind == EntityKind::ForestFox));
+}
+
+#[test]
+fn every_default_binding_maps_to_a_key() {
+    use koa_voxel::app::input::{keycode_to_str, str_to_keycode, ControlsConfig};
+    for (action, name) in &ControlsConfig::default().bindings {
+        let code = str_to_keycode(name).unwrap_or_else(|| panic!("{action:?} bound to unknown key {name}"));
+        assert_eq!(keycode_to_str(code), Some(name.as_str()));
+    }
+}
+
+#[test]
+fn village_houses_have_two_high_doors() {
+    use koa_voxel::world::structures::VillageBuildingKind;
+    let mut doors = 0;
+    let mut houses = 0;
+    for seed in [2026u64, 99999, 7] {
+        let world = World::new(seed, TerrainPreset::Balanced, None, None);
+        let mut plans: Vec<_> = world.structures().map(|m| m.village_plans.clone()).unwrap_or_default();
+        for c in world.nearby_village_centers(DVec3::new(0.0, 80.0, 0.0)).into_iter().take(3) {
+            let _ = world.get_block(c.x, c.y, c.z, true);
+            if let Some(p) = koa_voxel::world::structures::cached_village_plan(world.generator(), c) {
+                plans.push((*p).clone());
+            }
+        }
+        for plan in &plans {
+            for b in plan.buildings.iter().filter(|b| b.kind == VillageBuildingKind::Cottage) {
+                houses += 1;
+                let a = b.anchor;
+                let r = b.half_w.max(b.half_d) + 2;
+                for y in a.y..=a.y + 3 {
+                    for z in a.z - r..=a.z + r {
+                        for x in a.x - r..=a.x + r {
+                            if world.get_block(x, y, z, true) == block_id::DOOR_CLOSED
+                                && world.get_block(x, y + 1, z, true) == block_id::DOOR_CLOSED
+                            {
+                                doors += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(houses > 0);
+    assert!(doors >= houses, "each cottage has a two-high door ({doors} doors, {houses} houses)");
 }

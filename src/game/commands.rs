@@ -225,9 +225,11 @@ impl ChatState {
                 1 => {
                     push_if("structure");
                     push_if("biome");
+                    push_if("city");
+                    push_if("village");
                 }
                 2 if parts.get(1).copied() == Some("structure") => {
-                    for s in ["village", "keep", "pyramid", "watchtower", "ember_gate", "aether_gate", "citadel", "pavilion"] {
+                    for s in ["village", "city", "keep", "pyramid", "watchtower", "vault", "ember_gate", "aether_gate", "citadel", "pavilion"] {
                         push_if(s);
                     }
                 }
@@ -897,8 +899,19 @@ pub fn execute_chat_input(
         }
 
         "/locate" => {
+            // `/locate city` and `/locate 사막` work too: a bare name is tried as a structure, then a biome.
+            let explicit = args.first().is_some_and(|a| matches!(a.to_lowercase().as_str(), "structure" | "s" | "biome" | "b"));
+            let shorthand: Vec<&str>;
+            let args: &[&str] = if !explicit && !args.is_empty() {
+                let name = args.join(" ");
+                let kind = if Biome::from_name(&name).is_some() { "biome" } else { "structure" };
+                shorthand = std::iter::once(kind).chain(args.iter().copied()).collect();
+                &shorthand
+            } else {
+                &args
+            };
             if args.len() < 2 {
-                chat.push_msg("사용법: /locate <structure|biome> <이름>", ChatTone::Error);
+                chat.push_msg("사용법: /locate <structure|biome> <이름>  (예: /locate city, /locate structure village)", ChatTone::Error);
             } else {
                 let cur_i = IVec3::new(
                     ctx.player_pos.x.floor() as i32,
