@@ -462,10 +462,31 @@ impl AppRuntime {
         }
     }
 
+    // Coordinates and entity IDs belong to one world and dimension only.
+    fn clear_local_events(&mut self) {
+        self.city_cache = None;
+        self.city_inside = None;
+        self.city_view = None;
+        self.city_timer = 0.0;
+        self.city_build_cursor = 0;
+        self.ui_state.city_policy = None;
+        self.city_raid = None;
+        self.raid = None;
+        self.storage_open = None;
+        self.inscription_table = None;
+        self.pressed_plates.clear();
+        self.fuses.clear();
+        self.arrows.clear();
+        self.fishing = None;
+        self.compass_target = None;
+        self.compass_timer = 0.0;
+    }
+
     fn switch_world(&mut self, meta: WorldMeta) {
         if !self.save_all() {
             return;
         }
+        self.clear_local_events();
         self.active_meta = meta;
         let world_dir = worlds_root(&self.app_root).join(&self.active_meta.id);
         let (dim, world, streamer, pos, yaw, pitch, movement, hotbar, clock, weather, journal, entities, homestead, dropped_items) =
@@ -549,9 +570,7 @@ impl AppRuntime {
             target != DimensionId::Overworld,
         );
         self.dimension = target;
-        self.arrows.clear();
-        self.fishing = None;
-        self.compass_target = None;
+        self.clear_local_events();
         self.world = world;
         self.streamer = streamer;
         self.retained_scan = u64::MAX;
@@ -1106,7 +1125,7 @@ impl AppRuntime {
                     match locate_nearest_structure(self.world.generator(), manifest, origin, "city") {
                         Some((_, a)) => {
                             log::info!("verify: city at {a:?}");
-                            self.player_pos = DVec3::new(f64::from(a.x) + 0.5, f64::from(a.y) + 38.0, f64::from(a.z) + 84.0);
+                            self.player_pos = DVec3::new(f64::from(a.x) + 0.5, f64::from(a.y) + 72.0, f64::from(a.z) + 133.0);
                         }
                         None => log::warn!("verify: no city found near {origin:?}"),
                     }
@@ -1121,7 +1140,8 @@ impl AppRuntime {
                 if wait_for_teleport(&mut self.verify, &self.streamer) { return None; }
                 if sub_frame == 0 {
                     self.yaw = -std::f64::consts::FRAC_PI_2;
-                    self.pitch = -0.32;
+                    self.pitch = -0.45;
+                    self.clock.set_ticks(2700.0);
                     self.camera = CameraView::FirstPerson;
                 }
                 "25_city_skyline.png"
@@ -1132,7 +1152,7 @@ impl AppRuntime {
                     let p = self.player_pos;
                     let here = IVec3::new(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
                     let hour = absolute_hour(self.dawn, self.clock.ticks());
-                    if let Some(&(c, seed)) = koa_voxel::world::structures::city_placements_near(self.world.generator(), here, 400).first() {
+                    if let Some(&(c, seed)) = koa_voxel::world::structures::cities_near(self.world.generator(), self.world.structures().map(|m| &**m), here, 400).iter().min_by_key(|(c,_)| (c.x-here.x).pow(2) + (c.z-here.z).pow(2)) {
                         let center = [c.x, c.y, c.z];
                         let ci = self.city_index(center).unwrap_or_else(|| {
                             self.homestead.cities.push(koa_voxel::game::city::CityState::new(center, seed, hour - 240));
@@ -1174,10 +1194,54 @@ impl AppRuntime {
                 "30_city_market.png"
             }
             30 => {
+                self.ui_state.city_tab = 5;
+                "35_city_freight.png"
+            }
+            31..=34 => {
+                let Some(ci) = self.viewed_city().or_else(|| self.homestead.cities.len().checked_sub(1)) else {
+                    log::error!("verify: city missing for street scenes");
+                    self.verify.as_mut().unwrap().done = true;
+                    return None;
+                };
+                let [x,y,z] = self.homestead.cities[ci].center;
+                if self.verify.as_ref().unwrap().teleport_start.is_none() {
+                    self.screen = ScreenState::Playing;
+                    self.active_meta.mode = WorldMode::Creative;
+                    self.movement.mode = MovementMode::Flying;
+                    self.movement.vertical_velocity = 0.0;
+                    self.player_pos = if step == 33 {
+                        DVec3::new(f64::from(x)-16.5, f64::from(y)+12.0, f64::from(z)-34.5)
+                    } else if step == 34 {
+                        DVec3::new(f64::from(x)+28.5, f64::from(y)+159.0, f64::from(z)+49.5)
+                    } else if step == 31 {
+                        DVec3::new(f64::from(x)-12.5, f64::from(y)+3.4, f64::from(z)+10.0)
+                    } else {
+                        DVec3::new(f64::from(x)-12.5, f64::from(y)-5.3, f64::from(z)+7.5)
+                    };
+                    self.yaw = match step { 33 => -0.34, 34 => -1.96, _ => 0.0 };
+                    self.pitch = match step { 33 => -0.09, 34 => -1.27, _ => -0.06 };
+                    if step >= 33 {
+                        self.hide_hud = true;
+                        self.clock.set_ticks(9400.0);
+                    }
+                    self.verify.as_mut().unwrap().teleport_start = Some(Instant::now());
+                    return None;
+                }
+                if wait_for_teleport(&mut self.verify, &self.streamer) { return None; }
+                match step {
+                    31 => "36_city_street.png",
+                    32 => "37_city_concourse.png",
+                    33 => "38_city_river.png",
+                    _ => "39_city_aerial.png",
+                }
+            }
+            35 => {
                 // Homestead gallery: lever-powered wire, lamps and a door, ladder, storage, cauldron and table.
                 if sub_frame == 0 {
-                    self.city_view = None;
                     self.screen = ScreenState::Playing;
+                    self.city_view = None;
+                    self.hide_hud = false;
+                    self.player_pos.y -= 81.0;
                     self.build_homestead_gallery();
                     let id = self.entities.summon(koa_voxel::game::entities::EntityKind::ForestFox,
                         self.player_pos + camera_basis(self.yaw, 0.0).forward * 3.0 - DVec3::new(0.0, self.collision_cfg.eye_height, 0.0));
@@ -1185,7 +1249,7 @@ impl AppRuntime {
                 }
                 "31_homestead_circuits.png"
             }
-            31 => {
+            36 => {
                 if sub_frame == 0 {
                     let p = self.gallery_storage;
                     self.open_storage(p);
@@ -1205,7 +1269,7 @@ impl AppRuntime {
                 }
                 "32_storage_box.png"
             }
-            32 => {
+            37 => {
                 if sub_frame == 0 {
                     self.active_meta.mode = WorldMode::Survival;
                     self.homestead.experience = koa_voxel::game::alchemy::points_for_level(9) + 5;
@@ -1222,11 +1286,41 @@ impl AppRuntime {
                 }
                 "33_inscription_table.png"
             }
-            33 => {
+            38 => {
                 // Survival HUD with the experience bar and running potion effects.
                 self.screen = ScreenState::Playing;
                 self.inscription_table = None;
                 "34_effects_hud.png"
+            }
+            39 | 40 => {
+                if self.verify.as_ref().unwrap().teleport_start.is_none() {
+                    self.active_meta.mode = WorldMode::Creative;
+                    self.movement.mode = MovementMode::Flying;
+                    self.movement.vertical_velocity = 0.0;
+                    self.movement.fly_vel = DVec3::default();
+                    self.camera = CameraView::FirstPerson;
+                    self.screen = ScreenState::Playing;
+                    self.clock.set_ticks(2300.0);
+                    let manifest = self.world.structures().map(|m| m.as_ref());
+                    if let Some((_, a)) = locate_nearest_structure(self.world.generator(), manifest,
+                        IVec3::new(0, 80, 0), "garden")
+                    {
+                        log::info!("verify: garden at {a:?}");
+                        let site = koa_voxel::world::structures::garden_in_cell(self.world.generator(), manifest, a)?;
+                        let eye = if step == 39 { site.local_position(18, 19, 26) } else { site.local_position(0, 4, 10) };
+                        self.player_pos = DVec3::new(eye.x as f64 + 0.5, eye.y as f64, eye.z as f64 + 0.5);
+                        self.yaw = site.entrance_yaw() - if step == 39 { 0.605 } else { 0.0 };
+                        self.homestead.effects.clear();
+                        self.hotbar.pick(item::HOE);
+                    } else {
+                        log::warn!("verify: no garden near spawn");
+                    }
+                    self.verify.as_mut().unwrap().teleport_start = Some(Instant::now());
+                    return None;
+                }
+                if wait_for_teleport(&mut self.verify, &self.streamer) { return None; }
+                self.pitch = if step == 39 { -0.40 } else { 0.015 };
+                if step == 39 { "40_sun_garden.png" } else { "41_tree_house.png" }
             }
             _ => {
                 self.verify.as_mut().unwrap().done = true;
@@ -1385,15 +1479,14 @@ impl AppRuntime {
         let mut changed = rustc_hash::FxHashSet::default();
         for dz in -3_i32..=3 {
             for dx in -4_i32..=4 {
-                for dy in -1..=3 {
+                let surface = koa_voxel::world::structures::farm_surface(
+                    4, 3, dx, dz, block_id::LOG, self.active_meta.seed,
+                );
+                for dy in -2..=7 {
                     let id = match dy {
-                        -1 => block_id::DIRT,
-                        0 if dz == 0 => block_id::WATER,
-                        0 if dx.abs() <= 3 && dz.abs() <= 2 => block_id::GARDEN_SOIL,
-                        0 => block_id::OAK_PLANKS,
-                        1 if dx.abs() <= 3 && dz.abs() <= 2 && dz != 0 => {
-                            block_id::SUNGRAIN_SEEDLING + (dx + 3) as u16 % 3
-                        }
+                        -2 => block_id::DIRT,
+                        -1 => block_id::CLAY,
+                        0..=2 => surface[dy as usize],
                         _ => block_id::AIR,
                     };
                     if self.world.set_block(x + dx, y + dy, z + dz, id).is_some() {
@@ -1409,12 +1502,12 @@ impl AppRuntime {
             }
         }
         let sheep = self.entities.summon(koa_voxel::game::entities::EntityKind::MeadowSheep,
-            DVec3::new(x as f64 + 3.5, y as f64 + 1.0, z as f64 + 3.5));
+            DVec3::new(x as f64 + 2.5, y as f64 + 2.0, z as f64 + 3.5));
         self.entities.feed_sheep(sheep);
         self.hotbar.assign(item::SEED);
-        self.player_pos = DVec3::new(x as f64 - 6.0, y as f64 + 5.2, z as f64 + 4.0);
-        self.yaw = -0.54;
-        self.pitch = -0.48;
+        self.player_pos = DVec3::new(x as f64 - 7.5, y as f64 + 7.5, z as f64 + 5.0);
+        self.yaw = -0.52;
+        self.pitch = -0.58;
     }
 
     fn update_and_render(&mut self, event_loop: &ActiveEventLoop) {
@@ -1973,6 +2066,9 @@ impl AppRuntime {
             } else {
                 targeted_block = hit_opt.map(|h| h.block_pos);
                 match hit_opt.map(|hit| hit.block) {
+                    Some(block_id::SERVER_RACK) if !self.movement.sneaking && self.city_inside.is_some() => {
+                        self.interact_prompt = Some("우클릭 · 시청 물류 의뢰".into());
+                    }
                     Some(block_id::SUNGRAIN_RIPE) => self.interact_prompt = Some("우클릭 · 햇곡 수확".into()),
                     Some(block_id::BLAST_BARREL) if !self.movement.sneaking => {
                         self.interact_prompt = Some("우클릭 · 도화선 붙이기 (3초 뒤 폭발)".into());
@@ -2043,10 +2139,11 @@ impl AppRuntime {
                         self.mine_block(hit, sel, dt as f32);
                     } else {
                         self.mining = None;
-                        let interactive = matches!(hit.block, block_id::BEDROLL | block_id::WORKBENCH | block_id::KILN
+                        let interactive = (matches!(hit.block, block_id::BEDROLL | block_id::WORKBENCH | block_id::KILN
                             | block_id::TREASURE_CHEST | block_id::BLAST_BARREL | block_id::STORAGE_BOX
                             | block_id::DOOR_CLOSED | block_id::DOOR_OPEN | block_id::LEVER_OFF | block_id::LEVER_ON
                             | block_id::HERB_CAULDRON | block_id::INSCRIPTION_TABLE)
+                            || hit.block == block_id::SERVER_RACK && self.city_inside.is_some())
                             && !self.movement.sneaking;
                         if do_place && !is_gate_block(hit.block) && !interactive {
                             self.place_repeat_timer = 0.20;
@@ -2325,7 +2422,7 @@ impl AppRuntime {
         if !matches!(self.screen, ScreenState::Title | ScreenState::WorldSelect) {
             self.emit_gear();
         }
-        if matches!(self.screen, ScreenState::Playing | ScreenState::Chat) && self.camera.is_first_person() {
+        if matches!(self.screen, ScreenState::Playing | ScreenState::Chat) && self.camera.is_first_person() && !self.hide_hud {
             self.held_mesh.held(&self.blocks, HeldView {
                 item: self.hotbar.selected_item(),
                 bob_phase: self.movement.bob_phase as f32,
@@ -2564,7 +2661,8 @@ impl AppRuntime {
                     self.market_trade(good, false);
                 }
             }
-            UiCommand::CityBuy(_)
+            UiCommand::CityDelivery(_)
+            | UiCommand::CityBuy(_)
             | UiCommand::CitySell(_)
             | UiCommand::CityInvest(_)
             | UiCommand::CityClaimDividends
@@ -2708,7 +2806,10 @@ impl AppRuntime {
         use koa_voxel::world::structures::{cached_village_plan, VillageBuildingKind as K};
         let mut homes = Vec::new();
         let mut workplaces = Vec::new();
-        if let Some(plan) = cached_village_plan(self.world.generator(), c) {
+        let cached = cached_village_plan(self.world.generator(), c);
+        let starter = self.world.structures().and_then(|m| m.village_plans.iter()
+            .find(|p| p.center.x == c.x && p.center.z == c.z));
+        if let Some(plan) = starter.or(cached.as_deref()) {
             for b in &plan.buildings {
                 let p = [b.anchor.x, b.anchor.y, b.anchor.z];
                 match b.kind {
@@ -2833,7 +2934,7 @@ impl AppRuntime {
         let cell = IVec3::new((p.x / 64.0).floor() as i32, 0, (p.z / 64.0).floor() as i32);
         if self.city_cache.as_ref().is_none_or(|(c, _)| *c != cell) {
             let here = IVec3::new(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
-            let found = koa_voxel::world::structures::city_placements_near(self.world.generator(), here, 640);
+            let found = koa_voxel::world::structures::cities_near(self.world.generator(), self.world.structures().map(|m| &**m), here, 640);
             self.city_cache = Some((cell, found));
         }
         let places = self.city_cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default();
@@ -2855,7 +2956,8 @@ impl AppRuntime {
             if d < 180.0 {
                 self.report_city(ci, events);
             }
-            if koa_voxel::world::city::inside_city(c, p.x.floor() as i32, p.z.floor() as i32, 6) {
+            if koa_voxel::world::city::inside_city(c, p.x.floor() as i32, p.z.floor() as i32, 6)
+                && koa_voxel::world::city::boundary_distance(&koa_voxel::world::city::initial_lots(seed), p.x.floor() as i32 - c.x, p.z.floor() as i32 - c.z) <= 6 {
                 inside = Some(ci);
             }
             self.city_raid_tick(ci, d);
@@ -2864,7 +2966,7 @@ impl AppRuntime {
         if inside_center != self.city_inside {
             if let Some(ci) = inside {
                 let city = &self.homestead.cities[ci];
-                let text = format!("🌆 {}에 온 걸 환영해! 인구 {}명 · 시장 {} · 시민을 우클릭하면 시청 업무를 볼 수 있어",
+                let text = format!("🌆 {}에 온 걸 환영해! 인구 {}명 · 시장 {} · 시민이나 서버 랙을 우클릭해 봐",
                     city.name, city.population(), city.gov.mayor);
                 self.ui_state.show_toast(text);
                 self.unlock(Challenge::CityLights);
@@ -2897,7 +2999,7 @@ impl AppRuntime {
         let city = &self.homestead.cities[ci];
         let center = IVec3::new(city.center[0], city.center[1], city.center[2]);
         let mut plans = Vec::new();
-        for idx in 0..city.residents.len().min(12) {
+        for idx in 0..city.residents.len() {
             let (activity, lot) = city.resident_destination(hour, idx);
             let o = lot_origin(center, lot);
             // Each resident gets a spot on the lot's front sidewalk.
@@ -2910,12 +3012,27 @@ impl AppRuntime {
                 Some(LotKind::Office | LotKind::TechLab | LotKind::CityHall) => 3,
                 _ => (idx % 3) as u8,
             };
-            plans.push((idx as u8, pos, activity == koa_voxel::game::city::CityActivity::Sleeping, variant));
+            let d2 = (pos.x - self.player_pos.x).powi(2) + (pos.z - self.player_pos.z).powi(2);
+            if d2 < 100.0 * 100.0 {
+                plans.push((idx as u8, pos, activity == koa_voxel::game::city::CityActivity::Sleeping, variant, d2));
+            }
         }
         let tag_center = city.center;
-        for (idx, pos, idle, variant) in plans {
+        plans.sort_by(|a,b| a.4.total_cmp(&b.4));
+        plans.truncate(24);
+        self.entities.entities.retain(|e| !e.citizen.is_some_and(|(c,i)| c == tag_center && !plans.iter().any(|plan| plan.0 == i)));
+        for (idx, pos, idle, variant, _) in plans {
             self.entities.ensure_citizen((tag_center, idx), pos, variant);
-            self.entities.set_villager_goal(tag_center, idx, pos, idle);
+            let mut target = pos;
+            if let Some(e) = self.entities.entities.iter_mut().find(|e| e.citizen == Some((tag_center,idx))) {
+                e.variant = variant;
+                let (cx,cz) = (f64::from(center.x),f64::from(center.z));
+                if let Some((wx,wz)) = koa_voxel::world::city::crossing_waypoint(e.pos.x-cx,e.pos.z-cz,pos.z-cz) {
+                    target.x = cx + wx;
+                    target.z = cz + wz;
+                }
+            }
+            self.entities.set_villager_goal(tag_center, idx, target, idle);
         }
     }
 
@@ -2931,10 +3048,14 @@ impl AppRuntime {
                 let mut ids = Vec::new();
                 for i in 0..count {
                     let a = i as f64 * std::f64::consts::TAU / count as f64 + 0.3;
-                    let r = f64::from(koa_voxel::world::city::CITY_HALF) + 6.0;
-                    let x = center[0] + (a.cos() * r) as i32;
-                    let z = center[2] + (a.sin() * r) as i32;
-                    let y = self.world.generator().surface_height(x, z).max(center[1]) + 1;
+                    // Spawn on nearby streets, outside buildings and within the entity retention radius.
+                    let street = |v: f64, c: i32| c + ((v - f64::from(c) - 10.0) / 20.0).round().clamp(-5.0, 4.0) as i32 * 20 + 10;
+                    let x = street(self.player_pos.x + a.cos() * 34.0, center[0]);
+                    let z = street(self.player_pos.z + a.sin() * 34.0, center[2]);
+                    let y = center[1] + 1;
+                    if matches!(self.world.get_block(x,y-1,z,false), block_id::AIR | block_id::WATER)
+                        || self.world.get_block(x,y,z,false) != block_id::AIR
+                        || self.world.get_block(x,y+1,z,false) != block_id::AIR { continue; }
                     let id = self.entities.summon(koa_voxel::game::entities::EntityKind::DuskWraith,
                         DVec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5));
                     if let Some(e) = self.entities.entities.iter_mut().find(|e| e.id == id) {
@@ -2942,6 +3063,8 @@ impl AppRuntime {
                     }
                     ids.push(id);
                 }
+                let count = ids.len();
+                if count == 0 { return; }
                 self.city_raid = Some((center, ids));
                 self.audio.play(AudioCue::Hurt);
                 self.ui_state.show_toast(format!("🚨 {name}에 망령 {count}마리가 쳐들어와! 방위군(방어력 {defense:.0})과 함께 막아 줘"));
@@ -2983,14 +3106,16 @@ impl AppRuntime {
     /// True when every section a lot's buildings can touch is loaded.
     fn city_lot_loaded(&self, origin: IVec3) -> bool {
         use koa_voxel::world::city::{LOT_SIZE, MAX_BUILDING_HEIGHT};
+        let top = origin.y + MAX_BUILDING_HEIGHT + 3;
         let mut y = origin.y;
-        while y <= origin.y + MAX_BUILDING_HEIGHT + 3 {
+        loop {
             for (dx, dz) in [(0, 0), (LOT_SIZE - 1, 0), (0, LOT_SIZE - 1), (LOT_SIZE - 1, LOT_SIZE - 1)] {
                 if self.world.get_section(SectionCoord::from_world_block(origin.x + dx, y, origin.z + dz)).is_none() {
                     return false;
                 }
             }
-            y += 16;
+            if y == top { break; }
+            y = (y + koa_voxel::world::types::SECTION_SIZE_I32).min(top);
         }
         true
     }
@@ -3000,11 +3125,14 @@ impl AppRuntime {
     fn step_city_builder(&mut self) {
         use koa_voxel::world::city::{building_block, lot_origin, LotKind, LOT_COUNT, LOT_SIZE};
         let p = self.player_pos;
-        let Some(ci) = self.homestead.cities.iter().position(|c| {
-            (f64::from(c.center[0]) - p.x).powi(2) + (f64::from(c.center[2]) - p.z).powi(2) < 200.0 * 200.0
-        }) else {
-            return;
-        };
+        // Only build on sites that the current terrain generator still reserves.
+        let Some((_, places)) = &self.city_cache else { return };
+        let closest = places.iter().filter_map(|(center,_)| {
+            let d2 = (f64::from(center.x) - p.x).powi(2) + (f64::from(center.z) - p.z).powi(2);
+            if d2 >= 200.0 * 200.0 { return None; }
+            self.city_index([center.x,center.y,center.z]).map(|i| (i,d2))
+        }).min_by(|a,b| a.1.total_cmp(&b.1));
+        let Some((ci,_)) = closest else { return };
         let c = self.homestead.cities[ci].center;
         let center = IVec3::new(c[0], c[1], c[2]);
         let feet = p.y - self.collision_cfg.eye_height;
@@ -3016,6 +3144,7 @@ impl AppRuntime {
             }
             let i = (self.city_build_cursor + k) % LOT_COUNT;
             let lot = &self.homestead.cities[ci].lots[i];
+            if lot.state.kind.corridor() { continue; }
             let (want, want_h) = lot.desired_visual();
             let building = lot.construction.is_some() && want.kind != LotKind::Vacant;
             let scaffold_goal = if building { lot.visual_height + 2 } else { 0 };
@@ -3038,7 +3167,9 @@ impl AppRuntime {
             let lot = &mut self.homestead.cities[ci].lots[i];
             let mut put = |x: i32, y: i32, z: i32, id: koa_voxel::world::types::BlockId| {
                 let wp = IVec3::new(o.x + x, o.y + y, o.z + z);
-                if world.get_block(wp.x, wp.y, wp.z, false) != id && world.set_block(wp.x, wp.y, wp.z, id).is_some() {
+                let current = world.get_block(wp.x, wp.y, wp.z, false);
+                if matches!(current, block_id::STORAGE_BOX | block_id::TREASURE_CHEST | block_id::BEDROLL) { return; }
+                if current != id && world.set_block(wp.x, wp.y, wp.z, id).is_some() {
                     changed.extend(SectionCoord::mesh_dependents(wp));
                 }
             };
@@ -3080,7 +3211,7 @@ impl AppRuntime {
                 }
             }
             let scaffold_goal = if building { lot.visual_height + 2 } else { 0 };
-            if building {
+            if building && lot.visual == want {
                 while lot.scaffold < scaffold_goal {
                     lot.scaffold += 1;
                     put(LOT_SIZE - 1, lot.scaffold, LOT_SIZE - 1, block_id::SCAFFOLD);
@@ -3168,6 +3299,17 @@ impl AppRuntime {
         let Some(ci) = self.viewed_city() else { return };
         let hour = absolute_hour(self.dawn, self.clock.ticks());
         match cmd {
+            UiCommand::CityDelivery(i) => {
+                let creative = self.active_meta.mode.creative();
+                if self.homestead.cities[ci].deliver(i, &mut self.hotbar, creative) {
+                    self.audio.play(AudioCue::Trade);
+                    self.ui_state.show_toast("납품 완료! 도시 재고가 늘고 평판이 3 올랐어.");
+                    self.unlock(Challenge::Courier);
+                    self.gain_experience(4);
+                } else {
+                    self.ui_state.show_toast("이미 납품했거나 재료 또는 가방 공간이 부족해.");
+                }
+            }
             UiCommand::CityBuy(g) => {
                 if let Some(&good) = CityGood::ALL.get(g) {
                     self.city_market_trade(good, true);
@@ -3322,7 +3464,13 @@ impl AppRuntime {
     }
 
     fn open_treasure(&mut self, p: IVec3) {
-        let loot = treasure_loot(self.active_meta.seed, [p.x, p.y, p.z], self.dimension);
+        let garden = koa_voxel::world::structures::garden_in_cell(
+            self.world.generator(), self.world.structures().map(|m| m.as_ref()), p,
+        ).is_some_and(|site| site.local_position(2, 6, -2) == p);
+        let mut loot = treasure_loot(self.active_meta.seed, [p.x, p.y, p.z], self.dimension);
+        if garden {
+            loot.push(ItemStack::new(block_id::SUN_TILE, 9));
+        }
         let pos = Self::block_center(p) + DVec3::new(0.0, 0.6, 0.0);
         if !self.can_give_resources(pos, &loot) {
             self.ui_state.show_toast("근처에 떨어진 아이템을 먼저 주워 줘.");
@@ -3347,6 +3495,21 @@ impl AppRuntime {
         self.hand_swing = 0.24;
         self.audio.play(AudioCue::Harvest);
         self.unlock(Challenge::TreasureHunter);
+        if garden {
+            self.unlock(Challenge::Gardener);
+            self.ui_state.chat.push_msg(
+                "온실지기의 메모  ·  밭 흙 바로 아래에 태양 타일을 깔면 햇곡이 두 배 빨리 자라. 괭이로 익은 햇곡을 우클릭하면 주변 3×3칸을 함께 수확해.",
+                koa_voxel::game::commands::ChatTone::Success,
+            );
+        }
+        if let Some(ci) = self.city_inside.and_then(|center| self.city_index(center)) {
+            let city = &self.homestead.cities[ci];
+            let [x,y,z] = city.center;
+            if p.y == y + 45 && koa_voxel::world::city::lot_at(IVec3::new(x,y,z),p.x,p.z)
+                .is_some_and(|i| city.lots[i].state.kind == koa_voxel::world::city::LotKind::Observatory) {
+                self.unlock(Challenge::Skyline);
+            }
+        }
         self.gain_experience(8);
         if self.dimension == DimensionId::Overworld && p.y < self.world.generator().surface_height(p.x, p.z) - 10 {
             self.unlock(Challenge::Delver);
@@ -3638,7 +3801,7 @@ impl AppRuntime {
                 let origin = IVec3::new(self.player_pos.x.floor() as i32, self.player_pos.y.floor() as i32,
                     self.player_pos.z.floor() as i32);
                 let queries: &[&str] = match self.dimension {
-                    DimensionId::Overworld => &["keep", "pyramid", "watchtower", "vault", "city"],
+                    DimensionId::Overworld => &["keep", "pyramid", "watchtower", "vault", "city", "garden"],
                     DimensionId::EmberDepths => &["citadel"],
                     DimensionId::AetherIsles => &["pavilion"],
                 };
@@ -4075,6 +4238,17 @@ impl AppRuntime {
 
     fn use_hand_item(&mut self, hit: Option<RaycastHit>) -> bool {
         let sneaking = self.movement.sneaking;
+        if !sneaking && hit.is_some_and(|h| h.block == block_id::SERVER_RACK) {
+            if let Some(ci) = self.city_inside.and_then(|c| self.city_index(c)) {
+                self.city_view = Some(ci);
+                self.ui_state.city_policy = None;
+                self.ui_state.city_tab = 5;
+                self.screen = ScreenState::City;
+                self.audio.play_ui_click();
+                self.sync_cursor_grab();
+                return true;
+            }
+        }
         if let Some(hit) = hit.filter(|h| h.block == block_id::BEDROLL && !sneaking) {
             self.use_bedroll(hit.block_pos);
             return true;
@@ -4129,10 +4303,24 @@ impl AppRuntime {
         }
         if let Some(hit) = hit.filter(|h| h.block == block_id::SUNGRAIN_RIPE) {
             let pos = Self::block_center(hit.block_pos);
-            let rewards = [ItemStack::new(item::GRAIN, 3), ItemStack::new(item::SEED, 1)];
-            if self.can_give_resources(pos, &rewards) && self.homestead.harvest(&self.world, hit.block_pos) {
-                self.give_resources(pos, &rewards);
-                self.refresh_farm_block(hit.block_pos);
+            let sweep = !sneaking && self.hotbar.selected_item() == item::HOE
+                && self.hotbar.can_use(self.active_meta.mode, item::HOE);
+            let targets = Homestead::harvest_targets(&self.world, hit.block_pos, sweep);
+            let rewards = |n: u16| [ItemStack::new(item::GRAIN, n * 3), ItemStack::new(item::SEED, n)];
+            if !self.can_give_resources(pos, &rewards(targets.len() as u16)) {
+                self.ui_state.show_toast("수확물을 담을 공간이 부족해. 웅크리고 우클릭하면 한 포기씩 거둘 수 있어.");
+                return true;
+            }
+            let mut n = 0;
+            for p in targets {
+                if self.homestead.harvest(&self.world, p) {
+                    self.refresh_farm_block(p);
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                self.give_resources(pos, &rewards(n));
+                if n >= 6 { self.unlock(Challenge::Reaper); }
                 self.hand_swing = 0.23;
                 self.audio.play(AudioCue::Harvest);
             }
@@ -4515,7 +4703,7 @@ impl AppRuntime {
         if self.dimension != DimensionId::Overworld {
             return;
         }
-        for (id, dir, damage) in self.entities.update_companions(self.player_pos, dt) {
+        for (id, dir, damage) in self.entities.update_companions(self.player_pos, dt, &self.world, &self.blocks) {
             if let Some(res) = self.entities.damage_entity(id, damage, dir) {
                 if res.applied && res.killed {
                     self.on_creature_defeated(id, res.kind);
@@ -4978,6 +5166,7 @@ fn structure_label_ko(label: &str) -> &'static str {
         "Ember Citadel" => "화염 성채",
         "Aether Pavilion" => "하늘 정자",
         "Buried Vault" => "지하 보관소",
+        "Sun Garden" => "햇살 온실",
         "City" => "도시",
         "Village" => "마을",
         _ => "유적",

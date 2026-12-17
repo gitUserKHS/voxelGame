@@ -153,7 +153,7 @@ impl FluidSimulator {
         world: &World,
         touched: &mut FxHashSet<SectionCoord>,
     ) -> bool {
-        let cur = world.get_block(p.x, p.y, p.z, false);
+        let Some(cur) = world.loaded_block(p.x, p.y, p.z) else { return false };
         if cur == new_id {
             return false;
         }
@@ -260,6 +260,17 @@ impl FluidSimulator {
             if !kind.matches(cur) {
                 continue;
             }
+            // A source sitting on a section face can outlive the neighboring
+            // mesh. Retry on a later tick without loading terrain on this thread.
+            let section = SectionCoord::from_world_block(p.x, p.y, p.z);
+            if DIRS_6.iter().any(|&d| {
+                let q = add_i(p, d);
+                let adjacent = SectionCoord::from_world_block(q.x, q.y, q.z);
+                adjacent != section && world.revision_of(adjacent).is_none()
+            }) {
+                self.enqueue_kind(kind, p);
+                continue;
+            }
             let Some(mut cur_level) = fluid_level(cur) else {
                 continue;
             };
@@ -329,7 +340,7 @@ impl FluidSimulator {
 
             // 2. Downward flow & vertical fluid interactions
             let below_pos = IVec3::new(p.x, p.y - 1, p.z);
-            let below = world.get_block(below_pos.x, below_pos.y, below_pos.z, false);
+            let below = fluid_neighbor(world, below_pos.x, below_pos.y, below_pos.z);
             let mut flowed_down = false;
 
             if p.y > WORLD_MIN_Y + 1 {
@@ -387,7 +398,7 @@ impl FluidSimulator {
                         continue;
                     }
                     let np = IVec3::new(p.x + dx, p.y, p.z + dz);
-                    let nb = world.get_block(np.x, np.y, np.z, false);
+                    let nb = fluid_neighbor(world, np.x, np.y, np.z);
 
                     if kind == FluidKind::Water && is_lava(nb) {
                         let res = if is_lava_source(nb) {
@@ -446,7 +457,12 @@ fn can_fluid_replace(
     false
 }
 
-/// Checks 1..=4 blocks horizontally to prefer directions leading to an open dropoff (`slope_mask`), matching Minecraft.
+// Unknown terrain is a closed boundary, never a downhill path or writable air.
+fn fluid_neighbor(world: &World, x: i32, y: i32, z: i32) -> BlockId {
+    world.loaded_block(x, y, z).unwrap_or(block_id::BEDROCK)
+}
+
+/// Prefer directions leading to an open drop within four blocks.
 fn find_steepest_descent_mask(
     origin: IVec3,
     kind: FluidKind,
@@ -459,11 +475,11 @@ fn find_steepest_descent_mask(
     for (di, &(dx, dz)) in DIRS_4.iter().enumerate() {
         let sx = origin.x + dx;
         let sz = origin.z + dz;
-        let sb = world.get_block(sx, origin.y, sz, false);
+        let sb = fluid_neighbor(world, sx, origin.y, sz);
         if sb != block_id::AIR && !kind.matches(sb) && blocks.get(sb).collidable {
             continue;
         }
-        let s_below = world.get_block(sx, origin.y - 1, sz, false);
+        let s_below = fluid_neighbor(world, sx, origin.y - 1, sz);
         if s_below == block_id::AIR || kind.matches(s_below) {
             if 1 < best_dist {
                 best_dist = 1;
@@ -484,11 +500,11 @@ fn find_steepest_descent_mask(
             for &(nx_off, nz_off) in &DIRS_4 {
                 let nx = cx + nx_off;
                 let nz = cz + nz_off;
-                let nb = world.get_block(nx, origin.y, nz, false);
+                let nb = fluid_neighbor(world, nx, origin.y, nz);
                 if nb != block_id::AIR && !kind.matches(nb) && blocks.get(nb).collidable {
                     continue;
                 }
-                let n_below = world.get_block(nx, origin.y - 1, nz, false);
+                let n_below = fluid_neighbor(world, nx, origin.y - 1, nz);
                 if n_below == block_id::AIR || kind.matches(n_below) {
                     if d < best_dist {
                         best_dist = d;

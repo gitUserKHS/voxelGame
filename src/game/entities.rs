@@ -228,6 +228,7 @@ pub struct EntityManager {
     next_id: u64,
     spawn_cooldown: f32,
     village_spawn_cooldown: f32,
+    companion_recall_cooldown: f32,
     seed: u64,
     stock: rustc_hash::FxHashMap<u64, AnimalCare>,
     /// Current world daylight (0 = midnight, 1 = noon). Set by the frame loop.
@@ -243,6 +244,7 @@ impl EntityManager {
             next_id: 1,
             spawn_cooldown: 0.0,
             village_spawn_cooldown: 0.0,
+            companion_recall_cooldown: 0.0,
             seed,
             stock: rustc_hash::FxHashMap::default(),
             daylight: 1.0,
@@ -254,6 +256,7 @@ impl EntityManager {
         self.entities.clear();
         self.spawn_cooldown = 0.0;
         self.village_spawn_cooldown = 0.0;
+        self.companion_recall_cooldown = 0.0;
         self.stock.clear();
     }
 
@@ -659,7 +662,39 @@ impl EntityManager {
 
     /// Steers companions toward the player or the nearest hostile. Returns bites to apply:
     /// target id, direction and damage.
-    pub fn update_companions(&mut self, player_pos: DVec3, dt: f32) -> Vec<(u64, DVec3, f32)> {
+    pub fn update_companions(
+        &mut self, player_pos: DVec3, dt: f32, world: &World, blocks: &BlockRegistry,
+    ) -> Vec<(u64, DVec3, f32)> {
+        let feet = player_pos - DVec3::new(0.0, 1.6, 0.0);
+        self.companion_recall_cooldown -= dt;
+        let mut landings = Vec::new();
+        if self.companion_recall_cooldown <= 0.0
+            && self.entities.iter().any(|e| e.tamed && (feet - e.pos).length() > 28.0)
+        {
+            self.companion_recall_cooldown = 0.5;
+            // Wait out high flight and streaming gaps. Each companion gets a
+            // separate, loaded landing with a safe floor and head clearance.
+            for (dx,dz) in [(2,2),(-2,2),(-2,-2),(2,-2),(2,0),(-2,0),(0,-2),(0,2)] {
+                let x = feet.x.floor() as i32 + dx;
+                let z = feet.z.floor() as i32 + dz;
+                for dy in [-1, 0, -2, -3] {
+                    let y = feet.y.floor() as i32 + dy;
+                    let Some(floor) = world.loaded_block(x, y, z) else { continue };
+                    let def = blocks.get(floor);
+                    if !def.collidable || def.is_leaf || floor == block_id::MAGMA
+                        || !(1..=2).all(|h| world.loaded_block(x, y + h, z)
+                            .is_some_and(|id| id == block_id::AIR || (is_flora(id) && !crate::world::block::is_waterlogged(id))))
+                    {
+                        continue;
+                    }
+                    let spot = DVec3::new(x as f64 + 0.5, (y+1) as f64, z as f64 + 0.5);
+                    if self.entities.iter().all(|e| (e.pos - spot).length() > 1.2) {
+                        landings.push(spot);
+                    }
+                    break;
+                }
+            }
+        }
         let hostiles: Vec<(u64, DVec3)> = self.entities.iter()
             .filter(|e| e.kind.is_hostile() && e.hp > 0.0 && e.death_timer <= 0.0)
             .map(|e| (e.id, e.pos))
@@ -667,7 +702,6 @@ impl EntityManager {
         let mut bites = Vec::new();
         for e in self.entities.iter_mut().filter(|e| e.tamed && e.hp > 0.0 && e.death_timer <= 0.0) {
             e.attack_cd = (e.attack_cd - dt).max(0.0);
-            let feet = player_pos - DVec3::new(0.0, 1.6, 0.0);
             let target = hostiles.iter()
                 .filter(|(_, p)| (*p - e.pos).length() < 12.0 && (*p - feet).length() < 22.0)
                 .min_by(|a, b| (a.1 - e.pos).length().total_cmp(&(b.1 - e.pos).length()));
@@ -687,12 +721,12 @@ impl EntityManager {
                 None => {
                     let to = feet - e.pos;
                     if to.length() > 28.0 {
-                        // Lost companions catch up.
-                        e.pos = feet + DVec3::new(1.2, 0.2, 1.2);
+                        let Some(spot) = landings.pop() else { continue };
+                        e.pos = spot;
                         e.vel = DVec3::default();
                     }
                     e.home = feet;
-                    e.idle = to.length() < 3.0;
+                    e.idle = (feet - e.pos).length() < 3.0;
                 }
             }
         }

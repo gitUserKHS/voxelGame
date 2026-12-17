@@ -210,6 +210,7 @@ pub struct ColumnSample {
 pub struct ColumnChunkData {
     pub cols: Vec<ColumnSample>, // 34x34 = 1156 elements covering (-1..=32)
     pub max_surf: i32,
+    pub skyline_top: i32,
     pub min_surf: i32,
 }
 
@@ -741,6 +742,7 @@ impl TerrainGenerator {
 
         let data = Arc::new(ColumnChunkData {
             cols,
+            skyline_top: if self.dimension == DimensionId::Overworld { crate::world::structures::skyline_top(self, ox, oz) } else { 0 },
             max_surf,
             min_surf,
         });
@@ -758,7 +760,7 @@ impl TerrainGenerator {
                 let col_data = self.column_chunk(sx, sz);
                 (
                     (col_data.min_surf - 64).min(0).clamp(WORLD_MIN_Y, WORLD_MAX_Y),
-                    (col_data.max_surf.max(SEA_LEVEL) + 36).clamp(WORLD_MIN_Y, WORLD_MAX_Y),
+                    (col_data.max_surf.max(SEA_LEVEL) + 36).max(col_data.skyline_top).clamp(WORLD_MIN_Y, WORLD_MAX_Y),
                 )
             }
             DimensionId::EmberDepths => (0, 160),
@@ -770,7 +772,7 @@ impl TerrainGenerator {
         match self.dimension {
             DimensionId::Overworld => self.col_cache.read().get(&(sx, sz)).map(|col| (
                 (col.min_surf - 64).min(0).max(WORLD_MIN_Y),
-                (col.max_surf + 36).min(WORLD_MAX_Y),
+                (col.max_surf + 36).max(col.skyline_top).min(WORLD_MAX_Y),
             )),
             DimensionId::EmberDepths => Some((0, 160)),
             DimensionId::AetherIsles => Some((40, 188)),

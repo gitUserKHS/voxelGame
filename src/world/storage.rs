@@ -112,6 +112,7 @@ impl RegionStorage {
             {
                 return None;
             }
+            section.may_have_crops |= crate::world::block::is_sungrain(block);
             section.blocks[cursor..cursor + count].fill(block);
             cursor += count;
         }

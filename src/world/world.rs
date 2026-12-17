@@ -183,7 +183,7 @@ impl World {
                 let sec_mut = Arc::make_mut(&mut gen_sec);
                 apply_structures_to_section(sec_mut, st_manifest);
             }
-            grid.stamp(Arc::make_mut(&mut gen_sec));
+            grid.stamp(Arc::make_mut(&mut gen_sec), &self.generator);
             loaded = Some(gen_sec);
         }
         let generated = loaded.unwrap();
@@ -389,20 +389,25 @@ impl World {
             return block_id::AIR;
         }
         let coord = SectionCoord::from_world_block(x, y, z);
-        let section = {
-            let map = self.sections.read();
-            map.get(&coord).map(Arc::clone)
-        };
-        let section = match section {
-            Some(s) => s,
-            None if generate => self.ensure_section(coord),
-            None => return block_id::AIR,
-        };
+        if !generate {
+            return self.loaded_block(x, y, z).unwrap_or(block_id::AIR);
+        }
+        let section = self.ensure_section(coord);
         section.get(
             pos_mod(x, SECTION_SIZE_I32) as usize,
             pos_mod(y, SECTION_SIZE_I32) as usize,
             pos_mod(z, SECTION_SIZE_I32) as usize,
         )
+    }
+
+    /// Simulation must distinguish unseen terrain from actual air.
+    pub fn loaded_block(&self, x: i32, y: i32, z: i32) -> Option<BlockId> {
+        let coord = SectionCoord::from_world_block(x, y, z);
+        self.sections.read().get(&coord).map(|section| section.get(
+            pos_mod(x, SECTION_SIZE_I32) as usize,
+            pos_mod(y, SECTION_SIZE_I32) as usize,
+            pos_mod(z, SECTION_SIZE_I32) as usize,
+        ))
     }
 
     pub fn set_block(&self, x: i32, y: i32, z: i32, id: BlockId) -> Option<SectionCoord> {

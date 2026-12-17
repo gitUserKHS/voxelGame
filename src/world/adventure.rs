@@ -136,6 +136,7 @@ fn template_for(kind: LandmarkKind, seed: u64) -> Vec<RelVoxel> {
                     if (15..=25).contains(&r2) {
                         put(x, 0, z, rim_col);
                     } else if r2 < 15 {
+                        put(x, -1, z, block_id::CLAY);
                         put(x, 0, z, block_id::WATER);
                     }
                 }

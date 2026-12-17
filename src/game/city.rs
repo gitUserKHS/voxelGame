@@ -1,6 +1,6 @@
 //! City simulation: industry, companies, residents, government and defense.
 //!
-//! A city is a 5×5 grid of lots (see `world::city`). Companies occupy factory, power,
+//! A city is a 9×9 grid of lots (see `world::city`). Companies occupy factory, power,
 //! lab, shop and office lots; residents live in apartments, take jobs, eat, shop, pay
 //! rent and taxes, and move in or out depending on jobs, housing and mood. Prices follow
 //! stock levels on the city exchange. Profitable companies expand (the building is torn
@@ -12,14 +12,14 @@
 //! Each resident stands for a household of several people (see `PEOPLE_PER_RESIDENT`).
 
 use crate::game::economy::{hour_of_day, PLAYER_SELL_RATE};
-use crate::game::items::{item, ItemId};
+use crate::game::items::{item, Inventory, ItemId, ItemStack};
 use crate::world::block::block_id;
 use crate::world::city::{city_name, initial_lots, LotKind, LotState, CITY_HALL_LOT, LOT_COUNT};
 use crate::world::terrain::hash64;
 use serde::{Deserialize, Serialize};
 
 pub const CITY_GOODS: usize = 6;
-pub const MAX_RESIDENTS: usize = 72;
+pub const MAX_RESIDENTS: usize = 192;
 pub const PEOPLE_PER_RESIDENT: u32 = 25;
 pub const PARTY_COUNT: usize = 4;
 const HISTORY_DAYS: usize = 14;
@@ -29,7 +29,7 @@ pub const TERM_DAYS: i64 = 7;
 const WARM_UP_HOURS: i64 = 72;
 const MAX_CATCH_UP_HOURS: i64 = 48;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CityGood {
     Food = 0,
     Power = 1,
@@ -292,9 +292,16 @@ pub struct CityLot {
     pub scaffold: i32,
     #[serde(default)]
     pub low_occupancy_days: u8,
+    /// Let the mayor choose a replacement before private developers move in.
+    #[serde(default)]
+    pub reserved_until: i64,
 }
 
 impl CityLot {
+    fn generated(s: LotState) -> Self {
+        Self { state: s, construction: None, visual: s, visual_height: s.height(), scaffold: 0, low_occupancy_days: 0, reserved_until: i64::MIN }
+    }
+
     /// What the builder should show: the target under construction (partly built) or
     /// the finished state.
     pub fn desired_visual(&self) -> (LotState, i32) {
@@ -344,6 +351,30 @@ fn ev(tone: CityTone, text: String) -> CityEvent {
     CityEvent { text, tone }
 }
 
+/// Outside buyers fund a daily local project and up to three supply runs.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Freight {
+    pub orders: Vec<Delivery>,
+    pub delivered: u32,
+    pub shipped: f32,
+    pub income: f32,
+    pub imports: f32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Delivery {
+    pub good: CityGood,
+    pub units: u16,
+    pub reward: u16,
+    pub complete: bool,
+}
+
+impl Delivery {
+    pub fn can_fill(self, bag: &Inventory, creative: bool) -> bool {
+        !self.complete && (creative || bag.can_exchange(&[(self.good.item(), self.units)], ItemStack::new(item::TOKEN, self.reward)))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CityState {
     pub center: [i32; 3],
@@ -372,6 +403,8 @@ pub struct CityState {
     /// Recent headlines for the city hall screen.
     #[serde(default)]
     pub news: Vec<String>,
+    #[serde(default)]
+    pub freight: Freight,
 }
 
 const GIVEN_NAMES: [&str; 48] = [
@@ -416,14 +449,7 @@ impl CityState {
     pub fn new(center: [i32; 3], seed: u64, abs_hour: i64) -> Self {
         let lots: Vec<CityLot> = initial_lots(seed)
             .into_iter()
-            .map(|s| CityLot {
-                state: s,
-                construction: None,
-                visual: s,
-                visual_height: s.height(),
-                scaffold: 0,
-                low_occupancy_days: 0,
-            })
+            .map(CityLot::generated)
             .collect();
         let mut city = Self {
             center,
@@ -461,6 +487,7 @@ impl CityState {
             player_dividends: 0.0,
             founded_names: 0,
             news: Vec::new(),
+            freight: Freight::default(),
         };
         let p = &PARTIES[usize::from(city.gov.party)];
         city.gov.tax_rate = p.tax;
@@ -475,6 +502,9 @@ impl CityState {
         let start = (capacity * 4 / 5).clamp(10, MAX_RESIDENTS);
         for i in 0..start {
             city.add_resident(i as u64, 10.0);
+        }
+        for g in CityGood::ALL {
+            city.stock[g as usize] = city.reserve(g) * 0.8;
         }
         city.match_jobs();
         city.update_prices(1.0);
@@ -516,12 +546,12 @@ impl CityState {
             return false;
         }
         let Some(home) = self.home_with_room() else { return false };
-        let n = self.residents.len() as u64 + salt * 7 + self.last_hour as u64;
+        let n = (self.residents.len() as u64 + salt * 7).wrapping_add(self.last_hour as u64);
         let mut name = self.fresh_name(n);
         let mut bump = 0;
         while self.residents.iter().any(|r| r.name == name) && bump < 40 {
             bump += 1;
-            name = self.fresh_name(n + bump * 131);
+            name = self.fresh_name(n.wrapping_add(bump * 131));
         }
         self.residents.push(Resident {
             name,
@@ -613,8 +643,85 @@ impl CityState {
         self.prices[g as usize]
     }
 
+    /// Larger cities need a larger buffer between the work and night shifts.
+    pub fn reserve(&self, g: CityGood) -> f32 {
+        let homes = self.residents.len() as f32;
+        let scale = match g {
+            CityGood::Food => homes / 34.0,
+            CityGood::Power => homes / 32.0,
+            _ => homes / 64.0,
+        };
+        g.target_stock() * scale.max(1.0)
+    }
+
+    pub fn project(&self) -> (&'static str, CityGood) {
+        let day = self.last_hour.div_euclid(24);
+        let projects = [
+            ("골목 음식 축제", CityGood::Food), ("야간 조명전", CityGood::Power),
+            ("철도 교량 보수", CityGood::Steel), ("강변 산책로 포장", CityGood::Concrete),
+            ("연구단지 서버 증설", CityGood::Chips), ("물류 창고 자동화", CityGood::Robots),
+        ];
+        projects[(self.seed.wrapping_add(day as u64) % projects.len() as u64) as usize]
+    }
+
+    pub fn project_goal(&self) -> f32 {
+        [36., 48., 15., 28., 8., 3.][self.project().1 as usize]
+    }
+
+    fn open_orders(&mut self) {
+        let featured = self.project().1;
+        let mut needs = CityGood::ALL;
+        let shortage = |g: &CityGood| self.stock[*g as usize] / self.reserve(*g);
+        needs.sort_by(|a,b| shortage(a).total_cmp(&shortage(b)));
+        let mut orders = Vec::with_capacity(3);
+        for good in [featured, CityGood::Food].into_iter().chain(needs) {
+            if orders.iter().any(|o: &Delivery| o.good == good) { continue; }
+            let units = [5, 3, 6, 12, 3, 1][good as usize];
+            let premium = if good == featured { 1.6 } else { 1.25 };
+            let reward = (premium * f32::from(units) * self.price(good).clamp(good.base_price(), 2.0 * good.base_price())).ceil() as u16;
+            orders.push(Delivery { good, units, reward, complete: false });
+            if orders.len() == 3 { break; }
+        }
+        self.freight = Freight { orders, delivered: self.freight.delivered, ..Default::default() };
+    }
+
+    pub fn deliver(&mut self, i: usize, bag: &mut Inventory, creative: bool) -> bool {
+        let Some(order) = self.freight.orders.get_mut(i) else { return false };
+        if !order.can_fill(bag, creative) { return false; }
+        if !creative && !bag.exchange(&[(order.good.item(), order.units)], ItemStack::new(item::TOKEN, order.reward)) {
+            return false;
+        }
+        order.complete = true;
+        self.stock[order.good as usize] += f32::from(order.units);
+        self.freight.delivered = self.freight.delivered.saturating_add(1);
+        self.reputation = (self.reputation + 3.0).min(100.0);
+        self.update_prices(0.5);
+        true
+    }
+
+    // Ship in small batches, leaving an emergency reserve. Payment enters
+    // the exchange and the city collects a port fee on each shipment.
+    fn ship_project(&mut self, events: &mut Vec<CityEvent>) {
+        let (name, g) = self.project();
+        let goal = self.project_goal();
+        let available = self.stock[g as usize] - self.reserve(g) * 0.2;
+        let qty = available.min(goal * 0.125).min(goal - self.freight.shipped);
+        if qty <= 0.0 { return; }
+        let sale = qty * g.base_price() * 1.65;
+        self.stock[g as usize] -= qty;
+        self.freight.shipped += qty;
+        self.freight.income += sale;
+        self.exchange += sale * 0.8;
+        self.gov.treasury += sale * 0.2;
+        self.gdp_today += sale;
+        if self.freight.shipped >= goal {
+            self.gov.infrastructure += 2.0;
+            events.push(ev(CityTone::Good, format!("{} 물자 출하 완료! 인프라 +2", name)));
+        }
+    }
+
     pub fn target_price(&self, g: CityGood) -> f32 {
-        let target = g.target_stock();
+        let target = self.reserve(g);
         let ratio = target / (self.stock[g as usize].max(0.0) + 0.15 * target);
         g.base_price() * ratio.powf(0.8).clamp(0.35, 4.0)
     }
@@ -640,9 +747,9 @@ impl CityState {
         }
         let start = (self.last_hour + 1).max(abs_hour - MAX_CATCH_UP_HOURS + 1);
         for h in start..=abs_hour {
+            self.last_hour = h;
             self.step_hour(h, &mut events);
         }
-        self.last_hour = abs_hour;
         self.log_news(&events);
         events
     }
@@ -660,6 +767,8 @@ impl CityState {
         if hod == 0 {
             self.prev_prices = self.prices;
             self.daily(hour, events);
+            self.open_orders();
+            events.push(ev(CityTone::Info, format!("오늘의 사업 · {} / {} 출하", self.project().0, self.project().1.label())));
         }
         let productivity = self.city_productivity();
         // Residents.
@@ -688,6 +797,7 @@ impl CityState {
             }
         }
         self.construction_hour(hour, events);
+        if (1..=14).contains(&hod) { self.ship_project(events); }
         self.trade_with_outside();
         self.update_happiness();
         self.update_prices(0.3);
@@ -796,7 +906,7 @@ impl CityState {
                 .filter(|(_, f)| f.kind == FirmKind::Retail && self.lots[usize::from(f.lot)].construction.is_none())
                 .map(|(k, _)| k).collect();
             if !shops.is_empty() {
-                let k = shops[(i + self.last_hour as usize) % shops.len()];
+                let k = shops[(i + self.last_hour.rem_euclid(shops.len() as i64) as usize) % shops.len()];
                 self.residents[i].coins -= spend;
                 self.residents[i].happiness = (self.residents[i].happiness + 0.01).min(1.0);
                 self.firms[k].capital += spend;
@@ -809,7 +919,7 @@ impl CityState {
     fn trade_with_outside(&mut self) {
         for g in CityGood::ALL {
             let i = g as usize;
-            let target = g.target_stock();
+            let target = self.reserve(g);
             if self.stock[i] > target * 1.1 {
                 // Surplus is exported to the countryside at a small discount.
                 let sold = (self.stock[i] - target * 1.1) * 0.15;
@@ -822,9 +932,11 @@ impl CityState {
                 if self.exchange > cost {
                     self.exchange -= cost;
                     self.stock[i] += amount;
+                    self.freight.imports += cost;
                 } else if self.gov.treasury > cost {
                     self.gov.treasury -= cost;
                     self.stock[i] += amount;
+                    self.freight.imports += cost;
                 }
             }
         }
@@ -833,7 +945,7 @@ impl CityState {
     fn update_happiness(&mut self) {
         let parks = self.lots.iter().filter(|l| l.state.kind == LotKind::Park && l.construction.is_none()).count() as f32;
         let park_bonus = (parks * 0.04).min(0.12);
-        let safety = if self.defense.lost > 0 && self.defense.last_raid_day.is_some_and(|d| self.last_hour / 24 - d < 3) { -0.1 } else { 0.05 };
+        let safety = if self.defense.lost > 0 && self.defense.last_raid_day.is_some_and(|d| self.last_hour.div_euclid(24) - d < 3) { -0.1 } else { 0.05 };
         let tax_pain = self.gov.tax_rate * 0.4;
         for r in &mut self.residents {
             let fed = if r.satiety > 0.35 { 0.3 } else { 0.0 };
@@ -998,7 +1110,7 @@ impl CityState {
         let robots = CityGood::Robots as usize;
         for f in 0..self.firms.len() {
             let lot = usize::from(self.firms[f].lot);
-            if self.firms[f].kind == FirmKind::Electronics && self.lots[lot].state.level >= 3 && self.stock[chips] >= 3.0 {
+            if self.firms[f].kind == FirmKind::Electronics && self.lots[lot].construction.is_none() && self.lots[lot].state.level >= 3 && self.stock[chips] >= 3.0 {
                 self.stock[chips] -= 3.0;
                 self.stock[robots] += 1.0;
                 let value = self.prices[robots] - 3.0 * self.prices[chips];
@@ -1016,7 +1128,7 @@ impl CityState {
         self.assemble_robots();
         let building_now = self.lots.iter().filter(|l| l.construction.as_ref().is_some_and(|c| !c.stalled)).count();
         let mut started = 0;
-        let crews = 3 + (self.gov.infrastructure / 60.0) as usize;
+        let crews = 5 + (self.gov.infrastructure / 60.0).min(5.0) as usize;
         // Expansion of profitable companies (the old building is replaced by a taller one),
         // at most one per day so the city is never mostly scaffolding.
         let mut order: Vec<usize> = (0..self.firms.len()).collect();
@@ -1054,7 +1166,7 @@ impl CityState {
             let candidate = (0..LOT_COUNT)
                 .filter(|&i| self.lots[i].state.kind == LotKind::Housing && self.lots[i].state.level < 4 && self.lots[i].construction.is_none())
                 .min_by_key(|&i| self.lots[i].state.level)
-                .or_else(|| (0..LOT_COUNT).find(|&i| self.lots[i].state.kind == LotKind::Vacant && self.lots[i].construction.is_none()));
+                .or_else(|| (0..LOT_COUNT).find(|&i| self.lots[i].state.kind == LotKind::Vacant && self.lots[i].construction.is_none() && self.lots[i].reserved_until <= hour));
             if let Some(i) = candidate {
                 let funds = if self.gov.treasury > 25.0 { &mut self.gov.treasury } else { &mut self.private_capital };
                 if *funds > 15.0 {
@@ -1075,7 +1187,7 @@ impl CityState {
                 continue;
             }
             if here * 3 < lot.housing_capacity() && lot.state.level > 1 && occupancy < 0.6 {
-                lot.low_occupancy_days += 1;
+                lot.low_occupancy_days = lot.low_occupancy_days.saturating_add(1);
             } else {
                 lot.low_occupancy_days = 0;
             }
@@ -1095,7 +1207,7 @@ impl CityState {
         }
         // A rich city hall builds parks and public housing on its own.
         if self.gov.treasury > 180.0 && building_now + started < crews {
-            if let Some(i) = (0..LOT_COUNT).find(|&i| self.lots[i].state.kind == LotKind::Vacant && self.lots[i].construction.is_none()) {
+            if let Some(i) = (0..LOT_COUNT).find(|&i| self.lots[i].state.kind == LotKind::Vacant && self.lots[i].construction.is_none() && self.lots[i].reserved_until <= hour) {
                 let kind = if self.mood() < 0.6 { LotKind::Park } else { LotKind::Housing };
                 self.gov.treasury -= 30.0;
                 let target = LotState::new(kind, 1, hash64(self.seed ^ hour as u64 ^ 0xC0) as u32);
@@ -1112,7 +1224,7 @@ impl CityState {
             }
         }
         // Developers fill empty lots with what the city needs most.
-        let vacant: Vec<usize> = (0..LOT_COUNT).filter(|&i| self.lots[i].state.kind == LotKind::Vacant && self.lots[i].construction.is_none()).collect();
+        let vacant: Vec<usize> = (0..LOT_COUNT).filter(|&i| self.lots[i].state.kind == LotKind::Vacant && self.lots[i].construction.is_none() && self.lots[i].reserved_until <= hour).collect();
         for i in vacant {
             if building_now + started >= crews || self.private_capital <= 20.0 {
                 break;
@@ -1168,7 +1280,7 @@ impl CityState {
         for i in 0..LOT_COUNT {
             let Some(c) = self.lots[i].construction.as_ref() else { continue };
             let demolition = c.target.kind == LotKind::Vacant;
-            let per_hour = c.target.height() as f32 / c.total_hours.max(1.0);
+            let per_hour = c.target.height() as f32 * speed.min(c.hours_left) / c.total_hours.max(1.0);
             let steel_need = if demolition { 0.0 } else { 0.12 * per_hour };
             let concrete_need = if demolition { 0.0 } else { 0.3 * per_hour };
             let (steel, concrete) = (CityGood::Steel as usize, CityGood::Concrete as usize);
@@ -1202,6 +1314,7 @@ impl CityState {
                 let target = c.target;
                 self.lots[i].construction = None;
                 self.lots[i].state = target;
+                self.lots[i].reserved_until = if by_player && target.kind == LotKind::Vacant { hour + 48 } else { i64::MIN };
                 self.gdp_today += 4.0;
                 if let Some(kind) = FirmKind::for_lot(target) {
                     if let Some(f) = self.firm_at(i) {
@@ -1274,12 +1387,29 @@ impl CityState {
                 self.residents[i].employer = None;
             }
         }
-        // Best-paying openings first.
+        // Prioritize essential utilities, then fill the best-paying openings.
         let mut openings: Vec<(usize, f32)> = (0..LOT_COUNT)
             .filter(|&l| self.jobs_at(l) > self.employees(l))
             .map(|l| (l, self.firm_at(l).map_or(1.0, |f| self.firms[f].wage)))
             .collect();
         openings.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // Reserve a small shift per essential industry before specialized
+        // employers can hire the entire population away from food and power.
+        for kind in [FirmKind::Utility, FirmKind::Retail, FirmKind::Steelworks, FirmKind::CementWorks] {
+            let mut need = if matches!(kind, FirmKind::Utility | FirmKind::Retail) { self.residents.len().div_ceil(12) } else { 2 };
+            for f in self.firms.iter().filter(|f| f.kind == kind) {
+                need = need.saturating_sub(self.employees(usize::from(f.lot)));
+            }
+            for &(lot, _) in &openings {
+                if need == 0 { break; }
+                if self.firm_at(lot).is_none_or(|i| self.firms[i].kind != kind) { continue; }
+                let free = self.jobs_at(lot).saturating_sub(self.employees(lot));
+                for r in self.residents.iter_mut().filter(|r| r.employer.is_none()).take(free.min(need)) {
+                    r.employer = Some(lot as u8);
+                    need -= 1;
+                }
+            }
+        }
         for (lot, _) in openings {
             let mut free = self.jobs_at(lot) - self.employees(lot);
             let kind = self.lots[lot].state.kind;
@@ -1379,7 +1509,7 @@ impl CityState {
         // A random company or apartment is wrecked and must be rebuilt.
         let victims: Vec<usize> = (0..LOT_COUNT)
             .filter(|&i| i != CITY_HALL_LOT && self.lots[i].construction.is_none()
-                && !matches!(self.lots[i].state.kind, LotKind::Vacant | LotKind::Park | LotKind::Barracks))
+                && self.lots[i].state.kind.buildable() && !matches!(self.lots[i].state.kind, LotKind::Park | LotKind::Barracks))
             .collect();
         for r in &mut self.residents {
             r.happiness = (r.happiness - 0.15).max(0.0);
@@ -1407,7 +1537,14 @@ impl CityState {
         let lot = match activity {
             CityActivity::Working => r.employer.map_or(usize::from(r.home), usize::from),
             CityActivity::Sleeping => usize::from(r.home),
-            CityActivity::Shopping => self.lots.iter().position(|l| l.state.kind == LotKind::Shop).unwrap_or(CITY_HALL_LOT),
+            CityActivity::Shopping => {
+                let (x,z) = crate::world::city::lot_grid(usize::from(r.home));
+                (0..LOT_COUNT).filter(|&i| self.lots[i].state.kind == LotKind::Shop && self.lots[i].construction.is_none())
+                    .min_by_key(|&i| {
+                        let (sx,sz) = crate::world::city::lot_grid(i);
+                        (sx-x).abs() + (sz-z).abs()
+                    }).unwrap_or(CITY_HALL_LOT)
+            }
             CityActivity::Resting => {
                 let parks: Vec<usize> = (0..LOT_COUNT).filter(|&i| self.lots[i].state.kind == LotKind::Park).collect();
                 if parks.is_empty() { CITY_HALL_LOT } else { parks[idx % parks.len()] }
@@ -1424,7 +1561,7 @@ impl CityState {
     }
 
     pub fn sell_quote(&self, g: CityGood) -> (u16, u16) {
-        let p = self.price(g) * (PLAYER_SELL_RATE + self.discount());
+        let p = self.price(g) * (PLAYER_SELL_RATE + self.discount()).min(1.0 - self.discount());
         if p < 1.0 { ((1.0 / p).ceil().max(1.0) as u16, 1) } else { (1, p.floor().max(1.0) as u16) }
     }
 
@@ -1487,7 +1624,7 @@ impl CityState {
 
     /// The player pays for a new building on an empty lot. Returns false if not allowed.
     pub fn commission(&mut self, lot: usize, kind: LotKind, tokens: u16, hour: i64) -> bool {
-        if lot >= LOT_COUNT || !kind.buildable() || self.lots[lot].state.kind != LotKind::Vacant || self.lots[lot].construction.is_some() {
+        if lot >= LOT_COUNT || tokens != Self::commission_cost(kind) || !kind.buildable() || self.lots[lot].state.kind != LotKind::Vacant || self.lots[lot].construction.is_some() {
             return false;
         }
         let target = LotState::new(kind, 1, hash64(self.seed ^ hour as u64 ^ lot as u64 ^ 0xB0) as u32);
@@ -1498,7 +1635,7 @@ impl CityState {
 
     /// Mayor orders: tear a building down to an empty lot.
     pub fn order_demolition(&mut self, lot: usize) -> bool {
-        if !self.gov.player_mayor || lot == CITY_HALL_LOT || self.lots[lot].construction.is_some() || self.lots[lot].state.kind == LotKind::Vacant {
+        if !self.gov.player_mayor || lot >= self.lots.len() || !self.lots[lot].state.kind.buildable() || self.lots[lot].construction.is_some() {
             return false;
         }
         if let Some(f) = self.firm_at(lot) {
@@ -1564,6 +1701,41 @@ impl CityState {
         let fix = |v: &mut f32, lo: f32, hi: f32, default: f32| {
             *v = if v.is_finite() { v.clamp(lo, hi) } else { default };
         };
+        // Preserve the old core. Move lots displaced by public works, including
+        // investments, employees and pending orders, to available outer parcels.
+        let core = crate::world::city::CORE_LOTS;
+        if self.lots.len() == core {
+            let plan = initial_lots(self.seed);
+            self.lots.extend(plan[core..].iter().copied().map(CityLot::generated));
+            let mut moved = [false; LOT_COUNT];
+            for i in 0..core {
+                if !plan[i].kind.corridor() { continue; }
+                let Some(dst) = (core..LOT_COUNT)
+                    .filter(|&j| !moved[j] && !plan[j].kind.corridor() && !matches!(plan[j].kind, LotKind::Observatory | LotKind::Barracks | LotKind::PowerPlant | LotKind::Factory))
+                    .min_by_key(|&j| (plan[j].kind != self.lots[i].state.kind, plan[j].kind != LotKind::Vacant))
+                    else { continue };
+                moved[dst] = true;
+                let mut old = std::mem::replace(&mut self.lots[i], CityLot::generated(plan[i]));
+                old.visual = plan[dst];
+                old.visual_height = old.visual.height();
+                old.scaffold = 0;
+                self.lots[dst] = old;
+                for f in &mut self.firms {
+                    if f.lot == i as u8 { f.lot = dst as u8; }
+                }
+                for r in &mut self.residents {
+                    if r.home == i as u8 { r.home = dst as u8; }
+                    if r.employer == Some(i as u8) { r.employer = Some(dst as u8); }
+                }
+            }
+            for index in core..LOT_COUNT {
+                if !moved[index] {
+                    if let Some(kind) = FirmKind::for_lot(plan[index]) {
+                        self.found_firm(index, kind, 24.0, self.last_hour);
+                    }
+                }
+            }
+        }
         self.lots.resize(LOT_COUNT, CityLot {
             state: LotState::VACANT,
             construction: None,
@@ -1571,6 +1743,7 @@ impl CityState {
             visual_height: LotState::VACANT.height(),
             scaffold: 0,
             low_occupancy_days: 0,
+            reserved_until: i64::MIN,
         });
         self.lots.truncate(LOT_COUNT);
         for g in CityGood::ALL {
@@ -1578,6 +1751,9 @@ impl CityState {
             fix(&mut self.stock[i], 0.0, 5_000.0, g.target_stock());
             fix(&mut self.prices[i], 0.01, 100.0, g.base_price());
             fix(&mut self.prev_prices[i], 0.01, 100.0, g.base_price());
+        }
+        if self.freight.orders.len() != 3 {
+            self.open_orders();
         }
         fix(&mut self.exchange, -1e5, 1e6, 0.0);
         fix(&mut self.private_capital, -1e5, 1e6, 0.0);

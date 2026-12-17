@@ -1057,8 +1057,14 @@ fn test_chat_commands_and_gamerules() {
     assert!(chat.messages.back().unwrap().text.contains("City"), "bare /locate city works");
     run_cmd!("/locate structure 도시");
     assert!(chat.messages.back().unwrap().text.contains("City"));
+    run_cmd!("/tp city");
+    assert!(chat.messages.back().unwrap().text.contains("현수교"));
+    let arrival = pos;
+    assert!(pos.y > 64.0 && (yaw + std::f64::consts::FRAC_PI_2).abs() < 0.001);
 
     world_mode = WorldMode::Survival;
+    run_cmd!("/tp city");
+    assert_eq!(pos, arrival);
     run_cmd!("/gm creative");
     assert!(chat.messages.back().unwrap().text.contains("서바이벌"));
     run_cmd!("/fly");

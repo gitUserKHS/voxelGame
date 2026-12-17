@@ -43,10 +43,14 @@ pub enum Challenge {
     Engineer = 29,
     Inscriber = 30,
     BestFriend = 31,
+    Courier = 32,
+    Skyline = 33,
+    Gardener = 34,
+    Reaper = 35,
 }
 
 impl Challenge {
-    pub const ALL: [Challenge; 32] = [
+    pub const ALL: [Challenge; 36] = [
         Challenge::FirstLog,
         Challenge::Workbench,
         Challenge::Kiln,
@@ -79,6 +83,10 @@ impl Challenge {
         Challenge::Engineer,
         Challenge::Inscriber,
         Challenge::BestFriend,
+        Challenge::Courier,
+        Challenge::Skyline,
+        Challenge::Gardener,
+        Challenge::Reaper,
     ];
 
     pub const fn bit(self) -> u64 {
@@ -119,6 +127,10 @@ impl Challenge {
             Challenge::Engineer => "💡",
             Challenge::Inscriber => "📜",
             Challenge::BestFriend => "💛",
+            Challenge::Courier => "📦",
+            Challenge::Skyline => "⭐",
+            Challenge::Gardener => "🌸",
+            Challenge::Reaper => "🌾",
         }
     }
 
@@ -156,6 +168,10 @@ impl Challenge {
             Challenge::Engineer => "공명 기술자",
             Challenge::Inscriber => "룬 새김꾼",
             Challenge::BestFriend => "든든한 동료",
+            Challenge::Courier => "도시의 배달부",
+            Challenge::Skyline => "별과 가장 가까운 곳",
+            Challenge::Gardener => "나무 위의 비밀",
+            Challenge::Reaper => "황금 들녘",
         }
     }
 
@@ -193,6 +209,10 @@ impl Challenge {
             Challenge::Engineer => "공명 회로로 램프 밝히기",
             Challenge::Inscriber => "각인대에서 도구에 룬 새기기",
             Challenge::BestFriend => "여우를 길들여 동료로 삼기",
+            Challenge::Courier => "시청 물류 의뢰로 물자 납품하기",
+            Challenge::Skyline => "별빛 전망대 위쪽 전망층의 보물 상자 열기",
+            Challenge::Gardener => "햇살 온실의 나무 위 보물 상자 열기",
+            Challenge::Reaper => "괭이로 익은 햇곡을 한 번에 6포기 이상 수확하기",
         }
     }
 }

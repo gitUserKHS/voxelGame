@@ -49,6 +49,7 @@ pub enum UiCommand {
     StorageStore(items::ItemId, u16),
     /// Carve rune index (into `Rune::ALL`) into the held tool.
     Inscribe(usize),
+    CityDelivery(usize),
     CityBuy(usize),
     CitySell(usize),
     CityInvest(usize),
@@ -1809,7 +1810,7 @@ fn draw_city_hall(
                 });
             });
             ui.horizontal(|ui| {
-                for (i, name) in ["📊 개요", "🏭 기업", "🏪 시장", "📮 정치", "🗺 도시계획"].into_iter().enumerate() {
+                for (i, name) in ["📊 개요", "🏭 기업", "🏪 시장", "📮 정치", "🗺 도시계획", "📦 물류 의뢰"].into_iter().enumerate() {
                     ui.selectable_value(&mut ui_state.city_tab, i as u8, name);
                 }
             });
@@ -1855,7 +1856,7 @@ fn draw_city_hall(
                 2 => {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(format!("🏦 거래소 자금 {:.0}", city.exchange)).color(Color32::from_rgb(236, 210, 150)));
-                        ui.label(RichText::new(format!("⭐ 평판 {:.0} (할인 {:.0}%)", city.reputation, (1.0 - city.discount()) * 100.0)).color(Color32::from_rgb(200, 210, 240)));
+                        ui.label(RichText::new(format!("⭐ 평판 {:.0} (할인 {:.0}%)", city.reputation, city.discount() * 100.0)).color(Color32::from_rgb(200, 210, 240)));
                     });
                     ui.small("도시 공장이 만든 물건을 사고팔 수 있어. 시세는 재고에 따라 매시간 움직여.");
                     ui.add_space(4.0);
@@ -1871,7 +1872,7 @@ fn draw_city_hall(
                                 paint_item_icon(ui.painter(), r, def, block_icons);
                             }
                             let stock = city.stock[gi];
-                            let target = good.target_stock();
+                            let target = city.reserve(good);
                             let color = if stock < target * 0.35 { Color32::from_rgb(222, 96, 80) }
                                 else if stock > target * 1.4 { Color32::from_rgb(120, 170, 220) }
                                 else { Color32::from_rgb(140, 200, 130) };
@@ -1958,17 +1959,63 @@ fn draw_city_hall(
                         city.soldiers() * crate::game::city::PEOPLE_PER_RESIDENT as usize, city.defense.equipment,
                         city.defense_power(), city.defense.threat, city.defense.repelled, city.defense.lost)).small());
                 }
+                5 => {
+                    let (project, good) = city.project();
+                    let freight = &city.freight;
+                    let goal = city.project_goal();
+                    let mint = Color32::from_rgb(123, 219, 192);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(project).size(19.0).strong().color(mint));
+                        ui.label(format!("{} 출하   {:.1} / {goal:.0}", good.label(), freight.shipped));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.small(format!("누적 납품 {}건", freight.delivered));
+                        });
+                    });
+                    ui.add(egui::ProgressBar::new(freight.shipped / goal).fill(mint).desired_width(ui.available_width()));
+                    ui.small("07~20시에 비상 재고 20%를 남기고 자동 출하해. 목표를 채우면 인프라 +2");
+                    ui.horizontal(|ui| {
+                        city_stat(ui, "사업 매출", format!("{:.1}", freight.income), gold);
+                        city_stat(ui, "시 금고 몫", format!("{:.1}", freight.income * 0.2), mint);
+                        city_stat(ui, "필수품 수입비", format!("{:.1}", freight.imports), Color32::LIGHT_RED);
+                    });
+                    ui.separator();
+                    ui.label(RichText::new("오늘의 납품 요청").size(16.0).strong());
+                    ui.small("매일 06시에 갱신돼. 물자는 시장 재고에 들어가고 건당 평판이 3 올라.");
+                    egui::Grid::new("city_freight").num_columns(6).spacing(Vec2::new(18.0, 10.0)).striped(true).show(ui, |ui| {
+                        for (i, order) in freight.orders.iter().enumerate() {
+                            let id = order.good.item();
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::hover());
+                            if let Some(def) = items::definition(id, blocks) {
+                                paint_item_icon(ui.painter(), r, def, block_icons);
+                                ui.strong(format!("{} ×{}", def.label, order.units));
+                            } else { ui.label(order.good.label()); }
+                            ui.label(format!("보유 {}", hotbar.count(id)));
+                            let ratio = city.stock[order.good as usize] / city.reserve(order.good);
+                            ui.colored_label(if ratio < 0.35 { Color32::LIGHT_RED } else { mint }, format!("재고 {:.0}%", ratio * 100.0));
+                            if creative { ui.small("무료 지원"); }
+                            else { ui.colored_label(gold, format!("주화 {}개", order.reward)); }
+                            if order.complete { ui.colored_label(mint, "납품 완료"); }
+                            else if ui.add_enabled(order.can_fill(hotbar, creative), egui::Button::new("납품하기")).clicked() {
+                                *cmd = UiCommand::CityDelivery(i);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.separator();
+                    ui.small("시청 남쪽 네온 지붕 아래 계단으로 내려가 봐. 지하 화물로 양 끝에 보물이 있어.");
+                }
                 4 => {
                     ui.horizontal(|ui| {
-                        let cell = 38.0;
+                        let cell = 34.0;
                         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(cell * LOTS_PER_SIDE as f32 + 8.0), egui::Sense::click());
                         let painter = ui.painter();
                         painter.rect_filled(rect, 4.0, Color32::from_rgb(52, 52, 58));
                         for i in 0..LOT_COUNT {
-                            let (col, row) = (i % LOTS_PER_SIDE as usize, i / LOTS_PER_SIDE as usize);
+                            let (col, row) = crate::world::city::lot_grid(i);
                             let r = egui::Rect::from_min_size(rect.min + Vec2::new(4.0 + col as f32 * cell, 4.0 + row as f32 * cell), Vec2::splat(cell - 4.0));
                             let lot = &city.lots[i];
                             let [cr, cg, cb] = lot.state.kind.map_color();
+                            if lot.state.kind == LotKind::Wild { continue; }
                             painter.rect_filled(r, 3.0, Color32::from_rgb(cr, cg, cb));
                             if lot.construction.is_some() {
                                 painter.rect_stroke(r, 3.0, egui::Stroke::new(2.0_f32, Color32::from_rgb(250, 200, 60)), egui::StrokeKind::Inside);
@@ -1976,7 +2023,9 @@ fn draw_city_hall(
                             if i == ui_state.city_lot {
                                 painter.rect_stroke(r.expand(1.5), 3.0, egui::Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Outside);
                             }
-                            painter.text(r.center(), Align2::CENTER_CENTER, lot.state.kind.icon(), egui::FontId::proportional(16.0), Color32::WHITE);
+                            if !lot.state.kind.corridor() {
+                                painter.text(r.center(), Align2::CENTER_CENTER, lot.state.kind.icon(), egui::FontId::proportional(16.0), Color32::WHITE);
+                            }
                             if lot.state.level > 1 {
                                 painter.text(r.right_bottom() - Vec2::new(2.0, 1.0), Align2::RIGHT_BOTTOM, lot.state.level.to_string(),
                                     egui::FontId::proportional(10.0), Color32::WHITE);
@@ -1986,9 +2035,37 @@ fn draw_city_hall(
                                 ui_state.city_policy = None;
                             }
                         }
+                        let map = |x: i32, z: i32| rect.center() + Vec2::new(x as f32, z as f32) * (cell / 20.0);
+                        for x in (-88..88).step_by(2) {
+                            let (n,s) = crate::world::city::banks(city.seed,x);
+                            painter.line_segment([map(x,n),map(x,s)],egui::Stroke::new(4.0_f32,Color32::from_rgb(55,163,207)));
+                            let z = crate::world::city::avenue_z(city.seed,x);
+                            let col = (x+90)/20;
+                            let row = (z+90)/20;
+                            if city.lots[crate::world::city::lot_index(col,row)].state.kind != LotKind::Wild {
+                                painter.line_segment([map(x,z),map(x+2,crate::world::city::avenue_z(city.seed,x+2))],egui::Stroke::new(5.0_f32,gold));
+                            }
+                        }
+                        for x in crate::world::city::BRIDGES {
+                            painter.line_segment([map(x,-51),map(x,-29)],egui::Stroke::new(if x==10 { 8.0_f32 } else { 5.0_f32 },Color32::WHITE));
+                        }
                         ui.vertical(|ui| {
                             let i = ui_state.city_lot.min(LOT_COUNT - 1);
                             let lot = &city.lots[i];
+                            let district = crate::world::city::district(city.seed, i);
+                            let (col, row) = crate::world::city::lot_grid(i);
+                            let x = city.center[0] + (col - 4) * crate::world::city::PERIOD;
+                            let z = city.center[2] + (row - 4) * crate::world::city::PERIOD;
+                            ui.colored_label(gold, district.label());
+                            ui.small(format!("X {x}   Z {z}"));
+                            if lot.state.kind.corridor() {
+                                ui.strong(lot.state.kind.label());
+                                ui.label("공공 구역은 공사로 바꿀 수 없어.");
+                                return;
+                            }
+                            if lot.state.kind == LotKind::Observatory {
+                                ui.small("가운데 사다리로 올라가면 위쪽 전망층에 보물 상자가 있어.");
+                            }
                             ui.label(RichText::new(format!("{} {} Lv.{}", lot.state.kind.icon(), lot.state.kind.label(), lot.state.level)).size(17.0).strong());
                             if let Some(f) = city.firm_at(i) {
                                 ui.label(format!("🏢 {} · 직원 {}/{}", city.firms[f].name, city.employees(i), city.jobs_at(i)));
@@ -2023,7 +2100,7 @@ fn draw_city_hall(
                                 ui.label(RichText::new(format!("시장 권한 · 시 금고 {:.0}", city.gov.treasury)).small().color(Color32::from_rgb(190, 220, 255)));
                                 ui.horizontal_wrapped(|ui| {
                                     let kind = lot.state.kind;
-                                    if kind != LotKind::Vacant && kind != LotKind::CityHall && ui.button("🚧 철거").clicked() {
+                                    if kind.buildable() && ui.button("🚧 철거").clicked() {
                                         *cmd = UiCommand::CityDemolish(i);
                                     }
                                     if kind.buildable() && lot.state.level < kind.max_level() {
@@ -2043,7 +2120,7 @@ fn draw_city_hall(
                             }
                         });
                     });
-                    ui.small("노란 테두리는 공사 중인 구획이야. 가까이 있으면 실제로 철거되고 한 층씩 올라가.");
+                    ui.small("북쪽 ↑   흰 선은 다리, 금빛 선은 사선 대로, 별은 전망대, 노란 테두리는 공사 중인 구획이야.");
                 }
                 _ => {
                     ui.horizontal_wrapped(|ui| {

@@ -1,7 +1,7 @@
 use crate::game::items::{item, Inventory, ItemId, ItemStack};
-use crate::world::block::{block_id, is_replaceable_flora, is_sungrain, is_water};
+use crate::world::block::{block_id, is_replaceable_flora, is_sungrain, is_water_or_waterlogged};
 use crate::world::dimension::DimensionId;
-use crate::world::types::{DVec3, IVec3, SectionCoord, WORLD_MAX_Y};
+use crate::world::types::{DVec3, IVec3, SectionCoord, SECTION_SIZE_I32, WORLD_MAX_Y};
 use crate::world::world::World;
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +81,9 @@ pub struct Homestead {
     #[serde(rename = "pack", default, skip_serializing)]
     legacy_pack: [u16; 5],
     plots: Vec<Plot>,
+    // Ambient growth is local. The world saves the resulting crop stages.
+    #[serde(skip)]
+    nearby_crops: Vec<Plot>,
     pub livestock: Vec<Livestock>,
     pub health: f32,
     pub commissions: u32,
@@ -118,6 +121,7 @@ impl Default for Homestead {
         Self {
             legacy_pack: [0; 5],
             plots: Vec::new(),
+            nearby_crops: Vec::new(),
             livestock: Vec::new(),
             health: MAX_HEALTH,
             commissions: 0,
@@ -220,11 +224,10 @@ impl Homestead {
     pub fn plant(&mut self, world: &World, soil: IVec3) -> bool {
         let p = IVec3::new(soil.x, soil.y + 1, soil.z);
         let cur = world.get_block(p.x, p.y, p.z, false);
-        let existing = self.plots.iter().find(|plot| plot.pos == p).is_some();
+        let existing = self.plots.iter().any(|plot| plot.pos == p);
         if world.dimension() != DimensionId::Overworld
             || p.y > WORLD_MAX_Y
             || (self.plots.len() >= MAX_PLOTS && !existing)
-
             || (cur != block_id::AIR && !is_replaceable_flora(cur))
             || world.get_block(soil.x, soil.y, soil.z, false) != block_id::GARDEN_SOIL
         {
@@ -237,6 +240,7 @@ impl Homestead {
             return false;
         }
 
+        self.nearby_crops.retain(|plot| plot.pos != p);
         self.plots.retain(|plot| plot.pos != p);
         self.plots.push(Plot {
             pos: p,
@@ -245,14 +249,37 @@ impl Homestead {
         true
     }
 
+    pub fn harvest_targets(world: &World, center: IVec3, sweep: bool) -> Vec<IVec3> {
+        let mut targets = Vec::new();
+        if world.dimension() != DimensionId::Overworld
+            || world.loaded_block(center.x, center.y, center.z) != Some(block_id::SUNGRAIN_RIPE)
+        {
+            return targets;
+        }
+        let r = i32::from(sweep);
+        for z in center.z - r..=center.z + r {
+            for x in center.x - r..=center.x + r {
+                if world.loaded_block(x, center.y, z) == Some(block_id::SUNGRAIN_RIPE)
+                    && world.loaded_block(x, center.y - 1, z) == Some(block_id::GARDEN_SOIL)
+                {
+                    targets.push(IVec3::new(x, center.y, z));
+                }
+            }
+        }
+        targets
+    }
+
     pub fn harvest(&mut self, world: &World, p: IVec3) -> bool {
-        if world.get_block(p.x, p.y, p.z, false) != block_id::SUNGRAIN_RIPE
+        if world.dimension() != DimensionId::Overworld
+            || world.get_block(p.x, p.y - 1, p.z, false) != block_id::GARDEN_SOIL
+            || world.get_block(p.x, p.y, p.z, false) != block_id::SUNGRAIN_RIPE
             || world
                 .set_block(p.x, p.y, p.z, block_id::SUNGRAIN_SEEDLING)
                 .is_none()
         {
             return false;
         }
+        self.nearby_crops.retain(|plot| plot.pos != p);
         if let Some(plot) = self.plots.iter_mut().find(|plot| plot.pos == p) {
             plot.growth = 0.0;
         } else if self.plots.len() < MAX_PLOTS {
@@ -261,8 +288,6 @@ impl Homestead {
                 growth: 0.0,
             });
         }
-
-
         true
     }
 
@@ -271,41 +296,76 @@ impl Homestead {
         if world.dimension() != DimensionId::Overworld {
             return changed;
         }
-        self.plots.retain_mut(|plot| {
-            let p = plot.pos;
-            if (p.x as f64 - pos.x).abs() > 100.0
-                || (p.z as f64 - pos.z).abs() > 100.0
-                || world
-                    .revision_of(SectionCoord::from_world_block(p.x, p.y, p.z))
-                    .is_none()
-            {
-                return true;
-            }
-            let block = world.get_block(p.x, p.y, p.z, false);
-            if !is_sungrain(block) {
-                return false;
-            }
-            if block == block_id::SUNGRAIN_RIPE {
-                return true;
-            }
-            if world.get_block(p.x, p.y + 1, p.z, false) != block_id::AIR {
-                return true;
-            }
-            let watered = rain
-                || (-3_i32..=3).any(|dz| {
-                    (-3_i32..=3).any(|dx| {
-                        dx.abs() + dz.abs() <= 4
-                            && is_water(world.get_block(p.x + dx, p.y - 1, p.z + dz, false))
+        self.find_nearby_crops(world, pos);
+        for plots in [&mut self.plots, &mut self.nearby_crops] {
+            plots.retain_mut(|plot| {
+                let p = plot.pos;
+                if (p.x as f64 - pos.x).abs() > 100.0 || (p.z as f64 - pos.z).abs() > 100.0 {
+                    return true;
+                }
+                let Some(block) = world.loaded_block(p.x, p.y, p.z) else { return true };
+                if !is_sungrain(block) || block == block_id::SUNGRAIN_RIPE {
+                    return false;
+                }
+                let Some(soil) = world.loaded_block(p.x, p.y - 1, p.z) else { return true };
+                if soil != block_id::GARDEN_SOIL {
+                    return false;
+                }
+                if world.loaded_block(p.x, p.y + 1, p.z) != Some(block_id::AIR) {
+                    return true;
+                }
+                let watered = rain || (-4_i32..=4).any(|dz| {
+                    (-4..=4).any(|dx| {
+                        is_water_or_waterlogged(world.get_block(p.x + dx, p.y - 1, p.z + dz, false))
                     })
                 });
-            plot.growth += elapsed * if watered { 1.0 } else { 0.35 };
-            if plot.growth >= 16.0 && world.set_block(p.x, p.y, p.z, block + 1).is_some() {
-                plot.growth = 0.0;
-                changed.push(p);
-            }
-            true
-        });
+                let warm = world.loaded_block(p.x, p.y - 2, p.z) == Some(block_id::SUN_TILE);
+                let moisture = if watered { 1.0 } else { 0.35 };
+                plot.growth += elapsed * moisture * if warm { 2.0 } else { 1.0 };
+                if plot.growth >= 16.0 && world.set_block(p.x, p.y, p.z, block + 1).is_some() {
+                    plot.growth -= 16.0;
+                    changed.push(p);
+                    return block + 1 != block_id::SUNGRAIN_RIPE;
+                }
+                true
+            });
+        }
         changed
+    }
+
+    // One pass per growth tick through resident sections only. Generated fields and
+    // old saves never take slots from the player's planted crops or grow twice.
+    fn find_nearby_crops(&mut self, world: &World, pos: DVec3) {
+        let c = SectionCoord::from_world_block(pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32);
+        let mut known: rustc_hash::FxHashSet<_> = self.plots.iter().map(|plot| plot.pos).collect();
+        self.nearby_crops.retain(|plot| {
+            let p = plot.pos;
+            let s = SectionCoord::from_world_block(p.x, p.y, p.z);
+            s.x.abs_diff(c.x) <= 1 && s.y.abs_diff(c.y) <= 1 && s.z.abs_diff(c.z) <= 1
+                && known.insert(p)
+        });
+        const N: i32 = SECTION_SIZE_I32;
+        for y in c.y - 1..=c.y + 1 {
+            for z in c.z - 1..=c.z + 1 {
+                for x in c.x - 1..=c.x + 1 {
+                    let Some(sec) = world.get_section(SectionCoord::new(x, y, z)) else { continue };
+                    if !sec.may_have_crops { continue; }
+                    for (i, &id) in sec.blocks.iter().enumerate() {
+                        if !matches!(id, block_id::SUNGRAIN_SEEDLING | block_id::SUNGRAIN_GREEN) {
+                            continue;
+                        }
+                        if self.nearby_crops.len() >= MAX_PLOTS {
+                            return;
+                        }
+                        let i = i as i32;
+                        let p = IVec3::new(x * N + i % N, y * N + i / (N * N), z * N + i / N % N);
+                        if !known.contains(&p) {
+                            self.nearby_crops.push(Plot { pos: p, growth: 0.0 });
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

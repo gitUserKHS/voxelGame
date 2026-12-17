@@ -163,6 +163,9 @@ pub enum SectionState {
 pub struct Section {
     pub coord: SectionCoord,
     pub blocks: Box<[BlockId; SECTION_VOLUME]>,
+    /// Conservative hint for the growth tick. A harvested field can keep this
+    /// flag until the next load, but untouched terrain never needs scanning.
+    pub(crate) may_have_crops: bool,
     pub state: SectionState,
     pub revision: u64,
 }
@@ -172,6 +175,7 @@ impl Section {
         Self {
             coord,
             blocks: Box::new([0; SECTION_VOLUME]),
+            may_have_crops: false,
             state: SectionState::Missing,
             revision: 0,
         }
@@ -184,6 +188,7 @@ impl Section {
 
     #[inline]
     pub fn set(&mut self, x: usize, y: usize, z: usize, id: BlockId) {
+        self.may_have_crops |= crate::world::block::is_sungrain(id);
         self.blocks[block_index(x, y, z)] = id;
     }
 }

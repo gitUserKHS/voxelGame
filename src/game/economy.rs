@@ -543,7 +543,7 @@ impl VillageEconomy {
 
     /// Player sells: (units, tokens) for one lot.
     pub fn sell_quote(&self, good: Good) -> (u16, u16) {
-        let p = self.price(good) * (PLAYER_SELL_RATE + self.discount());
+        let p = self.price(good) * (PLAYER_SELL_RATE + self.discount()).min(1.0 - self.discount());
         if p < 1.0 {
             ((1.0 / p).ceil().max(1.0) as u16, 1)
         } else {

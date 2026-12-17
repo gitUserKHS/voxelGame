@@ -10,6 +10,8 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
+mod conservatory;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum StructureKind {
@@ -29,8 +31,9 @@ pub enum StructureKind {
     StoneKeep = 13,
     /// Hidden underground room with treasure, no entrance (dig or follow the compass).
     BuriedVault = 14,
-    /// Modern city on a 5×5 lot grid (see `world::city`).
+    /// Modern city on a 9×9 lot grid (see `world::city`).
     City = 15,
+    Conservatory = 16,
 }
 
 impl StructureKind {
@@ -50,7 +53,8 @@ impl StructureKind {
             StructureKind::VillageFarm => 8,
             StructureKind::StoneKeep => 18,
             StructureKind::BuriedVault => 7,
-            StructureKind::City => crate::world::city::CITY_HALF + 2,
+            StructureKind::Conservatory => 19,
+            StructureKind::City => crate::world::city::CITY_HALF + crate::world::city::VERGE,
         }
     }
 
@@ -58,7 +62,7 @@ impl StructureKind {
     #[inline]
     pub const fn vertical_reach(self) -> (i32, i32) {
         match self {
-            StructureKind::City => (16, crate::world::city::CLEAR_HEIGHT + 1),
+            StructureKind::City => (crate::world::city::FOUNDATION_DEPTH, crate::world::city::CLEAR_HEIGHT + 1),
             _ => (16, 34),
         }
     }
@@ -460,6 +464,7 @@ pub fn generate_village_plan(
     // 2. Place varied buildings along organic road slots
     let mut has_belltower = false;
     let mut has_windmill = false;
+    let mut has_field = false;
     let target_buildings = 8 + (hash64(v_seed ^ 0x7D) % 5) as usize; // 8..=12
 
     // Pass A: try road-side slots; if ensure_landmarks is set and some landmark missed due to terrain, run Pass B fallback ring
@@ -473,7 +478,8 @@ pub fn generate_village_plan(
     }
 
     for (si, &(rx, rz, pdx, pdz, _step)) in all_slots.iter().enumerate() {
-        if buildings.len() >= target_buildings && (!ensure_landmarks || (has_belltower && has_windmill)) {
+        let complete = buildings.len() >= target_buildings;
+        if complete && (!ensure_landmarks || (has_belltower && has_windmill && has_field)) {
             break;
         }
         let b_seed = hash64(v_seed ^ (si as u64).wrapping_mul(0xbf58476d1ce4e5b9) ^ 0x4C);
@@ -483,6 +489,9 @@ pub fn generate_village_plan(
             VillageBuildingKind::Belltower
         } else if !has_windmill && (ensure_landmarks || (roll < 0.28 && si >= 2)) {
             VillageBuildingKind::Windmill
+        } else if ensure_landmarks && complete && !has_field {
+            // Use a spare roadside parcel without displacing any existing houses.
+            VillageBuildingKind::FarmPlot
         } else if roll < 0.36 {
             VillageBuildingKind::Blacksmith
         } else if roll < 0.48 {
@@ -570,6 +579,8 @@ pub fn generate_village_plan(
             has_belltower = true;
         } else if kind == VillageBuildingKind::Windmill {
             has_windmill = true;
+        } else if kind == VillageBuildingKind::FarmPlot {
+            has_field = true;
         }
 
         occupied.push(bounds);
@@ -906,6 +917,27 @@ impl StructureManifest {
     }
 }
 
+/// Each garden fits entirely within its grid cell, including its tree house.
+pub fn garden_in_cell(gen: &TerrainGenerator, manifest: Option<&StructureManifest>, p: IVec3) -> Option<StructurePlacement> {
+    if gen.dimension() != DimensionId::Overworld { return None; }
+    let candidate = grid_candidate(gen, floor_div(p.x, GRID_CELL), floor_div(p.z, GRID_CELL))?;
+    let mut sites = Vec::new();
+    generate_cell_structures(gen, candidate, manifest, &mut sites, &mut Vec::new(), None);
+    sites.into_iter().find(|s| s.kind == StructureKind::Conservatory)
+}
+
+impl StructurePlacement {
+    pub fn local_position(&self, x: i32, y: i32, z: i32) -> IVec3 {
+        let (dx, dz) = rotate_xz(x, z, self.rot);
+        IVec3::new(self.anchor.x + dx, self.anchor.y + y, self.anchor.z + dz)
+    }
+
+    pub fn entrance_yaw(&self) -> f64 {
+        let (dx, dz) = front_vector(self.rot);
+        f64::from(-dz).atan2(f64::from(-dx))
+    }
+}
+
 fn grid_candidate(gen: &TerrainGenerator, rx: i32, rz: i32) -> Option<(i32, i32, u64)> {
     if rx == 0 && rz == 0 {
         return None;
@@ -919,6 +951,44 @@ fn grid_candidate(gen: &TerrainGenerator, rx: i32, rz: i32) -> Option<(i32, i32,
     let cx = rx * GRID_CELL + 64 + ((h & 0xff) as i32 % (GRID_CELL - 128));
     let cz = rz * GRID_CELL + 64 + (((h >> 8) & 0xff) as i32 % (GRID_CELL - 128));
     Some((cx, cz, h))
+}
+
+// A 384-block cell can put its anchor only 64 blocks from the boundary.
+// Reserve space on both sides so a neighboring village or city cannot cut in.
+fn city_fits(gen: &TerrainGenerator, cx: i32, cz: i32, manifest: Option<&StructureManifest>) -> bool {
+    let radius = StructureKind::City.max_radius();
+    if manifest.is_some_and(|m| m.placements.iter().any(|s| overlaps_square(cx, cz, radius, s))) {
+        return false;
+    }
+    let (rx, rz) = (floor_div(cx, GRID_CELL), floor_div(cz, GRID_CELL));
+    for z in rz-1..=rz+1 {
+        for x in rx-1..=rx+1 {
+            if (x,z) == (rx,rz) { continue; }
+            if let Some((px,pz,h)) = grid_candidate(gen,x,z) {
+                let reach = radius + if (h >> 52) % 4 == 0 { radius } else { GRID_STRUCTURE_RADIUS };
+                if (px-cx).abs() <= reach && (pz-cz).abs() <= reach { return false; }
+            }
+        }
+    }
+    true
+}
+
+/// Conservative bound for distant meshes. Only columns near a potential
+/// skyline need more than the ordinary vegetation/structure allowance.
+pub(crate) fn skyline_top(gen: &TerrainGenerator, ox: i32, oz: i32) -> i32 {
+    let r = crate::world::city::CITY_HALF;
+    let mut top = SEA_LEVEL;
+    for rz in floor_div(oz-r, GRID_CELL)..=floor_div(oz+SECTION_SIZE_I32+r, GRID_CELL) {
+        for rx in floor_div(ox-r, GRID_CELL)..=floor_div(ox+SECTION_SIZE_I32+r, GRID_CELL) {
+            let Some((x,z,h)) = grid_candidate(gen, rx, rz) else { continue };
+            if (h >> 52) % 4 == 0 && x+r >= ox && x-r < ox+SECTION_SIZE_I32 && z+r >= oz && z-r < oz+SECTION_SIZE_I32 {
+                if let Some(level) = crate::world::city::city_site(gen,x,z) {
+                    top = top.max(level + crate::world::city::MAX_BUILDING_HEIGHT);
+                }
+            }
+        }
+    }
+    top
 }
 
 fn generate_cell_structures(
@@ -953,7 +1023,7 @@ fn generate_cell_structures(
             let roll = ((h >> 16) & 0xff) % 10;
             // About one temperate cell in four grows into a city when the land is flat enough.
             let city_biome = !matches!(col.biome, Biome::Desert | Biome::Badlands | Biome::AlpineTaiga | Biome::SnowyPeaks | Biome::VolcanicCoast);
-            if city_biome && (h >> 52) % 4 == 0 {
+            if city_biome && (h >> 52) % 4 == 0 && city_fits(gen, cx, cz, manifest) {
                 if let Some(street) = crate::world::city::city_site(gen, cx, cz) {
                     placements.push(StructurePlacement {
                         kind: StructureKind::City,
@@ -1033,6 +1103,14 @@ fn generate_cell_structures(
                 _ => {
                     if roll < 6 {
                         add_village();
+                    } else if matches!(roll, 7 | 8) && conservatory::fits(gen, cx, ground, cz) {
+                        placements.push(StructurePlacement {
+                            kind: StructureKind::Conservatory,
+                            anchor: IVec3::new(cx, ground, cz),
+                            radius: StructureKind::Conservatory.max_radius(),
+                            seed: h,
+                            rot,
+                        });
                     } else if roll < 8 {
                         placements.push(StructurePlacement {
                             kind: StructureKind::StoneKeep,
@@ -1118,7 +1196,11 @@ pub(crate) fn village_centers_near(
 
 /// Procedural city placements (center at street level, seed) near `pos`.
 pub fn city_placements_near(gen: &TerrainGenerator, pos: IVec3, radius_blocks: i32) -> Vec<(IVec3, u64)> {
-    if gen.dimension() != DimensionId::Overworld {
+    cities_near(gen, None, pos, radius_blocks)
+}
+
+pub fn cities_near(gen: &TerrainGenerator, manifest: Option<&StructureManifest>, pos: IVec3, radius_blocks: i32) -> Vec<(IVec3, u64)> {
+    if gen.dimension() != DimensionId::Overworld || radius_blocks < 0 {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -1132,7 +1214,7 @@ pub fn city_placements_near(gen: &TerrainGenerator, pos: IVec3, radius_blocks: i
                 continue;
             }
             placements.clear();
-            generate_cell_structures(gen, (x, z, h), None, &mut placements, &mut centers, None);
+            generate_cell_structures(gen, (x, z, h), manifest, &mut placements, &mut centers, None);
             out.extend(placements.iter().filter(|p| p.kind == StructureKind::City).map(|p| (p.anchor, p.seed)));
         }
     }
@@ -1157,6 +1239,7 @@ pub fn locate_nearest_structure(
     let want_citadel = matches!(stripped, "citadel" | "ember_citadel" | "bastion");
     let want_pavilion = matches!(stripped, "pavilion" | "aether_pavilion" | "temple");
     let want_vault = matches!(stripped, "vault" | "buried_vault" | "dungeon" | "보관소");
+    let want_garden = matches!(stripped, "garden" | "conservatory" | "온실" | "정원");
     let want_city = matches!(stripped, "city" | "metropolis" | "town" | "도시");
 
     let mut best: Option<(&'static str, IVec3, f64)> = None;
@@ -1181,6 +1264,7 @@ pub fn locate_nearest_structure(
             StructureKind::EmberCitadel if want_citadel => Some("Ember Citadel"),
             StructureKind::AetherPavilion if want_pavilion => Some("Aether Pavilion"),
             StructureKind::BuriedVault if want_vault => Some("Buried Vault"),
+            StructureKind::Conservatory if want_garden => Some("Sun Garden"),
             StructureKind::City if want_city => Some("City"),
             _ => None,
         }
@@ -1401,6 +1485,28 @@ fn stamp_village_plan(
     }
 }
 
+/// Ground, crop and lantern layers in local farm coordinates. Keep the gate,
+/// both channel ends and a central crossing dry even on the smallest parcel.
+pub fn farm_surface(hw: i32, hd: i32, x: i32, z: i32, trim: BlockId, seed: u64) -> [BlockId; 3] {
+    use block_id::*;
+    if x.abs() == hw || z.abs() == hd {
+        let gate = z == hd && x == 0;
+        let corner = x.abs() == hw && z.abs() == hd;
+        return [trim, if gate { AIR } else { trim }, if corner { AMBER_LANTERN } else { AIR }];
+    }
+    if x == 0 {
+        let wet = z != 0 && z.abs() <= hd - 2;
+        return [if wet { WATER } else { OAK_PLANKS }, AIR, AIR];
+    }
+    let stage = (seed >> ((x + 3 * z).rem_euclid(13) * 3)) % 7;
+    let crop = match stage {
+        0 => SUNGRAIN_SEEDLING,
+        1 | 2 => SUNGRAIN_GREEN,
+        _ => SUNGRAIN_RIPE,
+    };
+    [GARDEN_SOIL, crop, AIR]
+}
+
 fn build_village_building(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &VillagePalette) {
     let hw = b.half_w;
     let hd = b.half_d;
@@ -1595,32 +1701,13 @@ fn build_village_building(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &Vill
             w.set(-2, 3, hd + 1, block_id::AMBER_LANTERN);
         }
         VillageBuildingKind::FarmPlot => {
-            // Sunken crop bed with a raised log rim so the irrigation channel can never
-            // spill: every water cell has soil or clay on all sides and below.
             w.fill(-hw, -8, -hd, hw, -2, hd, block_id::DIRT);
             w.fill(-hw, -1, -hd, hw, -1, hd, block_id::CLAY);
-            w.fill(-hw, 1, -hd, hw, 4, hd, block_id::AIR);
+            w.fill(-hw, 3, -hd, hw, 7, hd, block_id::AIR);
             for z in -hd..=hd {
                 for x in -hw..=hw {
-                    if x.abs() == hw || z.abs() == hd {
-                        let gate = z == hd && x == 0;
-                        w.set(x, 0, z, pal.trim);
-                        if !gate {
-                            w.set(x, 1, z, pal.trim);
-                        }
-                        if x.abs() == hw && z.abs() == hd {
-                            w.set(x, 2, z, block_id::AMBER_LANTERN);
-                        }
-                    } else if x == 0 {
-                        w.set(x, 0, z, block_id::WATER);
-                    } else {
-                        w.set(x, 0, z, block_id::GARDEN_SOIL);
-                        let stage = (b.seed >> ((x + 3 * z).rem_euclid(13) as u64 * 3)) % 7;
-                        w.set(x, 1, z, match stage {
-                            0 => block_id::SUNGRAIN_SEEDLING,
-                            1 | 2 => block_id::SUNGRAIN_GREEN,
-                            _ => block_id::SUNGRAIN_RIPE,
-                        });
+                    for (y, id) in farm_surface(hw, hd, x, z, pal.trim, b.seed).into_iter().enumerate() {
+                        w.set(x, y as i32, z, id);
                     }
                 }
             }
@@ -1920,6 +2007,7 @@ fn build_structure(w: &mut BoxWriter<'_>, st: &StructurePlacement) {
             w.set(0, 2, 0, block_id::GLOW_CRYSTAL);
             w.set(2, 1, 0, block_id::TREASURE_CHEST);
         }
+        StructureKind::Conservatory => conservatory::build(w, seed),
         StructureKind::City => crate::world::city::stamp_city(w.sec, st.anchor, st.seed),
         StructureKind::BuriedVault => {
             // Mossy brick room with pillars, lanterns, treasure and a pair of blast barrels.
@@ -2000,7 +2088,7 @@ pub fn apply_structures_to_section(section: &mut Section, manifest: &StructureMa
 
 /// Infinite grid-cell procedural villages, castles, pyramids, and temples stamped seamlessly anywhere in the world.
 pub fn apply_procedural_grid_structures(section: &mut Section, gen: &TerrainGenerator) {
-    GridStructures::collect(section.coord, gen, None).stamp(section);
+    GridStructures::collect(section.coord, gen, None).stamp(section, gen);
 }
 
 fn village_reserves_tree(plan: &VillagePlan, x: i32, y: i32, z: i32) -> bool {
@@ -2016,8 +2104,21 @@ fn village_reserves_tree(plan: &VillagePlan, x: i32, y: i32, z: i32) -> bool {
 }
 
 fn placements_reserve_tree(placements: &[StructurePlacement], x: i32, y: i32, z: i32) -> bool {
-    placements.iter().any(|p| !matches!(p.kind, StructureKind::VillagePlaza | StructureKind::RiversideVillage)
-        && overlaps_square(x, z, TREE_REACH, p) && p.anchor.y.abs_diff(y) <= 42)
+    placements.iter().any(|p| {
+        if matches!(p.kind, StructureKind::VillagePlaza | StructureKind::RiversideVillage)
+            || !overlaps_square(x, z, TREE_REACH, p) || p.anchor.y.abs_diff(y) > 42 {
+            return false;
+        }
+        if p.kind == StructureKind::City {
+            let dx = x - p.anchor.x;
+            let dz = z - p.anchor.z;
+            if dx.abs() + dz.abs() > 120 {
+                use crate::world::city::{boundary_distance, initial_lots, VERGE};
+                return boundary_distance(&initial_lots(p.seed),dx,dz) <= VERGE + TREE_REACH * 2;
+            }
+        }
+        true
+    })
 }
 
 impl StructureManifest {
@@ -2041,7 +2142,7 @@ impl GridStructures {
     if coord.y * SECTION_SIZE_I32 + SECTION_SIZE_I32 <= 24 {
         return grid;
     }
-    let reach = GRID_STRUCTURE_RADIUS + 2 * TREE_REACH;
+    let reach = StructureKind::City.max_radius().max(GRID_STRUCTURE_RADIUS) + 2 * TREE_REACH;
     let min_rx = floor_div(ox - reach, GRID_CELL);
     let max_rx = floor_div(ox + SECTION_SIZE_I32 - 1 + reach, GRID_CELL);
     let min_rz = floor_div(oz - reach, GRID_CELL);
@@ -2075,7 +2176,7 @@ impl GridStructures {
             || self.village_plans.iter().any(|plan| village_reserves_tree(plan, x, y, z))
     }
 
-    pub(crate) fn stamp(&self, section: &mut Section) {
+    pub(crate) fn stamp(&self, section: &mut Section, gen: &TerrainGenerator) {
     let ox = section.coord.x * SECTION_SIZE_I32;
     let oy = section.coord.y * SECTION_SIZE_I32;
     let oz = section.coord.z * SECTION_SIZE_I32;
@@ -2084,6 +2185,9 @@ impl GridStructures {
     }
 
     for st in &self.placements {
+        if st.kind == StructureKind::City {
+            crate::world::city::stamp_verge(section, st.anchor, st.seed, gen);
+        }
         let r = st.radius + 4;
         if st.anchor.x + r < ox
             || st.anchor.x - r >= ox + SECTION_SIZE_I32

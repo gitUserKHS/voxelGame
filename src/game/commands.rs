@@ -226,10 +226,11 @@ impl ChatState {
                     push_if("structure");
                     push_if("biome");
                     push_if("city");
+                    push_if("garden");
                     push_if("village");
                 }
                 2 if parts.get(1).copied() == Some("structure") => {
-                    for s in ["village", "city", "keep", "pyramid", "watchtower", "vault", "ember_gate", "aether_gate", "citadel", "pavilion"] {
+                    for s in ["village", "city", "garden", "keep", "pyramid", "watchtower", "vault", "ember_gate", "aether_gate", "citadel", "pavilion"] {
                         push_if(s);
                     }
                 }
@@ -248,6 +249,8 @@ impl ChatState {
             "/tp" if arg_idx == 1 => {
                 push_if("spawn");
                 push_if("village");
+                push_if("city");
+                push_if("garden");
                 push_if("~");
             }
             "/give" if arg_idx == 1 => {
@@ -398,7 +401,7 @@ pub fn execute_chat_input(
         "/help" | "/?" => {
             if let Some(topic) = args.first() {
                 let msg = match topic.trim_start_matches('/').to_lowercase().as_str() {
-                    "tp" => "사용법: /tp <x> <y> <z> | /tp spawn | /tp village (~ 상대좌표 지원)",
+                    "tp" => "사용법: /tp <x> <y> <z> | /tp spawn | /tp village | /tp city | /tp garden (~ 상대좌표 지원)",
                     "time" => "사용법: /time set <day|noon|sunset|night|midnight|틱> | /time add <틱> | /time query",
                     "weather" => "사용법: /weather <clear|cloudy|rain|clearing>",
                     "gamemode" | "gm" => "/gamemode로 현재 월드 모드를 확인합니다.",
@@ -408,7 +411,7 @@ pub fn execute_chat_input(
                     "fill" => "사용법: /fill <x1> <y1> <z1> <x2> <y2> <z2> <블록> [hollow|outline|keep|replace]",
                     "summon" => "사용법: /summon <sheep|deer|fox|songbird|villager|ember_wisp|starlight_wisp> [x y z]",
                     "kill" => "사용법: /kill [엔티티종류|all]",
-                    "locate" => "사용법: /locate structure <village|keep|pyramid|watchtower|...> | /locate biome <이름>",
+                    "locate" => "사용법: /locate structure <village|city|garden|keep|pyramid|watchtower|...> | /locate biome <이름>",
                     "gamerule" => "사용법: /gamerule <doDaylightCycle|doWeatherCycle|doMobSpawning|doFluidFlow|randomTickSpeed> [값]",
                     "dimension" | "dim" => "/dimension으로 현재 차원을 확인하고, 차원문에서 상호작용 키를 길게 눌러 이동하세요.",
                     _ => "사용 가능: /tp /time /weather /gamemode /give /setblock /fill /summon /kill /locate /gamerule /dimension /seed /spawnpoint /pos /clear",
@@ -420,7 +423,7 @@ pub fn execute_chat_input(
                     ChatTone::System,
                 );
                 chat.push_msg(
-                    "이동: /tp <x y z|spawn|village> · /spawnpoint · /pos · /dimension으로 현재 차원 확인",
+                    "이동: /tp <x y z|spawn|village|city> · /spawnpoint · /pos · /dimension으로 현재 차원 확인",
                     ChatTone::System,
                 );
                 chat.push_msg(
@@ -494,7 +497,11 @@ pub fn execute_chat_input(
                 );
                 ctx.movement.vertical_velocity = 0.0;
                 chat.push_msg("스폰 지점으로 순간이동했습니다.", ChatTone::Success);
-            } else if args.len() == 1 && args[0].eq_ignore_ascii_case("village") {
+            } else if args.len() == 1 && matches!(args[0].to_lowercase().as_str(),
+                "village" | "마을" | "city" | "도시" | "garden" | "온실" | "정원")
+            {
+                let city = args[0].eq_ignore_ascii_case("city") || args[0] == "도시";
+                let garden = args[0].eq_ignore_ascii_case("garden") || matches!(args[0], "정원" | "온실");
                 let cur_i = IVec3::new(
                     ctx.player_pos.x.floor() as i32,
                     ctx.player_pos.y.floor() as i32,
@@ -504,9 +511,24 @@ pub fn execute_chat_input(
                     ctx.world.generator(),
                     ctx.world.structures().map(|v| v.as_ref()),
                     cur_i,
-                    "village",
+                    args[0],
                 ) {
-                    let target = DVec3::new(vp.x as f64 + 0.5, vp.y as f64 + 3.0, vp.z as f64 + 0.5);
+                    // Face north from the open approach, clear of the bridge's overhead beams.
+                    let target = if garden {
+                        let site = crate::world::structures::garden_in_cell(
+                            ctx.world.generator(), ctx.world.structures().map(|m| m.as_ref()), vp,
+                        );
+                        let gate = site.as_ref().map_or(vp, |s| s.local_position(0, 0, 14));
+                        *ctx.yaw = site.as_ref().map_or(-std::f64::consts::FRAC_PI_2, |s| s.entrance_yaw());
+                        *ctx.pitch = 0.12;
+                        DVec3::new(gate.x as f64 + 0.5, gate.y as f64 + 3.0, gate.z as f64 + 0.5)
+                    } else if city {
+                        *ctx.yaw = -std::f64::consts::FRAC_PI_2;
+                        *ctx.pitch = 0.12;
+                        DVec3::new(vp.x as f64 + 10.5, vp.y as f64 + 3.0, vp.z as f64 - 16.5)
+                    } else {
+                        DVec3::new(vp.x as f64 + 0.5, vp.y as f64 + 3.0, vp.z as f64 + 0.5)
+                    };
                     *ctx.player_pos = ctx.world.ensure_safe_spawn_position(
                         ctx.blocks,
                         target,
@@ -514,12 +536,14 @@ pub fn execute_chat_input(
                         false,
                     );
                     ctx.movement.vertical_velocity = 0.0;
+                    ctx.movement.fly_vel = DVec3::default();
+                    let destination = if garden { "햇살 온실 입구" } else if city { "도시 현수교 입구" } else { "마을" };
                     chat.push_msg(
-                        format!("가장 가까운 마을 ({}, {}, {})로 순간이동했습니다.", vp.x, vp.y, vp.z),
+                        format!("가장 가까운 {destination}로 이동했어. 중심 좌표 ({}, {}, {})", vp.x, vp.y, vp.z),
                         ChatTone::Success,
                     );
                 } else {
-                    chat.push_msg("현재 차원에서 마을을 찾지 못했습니다.", ChatTone::Warning);
+                    chat.push_msg("현재 위치 근처에서 목적지를 찾지 못했어.", ChatTone::Warning);
                 }
             } else if args.len() >= 3 {
                 match (
@@ -542,7 +566,7 @@ pub fn execute_chat_input(
                     }
                 }
             } else {
-                chat.push_msg("사용법: /tp <x> <y> <z> | /tp spawn | /tp village", ChatTone::Error);
+                chat.push_msg("사용법: /tp <x> <y> <z> | /tp spawn | /tp village | /tp city | /tp garden", ChatTone::Error);
             }
         }
 
