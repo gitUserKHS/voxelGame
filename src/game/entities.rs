@@ -1577,8 +1577,10 @@ pub struct AvatarPose {
     /// Linear tint of the held item, if any.
     pub held: Option<[f32; 3]>,
     pub held_is_block: bool,
-    /// Linear tint of worn armor, if any.
-    pub armor: Option<[f32; 3]>,
+    /// Linear tints of worn armor: head, chest, legs and feet.
+    pub armor: [Option<[f32; 3]>; 4],
+    /// Worn wings: `0` folded on the back, `1` spread for gliding.
+    pub wings: Option<f32>,
 }
 
 pub fn emit_player_avatar(pose: &AvatarPose, verts: &mut Vec<EntityVertex>, indices: &mut Vec<u32>) {
@@ -1590,6 +1592,7 @@ pub fn emit_player_avatar(pose: &AvatarPose, verts: &mut Vec<EntityVertex>, indi
     let yaw = pose.yaw;
     let stride = pose.walk_phase.sin() * 0.62 * pose.walk_amount;
     let attack = (pose.swing * std::f32::consts::PI).sin();
+    let right = stride * 0.8 + attack * 1.45 + if pose.held.is_some() { 0.32 } else { 0.0 };
     let tunic = [0.10, 0.32, 0.31, 0.0];
     let sleeve = [0.09, 0.27, 0.27, 0.0];
     let skin = [0.80, 0.56, 0.42, 0.0];
@@ -1607,14 +1610,42 @@ pub fn emit_player_avatar(pose: &AvatarPose, verts: &mut Vec<EntityVertex>, indi
     }
     part([0.0, 0.72, 0.0], [0.0, 0.33, 0.0], [0.26, 0.66, 0.50], -lean, tunic);
     part([0.0, 0.72, 0.0], [0.0, 0.06, 0.0], [0.28, 0.08, 0.52], -lean, belt);
-    if let Some([r, g, b]) = pose.armor {
-        part([0.0, 0.72, 0.0], [0.0, 0.38, 0.0], [0.31, 0.50, 0.55], -lean, [r, g, b, 0.0]);
+    let [helmet, chest, leggings, boot_plate] = pose.armor.map(|c| c.map(|[r, g, b]| [r, g, b, 0.0]));
+    if let Some(c) = chest {
+        part([0.0, 0.72, 0.0], [0.0, 0.38, 0.0], [0.31, 0.50, 0.55], -lean, c);
+        for (side, swing) in [(-0.36_f32, -stride * 0.8), (0.36, right)] {
+            part([0.0, 1.34, side], [0.0, -0.06, 0.0], [0.25, 0.22, 0.25], swing, c);
+        }
+    }
+    for (side, leg_swing) in [(-0.13_f32, stride), (0.13, -stride)] {
+        if let Some(c) = leggings {
+            part([0.0, 0.72, side], [0.0, -0.22, 0.0], [0.26, 0.42, 0.25], leg_swing - lean * 0.3, c);
+        }
+        if let Some(c) = boot_plate {
+            part([0.0, 0.72, side], [0.02, -0.62, 0.0], [0.30, 0.22, 0.26], leg_swing - lean * 0.3, c);
+        }
+    }
+    if let Some(spread) = pose.wings {
+        // Four feathers a side: hanging down the back when folded, fanned out sideways when spread.
+        let spread = spread.clamp(0.0, 1.0);
+        let mix = |a: f32, b: f32| a + (b - a) * spread;
+        let feathers = [[0.12, 0.42, 0.68], [0.20, 0.54, 0.78], [0.40, 0.68, 0.84], [0.82, 0.86, 0.90]];
+        for side in [-1.0_f32, 1.0] {
+            for (i, [r, g, b]) in feathers.into_iter().enumerate() {
+                let i = i as f32;
+                let z = side * mix(0.08 + i * 0.075, 0.24 + i * 0.40);
+                let y = mix(0.30 - i * 0.05, 0.50 + 0.10 * (i * 1.1).sin());
+                let size = [mix(0.05, 0.62 - i * 0.09), mix(0.86 - i * 0.12, 0.05), mix(0.09, 0.42)];
+                part([0.0, 0.72, 0.0], [mix(-0.19 - i * 0.012, -0.24 - i * 0.05), y, z], size, -lean, [r, g, b, 0.0]);
+            }
+            part([0.0, 0.72, 0.0], [mix(-0.18, -0.02), mix(0.62, 0.55), side * mix(0.16, 0.80)],
+                [0.08, 0.08, mix(0.28, 1.30)], -lean, [0.07, 0.24, 0.42, 0.0]);
+        }
     }
     let shoulder = [0.0, 1.34, 0.0];
     // Left arm swings opposite the legs; the right arm also swings for attacks.
     part([shoulder[0], shoulder[1], -0.36], [0.0, -0.28, 0.0], [0.20, 0.64, 0.20], -stride * 0.8, sleeve);
     part([shoulder[0], shoulder[1], -0.36], [0.0, -0.58, 0.0], [0.19, 0.08, 0.19], -stride * 0.8, skin);
-    let right = stride * 0.8 + attack * 1.45 + if pose.held.is_some() { 0.32 } else { 0.0 };
     part([shoulder[0], shoulder[1], 0.36], [0.0, -0.28, 0.0], [0.20, 0.64, 0.20], right, sleeve);
     part([shoulder[0], shoulder[1], 0.36], [0.0, -0.58, 0.0], [0.19, 0.08, 0.19], right, skin);
     if let Some([r, g, b]) = pose.held {
@@ -1631,6 +1662,11 @@ pub fn emit_player_avatar(pose: &AvatarPose, verts: &mut Vec<EntityVertex>, indi
     part(head, [0.0, 0.0, 0.0], [0.44, 0.44, 0.44], look, skin);
     part(head, [-0.03, 0.19, 0.0], [0.48, 0.12, 0.48], look, hair);
     part(head, [-0.17, 0.02, 0.0], [0.14, 0.36, 0.48], look, hair);
+    if let Some(c) = helmet {
+        part(head, [-0.01, 0.17, 0.0], [0.52, 0.20, 0.52], look, c);
+        part(head, [-0.12, -0.02, 0.0], [0.30, 0.30, 0.52], look, c);
+        part(head, [0.24, 0.02, 0.0], [0.04, 0.24, 0.07], look, c);
+    }
     for side in [-0.10_f32, 0.10] {
         part(head, [0.225, 0.03, side], [0.02, 0.07, 0.07], look, [0.08, 0.10, 0.16, 0.0]);
     }

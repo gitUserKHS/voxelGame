@@ -33,6 +33,7 @@ fn rotated_farms_have_dry_gates_crossings_and_sealed_inset_water() {
                 palette: VillagePalette::from_biome(Biome::Meadow),
                 buildings: vec![field],
                 roads: vec![],
+                grades: vec![],
                 min_x: a.x - 10,
                 max_x: a.x + 10,
                 min_z: a.z - 10,

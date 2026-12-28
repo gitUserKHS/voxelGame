@@ -5,17 +5,18 @@ use crate::app::world_catalog::WorldMeta;
 use crate::game::clock::WorldClock;
 use crate::game::commands::{ChatState, ChatTone};
 use crate::game::homestead::{Homestead, MAX_HEALTH, MAX_HUNGER, MAX_STAMINA, OFFERS};
-use crate::game::items::{self, item, ItemCategory, ItemDefinition, NearbyStations, Station, WorldMode, EQUIPMENT_AND_RESOURCES, RECIPES};
+use crate::game::items::{self, item, ItemDefinition, NearbyStations, WorldMode};
 use crate::game::photo::PhotoModeState;
 use crate::game::quests::Challenge;
 use crate::game::player::{HotbarState, MovementMode};
 use crate::game::weather::{WeatherController, WeatherPhase, WeatherSample};
 use crate::world::adventure::JournalState;
-use crate::world::block::{block_id, BlockRegistry};
+use crate::world::block::BlockRegistry;
 use crate::world::dimension::DimensionId;
 use crate::world::terrain::{Biome, TerrainPreset};
 use crate::world::types::{DVec3, IVec3};
 use super::hud::{draw_death, draw_play_hud, draw_title, draw_toolbox, draw_world_select};
+use super::bag::{draw_inscription, draw_inventory, draw_storage, Art};
 pub use super::hud::{DeathInfo, FloatLabel, PlayHud};
 use egui::{Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Frame, RichText, Stroke, Vec2};
 use winit::keyboard::KeyCode;
@@ -41,7 +42,20 @@ pub enum UiCommand {
     ResetControls,
     SubmitChat(String),
     CloseChat,
-    UnequipArmor,
+    /// Wear an item from the bag.
+    Equip(items::ItemId),
+    Unequip(items::EquipSlot),
+    /// Rename a world or change its mode.
+    EditWorld {
+        id: String,
+        name: String,
+        mode: WorldMode,
+    },
+    /// Move a world to the trash.
+    DeleteWorld(String),
+    RestoreWorld(String),
+    /// Remove a world in the trash for good.
+    PurgeWorld(String),
     MarketBuy(usize),
     MarketSell(usize),
     Patronage,
@@ -86,12 +100,24 @@ pub enum InventoryFilter {
     Resources,
 }
 
+/// A question about one world, asked over the world list.
+#[derive(Clone)]
+pub enum WorldDialog {
+    Edit { id: String, name: String, mode: WorldMode },
+    Delete { id: String },
+    Purge { id: String },
+}
+
 pub struct UiState {
     pub settings_tab: SettingsTab,
     pub inv_filter: InventoryFilter,
     pub inv_search: String,
     pub show_recipes: bool,
     pub world_mode_filter: Option<WorldMode>,
+    /// Worlds in the trash, and whether the list shows them.
+    pub deleted_worlds: Vec<WorldMeta>,
+    pub show_deleted: bool,
+    pub world_dialog: Option<WorldDialog>,
     pub new_world_mode: WorldMode,
     pub new_world_name: String,
     pub new_world_seed: String,
@@ -126,6 +152,9 @@ impl Default for UiState {
             inv_search: String::new(),
             show_recipes: false,
             world_mode_filter: None,
+            deleted_worlds: Vec::new(),
+            show_deleted: false,
+            world_dialog: None,
             new_world_mode: WorldMode::Survival,
             new_world_name: "새 모험 월드".into(),
             new_world_seed: String::new(),
@@ -157,7 +186,8 @@ pub struct AdventureUi<'a> {
     pub prompt: Option<&'a str>,
     pub mining: f32,
     pub stations: NearbyStations,
-    pub armor: items::ItemId,
+    /// Fraction of damage kept off by armor and its rune.
+    pub guard: f32,
     /// Explorer compass target: Korean label, world bearing (radians, yaw convention) and distance.
     pub compass: Option<(&'static str, f64, f32)>,
     pub spyglass: bool,
@@ -352,6 +382,7 @@ pub fn build_ui(
         }
     }
 
+    let art = Art { blocks, icons: block_icons };
     match screen {
         ScreenState::Title => draw_title(ctx, worlds, active_world_id, gpu_name, &mut cmd),
 
@@ -864,142 +895,7 @@ pub fn build_ui(
                 });
         }
 
-        ScreenState::Inventory => {
-            egui::Window::new("inventory")
-                .title_bar(false).resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
-                .show(ctx, |ui| {
-                    ui.set_width(604.0_f32.min((ctx.screen_rect().width() - 35.0).max(220.0)));
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("인벤토리").size(22.0).strong().color(Color32::from_rgb(252, 224, 152)));
-                        ui.label(adventure.mode.label());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("닫기").clicked() { cmd = UiCommand::Resume; }
-                        });
-                    });
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        for (filter, label) in [(InventoryFilter::All, "전체"), (InventoryFilter::Building, "건축"),
-                            (InventoryFilter::Nature, "자연"), (InventoryFilter::Decoration, "꾸미기"),
-                            (InventoryFilter::Tools, "도구"), (InventoryFilter::Resources, "재료")]
-                        {
-                            ui.selectable_value(&mut ui_state.inv_filter, filter, label);
-                        }
-                        ui.add(egui::TextEdit::singleline(&mut ui_state.inv_search)
-                            .desired_width(136.0).hint_text("이름으로 검색"));
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("핫바");
-                        for slot in 0..hotbar.slots.len() {
-                            let owned = items::definition(hotbar.slots[slot], blocks).map_or("빈손", |d| d.label);
-                            if ui.selectable_label(hotbar.selected == slot, (slot + 1).to_string()).on_hover_text(owned).clicked() {
-                                hotbar.select(slot);
-                            }
-                        }
-                        ui.label(format!("{}번 슬롯에 장착", hotbar.selected + 1));
-                        if ui.small_button("비우기").clicked() { hotbar.assign(items::EMPTY); }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("🛡 장비");
-                        match items::definition(hotbar.armor, blocks).filter(|_| hotbar.armor != items::EMPTY) {
-                            Some(def) => {
-                                ui.label(RichText::new(format!("{} (피해 -{:.0}%)", def.label, items::armor_protection(def.id) * 100.0))
-                                    .color(Color32::from_rgb(200, 230, 236)));
-                                if ui.small_button("벗기").clicked() {
-                                    cmd = UiCommand::UnequipArmor;
-                                }
-                            }
-                            None => {
-                                ui.label(RichText::new("갑옷 없음 · 갑옷을 들고 우클릭하면 입어").color(Color32::from_gray(160)));
-                            }
-                        }
-                    });
-                    let query = ui_state.inv_search.trim().to_lowercase();
-                    let items = if adventure.mode.creative() {
-                        blocks.placeable_blocks().filter_map(|def| items::definition(def.id, blocks))
-                            .chain(EQUIPMENT_AND_RESOURCES).collect::<Vec<_>>()
-                    } else {
-                        let mut owned: Vec<_> = hotbar.contents().iter().filter_map(|stack| items::definition(stack.item, blocks)).collect();
-                        owned.sort_by_key(|def| def.id);
-                        owned
-                    };
-                    let visible: Vec<_> = items.into_iter().filter(|def| {
-                        let category = match ui_state.inv_filter {
-                            InventoryFilter::All => true,
-                            InventoryFilter::Building => def.category == ItemCategory::Building,
-                            InventoryFilter::Nature => def.category == ItemCategory::Nature,
-                            InventoryFilter::Decoration => def.category == ItemCategory::Decoration,
-                            InventoryFilter::Tools => def.category == ItemCategory::Tool,
-                            InventoryFilter::Resources => def.category == ItemCategory::Resource,
-                        };
-                        category && (query.is_empty() || def.label.contains(&query) || def.name.contains(&query))
-                    }).collect();
-                    ui.separator();
-                    if visible.is_empty() {
-                        ui.label(if hotbar.contents().is_empty() && !adventure.mode.creative() && query.is_empty() {
-                            "빈 인벤토리야. 나무를 길게 눌러 부순 뒤 가까이 가서 통나무를 주워."
-                        } else { "조건에 맞는 아이템이 없어." });
-                    }
-                    let columns = ((ui.available_width() + 6.0) / 87.0).floor().clamp(2.0, 7.0) as usize;
-                    egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() * 0.37).min(310.0)).show(ui, |ui| {
-                        egui::Grid::new("unified_item_grid").spacing(Vec2::new(6.0, 6.0)).show(ui, |ui| {
-                            for (index, def) in visible.iter().copied().enumerate() {
-                                if draw_item_tile(ui, def, adventure.mode, hotbar, block_icons) {
-                                    hotbar.assign(def.id);
-                                }
-                                if (index + 1) % columns == 0 { ui.end_row(); }
-                            }
-                        });
-                    });
-                    if !adventure.mode.creative() {
-                        ui.separator();
-                        ui.toggle_value(&mut ui_state.show_recipes, "제작");
-                        if ui_state.show_recipes {
-                            let stations = adventure.stations;
-                            ui.horizontal_wrapped(|ui| {
-                                for (station, near) in [(Station::Workbench, stations.workbench), (Station::Kiln, stations.kiln), (Station::Cauldron, stations.cauldron)] {
-                                    let color = if near { Color32::from_rgb(140, 214, 150) } else { Color32::from_gray(150) };
-                                    ui.label(RichText::new(format!("{} {}", if near { "●" } else { "○" }, station.label())).color(color));
-                                }
-                                ui.small("작업대·화덕·약초 가마솥은 근처 4칸 안에 있어야 써.");
-                            });
-                            let mut recipes: Vec<_> = RECIPES.iter().enumerate()
-                                .filter(|(_, recipe)| recipe.result.item != block_id::OAK_PLANKS
-                                    || recipe.inputs[0].0 == block_id::LOG
-                                    || hotbar.count(recipe.inputs[0].0) > 0)
-                                .map(|(index, recipe)| {
-                                    let enough = hotbar.can_exchange(recipe.inputs, recipe.result);
-                                    (index, recipe, enough, enough && stations.has(recipe.station))
-                                })
-                                .collect();
-                            recipes.sort_by_key(|&(_, recipe, enough, ready)| (!ready, !enough, !stations.has(recipe.station)));
-                            egui::ScrollArea::vertical().id_salt("recipes").max_height(190.0).show(ui, |ui| {
-                                for (index, recipe, enough, ready) in recipes {
-                                    let Some(result) = items::definition(recipe.result.item, blocks) else { continue };
-                                    let cost = recipe.inputs.iter().filter_map(|&(id, count)| {
-                                        items::definition(id, blocks).map(|def| format!("{} {}/{}", def.label, hotbar.count(id), count))
-                                    }).collect::<Vec<_>>().join(" + ");
-                                    ui.horizontal_wrapped(|ui| {
-                                        let button = ui.add_enabled(ready, egui::Button::new(format!("{} ×{}", result.label, recipe.result.count)))
-                                            .on_hover_text(result.hint);
-                                        if button.clicked() {
-                                            cmd = UiCommand::Craft(index);
-                                        }
-                                        if recipe.station != Station::Hand {
-                                            let near = stations.has(recipe.station);
-                                            let tag = RichText::new(format!("[{}]", recipe.station.label())).small()
-                                                .color(if near { Color32::from_rgb(232, 196, 120) } else if enough { Color32::from_rgb(230, 120, 110) } else { Color32::from_gray(140) });
-                                            ui.label(tag);
-                                        }
-                                        ui.small(cost);
-                                    });
-                                }
-                            });
-                        }
-                    }
-                });
-            draw_hotbar(ctx, hotbar, blocks, block_icons, adventure.mode);
-        }
+        ScreenState::Inventory => draw_inventory(ctx, ui_state, hotbar, &adventure, art, &mut cmd),
 
         ScreenState::Trade => {
             egui::Window::new("village_trade")
@@ -1136,14 +1032,14 @@ pub fn build_ui(
 
         ScreenState::Storage => {
             if let Some(chest) = adventure.storage {
-                draw_storage(ctx, chest, hotbar, blocks, block_icons, &mut cmd);
+                draw_storage(ctx, chest, hotbar, art, &mut cmd);
             } else {
                 cmd = UiCommand::Resume;
             }
         }
 
         ScreenState::Inscription => {
-            draw_inscription(ctx, &adventure, hotbar, blocks, block_icons, &mut cmd);
+            draw_inscription(ctx, &adventure, hotbar, art, &mut cmd);
         }
 
         ScreenState::City => {
@@ -1310,7 +1206,7 @@ fn draw_adventure_hud(ctx: &egui::Context, state: &AdventureUi<'_>) {
             .interactable(false)
             .show(ctx, |ui| {
                 pill_frame().show(ui, |ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(166.0, 58.0), egui::Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(166.0, if state.guard > 0.0 { 68.0 } else { 50.0 }), egui::Sense::hover());
                     let p = ui.painter();
                     let hp = state.homestead.health;
                     let hunger = state.homestead.hunger;
@@ -1331,11 +1227,8 @@ fn draw_adventure_hud(ctx: &egui::Context, state: &AdventureUi<'_>) {
                             format!("💧{}", "●".repeat(bubbles.max(0) as usize)),
                             egui::FontId::proportional(11.0), Color32::from_rgb(130, 200, 255));
                     }
-                    if state.armor != items::EMPTY {
-                        let pct = items::armor_protection(state.armor) * 100.0;
-                        let tint = if state.armor == item::DIAMOND_ARMOR { Color32::from_rgb(120, 226, 232) } else { Color32::from_rgb(214, 214, 210) };
-                        p.text(rect.left_top() + Vec2::new(0.0, 56.0), Align2::LEFT_CENTER, format!("🛡 -{pct:.0}%"),
-                            egui::FontId::proportional(11.0), tint);
+                    if state.guard > 0.0 {
+                        pip_row(p, rect.left_top() + Vec2::new(0.0, 53.0), state.guard, 1.0, "🛡", Color32::from_rgb(150, 196, 214), false, time);
                     }
                 });
             });
@@ -1499,33 +1392,6 @@ pub(super) fn paint_item_icon(painter: &egui::Painter, rect: egui::Rect, def: It
     } else {
         painter.rect_filled(rect.shrink(6.0), 4.0, Color32::from_rgb(def.color[0], def.color[1], def.color[2]));
     }
-}
-
-fn draw_item_tile(
-    ui: &mut egui::Ui, def: ItemDefinition, mode: WorldMode,
-    inventory: &HotbarState, icons: &[egui::TextureHandle],
-) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(81.0, 70.0), egui::Sense::click());
-    let equipped = inventory.selected_item() == def.id;
-    let painter = ui.painter();
-    let bg = if equipped { Color32::from_rgb(68, 55, 32) } else if response.hovered() {
-        Color32::from_rgb(48, 57, 70)
-    } else { Color32::from_rgb(29, 35, 48) };
-    painter.rect_filled(rect, 7.0, bg);
-    painter.rect_stroke(rect, 7.0, Stroke::new(1.0_f32, if equipped { Color32::GOLD } else {
-        Color32::from_white_alpha(33)
-    }), egui::StrokeKind::Inside);
-    let icon = egui::Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 25.0), Vec2::splat(39.0));
-    paint_item_icon(painter, icon, def, icons);
-    let font = egui::FontId::proportional(11.0);
-    painter.text(rect.center_bottom() - Vec2::new(0.0, 12.0), Align2::CENTER_CENTER,
-        def.label, font.clone(), Color32::from_rgb(238, 242, 248));
-    if !mode.creative() {
-        painter.text(rect.right_top() + Vec2::new(-5.0, 4.0), Align2::RIGHT_TOP,
-            inventory.count(def.id), font, Color32::from_rgb(255, 224, 156));
-    }
-    response.on_hover_text(format!("{}
-{}", def.label, def.hint)).clicked()
 }
 
 fn draw_hotbar(
@@ -2169,133 +2035,6 @@ fn draw_city_hall(
                         }
                     });
                 }
-            }
-        });
-}
-
-fn draw_storage(
-    ctx: &egui::Context,
-    chest: &crate::game::alchemy::StorageBox,
-    hotbar: &HotbarState,
-    blocks: &BlockRegistry,
-    block_icons: &[egui::TextureHandle],
-    cmd: &mut UiCommand,
-) {
-    egui::Window::new("storage_box")
-        .title_bar(false).resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
-        .show(ctx, |ui| {
-            ui.set_width(620.0_f32.min(ctx.screen_rect().width() - 35.0));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("📦 보관함").size(22.0).strong().color(Color32::from_rgb(252, 224, 152)));
-                ui.label(RichText::new(format!("{}/{} 종류", chest.items.len(), crate::game::alchemy::STORAGE_TYPES))
-                    .color(Color32::from_gray(190)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("닫기").clicked() { *cmd = UiCommand::Resume; }
-                });
-            });
-            ui.small("왼쪽 클릭: 전부 옮기기 · 오른쪽 클릭: 하나만 옮기기");
-            ui.separator();
-            let mut grid = |ui: &mut egui::Ui, id: &str, stacks: &[items::ItemStack], store: bool| {
-                egui::ScrollArea::vertical().id_salt(id).max_height(300.0).show(ui, |ui| {
-                    if stacks.is_empty() {
-                        ui.label(RichText::new("비어 있어").color(Color32::from_gray(140)));
-                    }
-                    egui::Grid::new(id).spacing(Vec2::new(4.0, 4.0)).show(ui, |ui| {
-                        for (i, stack) in stacks.iter().enumerate() {
-                            let Some(def) = items::definition(stack.item, blocks) else { continue };
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::click());
-                            let hover = resp.hovered();
-                            ui.painter().rect_filled(rect, 6.0, if hover { Color32::from_rgba_unmultiplied(90, 80, 60, 200) }
-                                else { Color32::from_rgba_unmultiplied(20, 22, 28, 190) });
-                            paint_item_icon(ui.painter(), rect.shrink(7.0), def, block_icons);
-                            ui.painter().text(rect.right_bottom() + Vec2::new(-3.0, -2.0), Align2::RIGHT_BOTTOM,
-                                stack.count.to_string(), egui::FontId::proportional(11.0), Color32::WHITE);
-                            let resp = resp.on_hover_text(def.label);
-                            if resp.clicked() {
-                                *cmd = if store { UiCommand::StorageStore(stack.item, stack.count) } else { UiCommand::StorageTake(stack.item, stack.count) };
-                            } else if resp.secondary_clicked() {
-                                *cmd = if store { UiCommand::StorageStore(stack.item, 1) } else { UiCommand::StorageTake(stack.item, 1) };
-                            }
-                            if (i + 1) % 6 == 0 { ui.end_row(); }
-                        }
-                    });
-                });
-            };
-            ui.columns(2, |cols| {
-                cols[0].label(RichText::new("보관함 안").strong());
-                grid(&mut cols[0], "storage_inside", &chest.items, false);
-                cols[1].label(RichText::new("내 가방").strong());
-                grid(&mut cols[1], "storage_bag", hotbar.contents(), true);
-            });
-        });
-}
-
-fn draw_inscription(
-    ctx: &egui::Context,
-    adventure: &AdventureUi<'_>,
-    hotbar: &HotbarState,
-    blocks: &BlockRegistry,
-    block_icons: &[egui::TextureHandle],
-    cmd: &mut UiCommand,
-) {
-    use crate::game::alchemy::{level_of, max_rank_for_shelves, Rune, MAX_RANK};
-    egui::Window::new("inscription_table")
-        .title_bar(false).resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
-        .show(ctx, |ui| {
-            ui.set_width(520.0_f32.min(ctx.screen_rect().width() - 35.0));
-            let (level, _) = level_of(adventure.homestead.experience);
-            let limit = max_rank_for_shelves(adventure.shelves);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("📜 각인대").size(22.0).strong().color(Color32::from_rgb(200, 170, 255)));
-                ui.label(RichText::new(format!("레벨 {level} · 서가 {}개 (최대 {limit}단계)", adventure.shelves))
-                    .color(Color32::from_rgb(170, 246, 110)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("닫기").clicked() { *cmd = UiCommand::Resume; }
-                });
-            });
-            let held = hotbar.selected_item();
-            ui.horizontal(|ui| {
-                ui.label("새길 도구:");
-                match items::definition(held, blocks) {
-                    Some(def) if held != items::EMPTY => {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
-                        paint_item_icon(ui.painter(), rect, def, block_icons);
-                        ui.label(RichText::new(def.label).strong());
-                    }
-                    _ => { ui.label(RichText::new("손에 도구를 들고 열어 줘").color(Color32::from_gray(150))); }
-                }
-            });
-            ui.small("서가를 각인대 주변 2칸 안에 4개 두면 2단계, 8개 두면 3단계까지 새길 수 있어.");
-            ui.separator();
-            let mut any = false;
-            for (index, rune) in Rune::ALL.into_iter().enumerate() {
-                if !rune.fits(held) { continue; }
-                any = true;
-                let rank = adventure.homestead.rune_rank(held, rune);
-                let next = rank + 1;
-                let (levels, shards) = Rune::cost(next);
-                let creative = adventure.mode.creative();
-                let affordable = creative || (level >= levels && hotbar.count(item::DUSK_SHARD) >= shards);
-                let ready = next <= MAX_RANK && next <= limit && affordable;
-                ui.horizontal(|ui| {
-                    let stars: String = (1..=MAX_RANK).map(|i| if i <= rank { '★' } else { '☆' }).collect();
-                    ui.label(RichText::new(format!("{} {}", rune.label(), stars)).strong().color(Color32::from_rgb(216, 196, 255)));
-                    ui.small(rune.describe());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let text = if next > MAX_RANK { "완성".to_string() }
-                            else if creative { format!("{next}단계 새기기") }
-                            else { format!("{next}단계 · Lv{levels} · 조각{shards}") };
-                        if ui.add_enabled(ready, egui::Button::new(text)).clicked() {
-                            *cmd = UiCommand::Inscribe(index);
-                        }
-                    });
-                });
-            }
-            if !any {
-                ui.label(RichText::new("이 물건에는 새길 수 있는 룬이 없어. 곡괭이·검·활·갑옷·낚싯대를 들어 봐.")
-                    .color(Color32::from_gray(160)));
             }
         });
 }

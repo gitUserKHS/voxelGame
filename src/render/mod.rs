@@ -1,4 +1,5 @@
 pub mod atmosphere;
+mod bag;
 pub mod frustum;
 pub mod icons;
 pub mod item_models;

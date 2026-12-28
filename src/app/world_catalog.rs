@@ -106,8 +106,16 @@ pub fn derive_seed(seed_input: &str) -> u64 {
 }
 
 pub fn list_worlds(app_root: &Path) -> Vec<WorldMeta> {
-    let root = worlds_root(app_root);
-    let Ok(entries) = fs::read_dir(&root) else {
+    list_folder(&worlds_root(app_root))
+}
+
+/// Worlds waiting in the trash, newest first.
+pub fn list_deleted(app_root: &Path) -> Vec<WorldMeta> {
+    list_folder(&trash_root(app_root))
+}
+
+fn list_folder(root: &Path) -> Vec<WorldMeta> {
+    let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
     let mut list = Vec::new();
@@ -204,4 +212,55 @@ pub fn backup_session(world_dir: &Path, tag: &str) -> bool {
         }
     }
     true
+}
+
+/// Longest world name kept, in characters.
+pub const WORLD_NAME_LIMIT: usize = 32;
+
+/// `name` trimmed and shortened for a world list, or `fallback` if nothing is left.
+pub fn clean_world_name(name: &str, fallback: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(WORLD_NAME_LIMIT).collect();
+    let name = name.trim();
+    if name.is_empty() { fallback.to_string() } else { name.to_string() }
+}
+
+/// Deleted worlds wait here until they are restored or removed for good.
+pub fn trash_root(app_root: &Path) -> PathBuf {
+    app_root.join("deleted_worlds")
+}
+
+/// Whether `id` names one plain folder, so joining it can never leave the worlds root.
+fn plain_folder(id: &str) -> bool {
+    let mut parts = Path::new(id).components();
+    matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(p)), None) if p == id)
+}
+
+/// Moves folder `id` from one root to the other and returns the name it has there.
+fn move_world(from: &Path, to: &Path, id: &str) -> std::io::Result<String> {
+    if !plain_folder(id) || !from.join(id).is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("no world folder {id:?}")));
+    }
+    fs::create_dir_all(to)?;
+    let name = (1..).map(|n| if n == 1 { id.to_string() } else { format!("{id}-{n}") })
+        .find(|name| !to.join(name).exists()).unwrap_or_default();
+    fs::rename(from.join(id), to.join(&name))?;
+    Ok(name)
+}
+
+/// Moves a world out of the list. Its files stay until `purge_world`.
+pub fn delete_world(app_root: &Path, id: &str) -> std::io::Result<String> {
+    move_world(&worlds_root(app_root), &trash_root(app_root), id)
+}
+
+/// Brings a deleted world back and returns its id, which changes if the old one is taken.
+pub fn restore_world(app_root: &Path, id: &str) -> std::io::Result<String> {
+    move_world(&trash_root(app_root), &worlds_root(app_root), id)
+}
+
+/// Removes a deleted world for good. This can take a while for a large world.
+pub fn purge_world(app_root: &Path, id: &str) -> std::io::Result<()> {
+    if !plain_folder(id) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("bad world folder {id:?}")));
+    }
+    fs::remove_dir_all(trash_root(app_root).join(id))
 }

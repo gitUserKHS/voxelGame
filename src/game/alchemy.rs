@@ -226,13 +226,13 @@ impl Rune {
 
     /// Whether the rune can be carved into `id`.
     pub fn fits(self, id: ItemId) -> bool {
-        use crate::game::items::{is_armor, is_sword, pickaxe_tier};
+        use crate::game::items::{equip_slot, is_sword, pickaxe_tier, EquipSlot};
         match self {
             Rune::Haste => pickaxe_tier(id) > 0 || matches!(id, item::AXE | item::HOE),
             Rune::Bounty => pickaxe_tier(id) > 0,
             Rune::Keen => is_sword(id) || id == item::AXE,
             Rune::Power => id == item::BOW,
-            Rune::Guard => is_armor(id),
+            Rune::Guard => equip_slot(id) == Some(EquipSlot::Chest),
             Rune::Lure => id == item::FISHING_ROD,
         }
     }

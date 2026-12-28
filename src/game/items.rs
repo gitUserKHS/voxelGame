@@ -68,8 +68,14 @@ pub mod item {
     pub const DIAMOND_AXE: ItemId = 312;
     pub const FIREWORK: ItemId = 313;
     pub const BUILD_ROD: ItemId = 314;
+    pub const IRON_HELMET: ItemId = 315;
+    pub const IRON_LEGGINGS: ItemId = 316;
+    pub const IRON_BOOTS: ItemId = 317;
+    pub const DIAMOND_HELMET: ItemId = 318;
+    pub const DIAMOND_LEGGINGS: ItemId = 319;
+    pub const DIAMOND_BOOTS: ItemId = 320;
     /// Last appended equipment/resource id. Item ids are append-only for save compatibility.
-    pub const LAST: ItemId = BUILD_ROD;
+    pub const LAST: ItemId = DIAMOND_BOOTS;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +134,7 @@ pub struct ItemDefinition {
 }
 
 use item::*;
-pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 59] = [
+pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 65] = [
     ItemDefinition {
         id: SEED,
         name: "sungrain_seeds",
@@ -412,10 +418,10 @@ pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 59] = [
     ItemDefinition {
         id: GLIDER,
         name: "glider",
-        label: "글라이더",
+        label: "활공 날개",
         category: ItemCategory::Tool,
         color: [96, 178, 220],
-        hint: "가방에 있으면 떨어지는 중에 Space를 눌러 활공해.",
+        hint: "우클릭으로 등에 달아. 떨어지는 중에 Space를 누르고 있으면 활공해.",
     },
     ItemDefinition {
         id: STEEL_PLATE,
@@ -551,7 +557,7 @@ pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 59] = [
         label: "깃털",
         category: ItemCategory::Resource,
         color: [244, 240, 230],
-        hint: "들닭의 깃털. 화살 재료야.",
+        hint: "들닭의 깃털. 화살과 활공 날개 재료야.",
     },
     ItemDefinition {
         id: DUSK_HEART,
@@ -600,6 +606,54 @@ pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 59] = [
         category: ItemCategory::Tool,
         color: [96, 214, 255],
         hint: "좌클릭으로 첫 모서리, 우클릭으로 둘째 모서리를 찍어. V로 설계 도구를 열어.",
+    },
+    ItemDefinition {
+        id: IRON_HELMET,
+        name: "iron_helmet",
+        label: "철 투구",
+        category: ItemCategory::Tool,
+        color: [204, 202, 198],
+        hint: "우클릭으로 머리에 써. 받는 피해가 5% 줄어.",
+    },
+    ItemDefinition {
+        id: IRON_LEGGINGS,
+        name: "iron_leggings",
+        label: "철 각반",
+        category: ItemCategory::Tool,
+        color: [204, 202, 198],
+        hint: "우클릭으로 다리에 차. 받는 피해가 8% 줄어.",
+    },
+    ItemDefinition {
+        id: IRON_BOOTS,
+        name: "iron_boots",
+        label: "철 장화",
+        category: ItemCategory::Tool,
+        color: [204, 202, 198],
+        hint: "우클릭으로 신어. 받는 피해가 5% 줄어.",
+    },
+    ItemDefinition {
+        id: DIAMOND_HELMET,
+        name: "diamond_helmet",
+        label: "금강석 투구",
+        category: ItemCategory::Tool,
+        color: [110, 220, 228],
+        hint: "우클릭으로 머리에 써. 받는 피해가 6% 줄어.",
+    },
+    ItemDefinition {
+        id: DIAMOND_LEGGINGS,
+        name: "diamond_leggings",
+        label: "금강석 각반",
+        category: ItemCategory::Tool,
+        color: [110, 220, 228],
+        hint: "우클릭으로 다리에 차. 받는 피해가 9% 줄어.",
+    },
+    ItemDefinition {
+        id: DIAMOND_BOOTS,
+        name: "diamond_boots",
+        label: "금강석 장화",
+        category: ItemCategory::Tool,
+        color: [110, 220, 228],
+        hint: "우클릭으로 신어. 받는 피해가 5% 줄어.",
     },
 ];
 
@@ -652,17 +706,56 @@ pub const fn food_value(id: ItemId) -> Option<(f32, f32)> {
     }
 }
 
-/// Fraction of incoming damage absorbed by worn armor.
+/// Where a piece of equipment is worn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EquipSlot {
+    Head,
+    Chest,
+    Legs,
+    Feet,
+    /// Wings.
+    Back,
+}
+
+impl EquipSlot {
+    pub const ALL: [Self; 5] = [Self::Head, Self::Chest, Self::Legs, Self::Feet, Self::Back];
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Head => "머리",
+            Self::Chest => "몸통",
+            Self::Legs => "다리",
+            Self::Feet => "발",
+            Self::Back => "등",
+        }
+    }
+}
+
+/// The slot `id` is worn in, if it can be worn at all.
+pub const fn equip_slot(id: ItemId) -> Option<EquipSlot> {
+    Some(match id {
+        IRON_HELMET | DIAMOND_HELMET => EquipSlot::Head,
+        IRON_ARMOR | DIAMOND_ARMOR => EquipSlot::Chest,
+        IRON_LEGGINGS | DIAMOND_LEGGINGS => EquipSlot::Legs,
+        IRON_BOOTS | DIAMOND_BOOTS => EquipSlot::Feet,
+        GLIDER => EquipSlot::Back,
+        _ => return None,
+    })
+}
+
+/// Most damage that worn armor and its rune can absorb together.
+pub const MAX_PROTECTION: f32 = 0.85;
+
+/// Fraction of incoming damage absorbed by one worn piece. Pieces add up.
 pub const fn armor_protection(id: ItemId) -> f32 {
     match id {
         IRON_ARMOR => 0.40,
         DIAMOND_ARMOR => 0.60,
+        IRON_HELMET | IRON_BOOTS | DIAMOND_BOOTS => 0.05,
+        IRON_LEGGINGS => 0.08,
+        DIAMOND_HELMET => 0.06,
+        DIAMOND_LEGGINGS => 0.09,
         _ => 0.0,
     }
-}
-
-pub const fn is_armor(id: ItemId) -> bool {
-    matches!(id, IRON_ARMOR | DIAMOND_ARMOR)
 }
 
 pub const fn is_sword(id: ItemId) -> bool {
@@ -742,9 +835,18 @@ pub struct Inventory {
     pub selected: usize,
     #[serde(default)]
     contents: Vec<ItemStack>,
-    /// Worn armor piece (kept outside `contents`).
+    /// Worn chest armor. Worn pieces are kept outside `contents`.
     #[serde(default)]
-    pub armor: ItemId,
+    armor: ItemId,
+    #[serde(default)]
+    head: ItemId,
+    #[serde(default)]
+    legs: ItemId,
+    #[serde(default)]
+    feet: ItemId,
+    /// Worn wings; gliding needs them.
+    #[serde(default)]
+    back: ItemId,
 }
 
 impl Default for Inventory {
@@ -773,6 +875,10 @@ impl Inventory {
             selected: 0,
             contents: Vec::new(),
             armor: EMPTY,
+            head: EMPTY,
+            legs: EMPTY,
+            feet: EMPTY,
+            back: EMPTY,
         }
     }
     pub fn selected_item(&self) -> ItemId {
@@ -920,18 +1026,43 @@ impl Inventory {
     pub fn take_contents(&mut self) -> Vec<ItemStack> {
         self.slots.fill(EMPTY);
         let mut all = std::mem::take(&mut self.contents);
-        if self.armor != EMPTY {
-            all.push(ItemStack::new(std::mem::replace(&mut self.armor, EMPTY), 1));
+        for slot in EquipSlot::ALL {
+            let id = std::mem::replace(self.worn_mut(slot), EMPTY);
+            if id != EMPTY {
+                all.push(ItemStack::new(id, 1));
+            }
         }
         all
     }
 
-    /// Wears one `id` armor piece from the bag; any previous armor goes back into the bag.
-    pub fn equip_armor(&mut self, mode: WorldMode, id: ItemId) -> bool {
-        if !is_armor(id) || id == self.armor || !self.can_use(mode, id) {
+    /// What is worn in `slot`, or `EMPTY`.
+    pub const fn worn(&self, slot: EquipSlot) -> ItemId {
+        match slot {
+            EquipSlot::Head => self.head,
+            EquipSlot::Chest => self.armor,
+            EquipSlot::Legs => self.legs,
+            EquipSlot::Feet => self.feet,
+            EquipSlot::Back => self.back,
+        }
+    }
+
+    fn worn_mut(&mut self, slot: EquipSlot) -> &mut ItemId {
+        match slot {
+            EquipSlot::Head => &mut self.head,
+            EquipSlot::Chest => &mut self.armor,
+            EquipSlot::Legs => &mut self.legs,
+            EquipSlot::Feet => &mut self.feet,
+            EquipSlot::Back => &mut self.back,
+        }
+    }
+
+    /// Wears one `id` from the bag; the piece it replaces goes back into the bag.
+    pub fn equip(&mut self, mode: WorldMode, id: ItemId) -> bool {
+        let Some(slot) = equip_slot(id) else { return false };
+        let previous = self.worn(slot);
+        if id == previous || !self.can_use(mode, id) {
             return false;
         }
-        let previous = self.armor;
         if !mode.creative() {
             if previous != EMPTY && !self.can_receive(ItemStack::new(previous, 1)) {
                 return false;
@@ -941,37 +1072,31 @@ impl Inventory {
                 self.add(ItemStack::new(previous, 1));
             }
         }
-        self.armor = id;
+        *self.worn_mut(slot) = id;
         true
     }
 
-    /// Takes worn armor off back into the bag.
-    pub fn unequip_armor(&mut self, mode: WorldMode) -> bool {
-        if self.armor == EMPTY {
+    /// Takes the piece in `slot` off, back into the bag.
+    pub fn unequip(&mut self, mode: WorldMode, slot: EquipSlot) -> bool {
+        let id = self.worn(slot);
+        if id == EMPTY {
             return false;
         }
-        if !mode.creative() {
-            let stack = ItemStack::new(self.armor, 1);
-            if !self.can_receive(stack) {
-                return false;
-            }
-            self.add(stack);
+        if !mode.creative() && self.add(ItemStack::new(id, 1)) > 0 {
+            return false;
         }
-        self.armor = EMPTY;
+        *self.worn_mut(slot) = EMPTY;
         true
     }
 
+    /// Fraction of incoming damage absorbed by everything worn.
     pub fn protection(&self) -> f32 {
-        armor_protection(self.armor)
+        EquipSlot::ALL.into_iter().map(|s| armor_protection(self.worn(s))).sum::<f32>().min(MAX_PROTECTION)
     }
 
-    /// Linear color tint of worn armor for the player avatar.
-    pub fn armor_tint(&self) -> Option<[f32; 3]> {
-        match self.armor {
-            IRON_ARMOR => Some([0.62, 0.62, 0.64]),
-            DIAMOND_ARMOR => Some([0.16, 0.66, 0.72]),
-            _ => None,
-        }
+    /// Wings on the back carry the player through the air.
+    pub const fn can_glide(&self) -> bool {
+        self.back == GLIDER
     }
 
     pub fn sanitize(&mut self, mode: WorldMode) {
@@ -990,8 +1115,10 @@ impl Inventory {
             self.slots[i] = if self.can_use(mode, id) { id } else { EMPTY };
         }
         self.selected = self.selected.min(HOTBAR_SLOTS - 1);
-        if !is_armor(self.armor) {
-            self.armor = EMPTY;
+        for slot in EquipSlot::ALL {
+            if equip_slot(self.worn(slot)) != Some(slot) {
+                *self.worn_mut(slot) = EMPTY;
+            }
         }
     }
 }
@@ -1067,7 +1194,7 @@ const fn brew(inputs: &'static [(ItemId, u16)], item: ItemId) -> Recipe {
     Recipe { inputs, result: ItemStack::new(item, 1), station: Station::Cauldron }
 }
 
-pub const RECIPES: [Recipe; 134] = [
+pub const RECIPES: [Recipe; 140] = [
     hand(&[(b::LOG, 1)], b::OAK_PLANKS, 4),
     hand(&[(b::PINE_LOG, 1)], b::OAK_PLANKS, 4),
     hand(&[(b::BIRCH_LOG, 1)], b::OAK_PLANKS, 4),
@@ -1098,6 +1225,12 @@ pub const RECIPES: [Recipe; 134] = [
     bench(&[(GOLD_INGOT, 2), (b::OAK_PLANKS, 2)], BUILDER_WAND, 1),
     bench(&[(IRON_INGOT, 6)], IRON_ARMOR, 1),
     bench(&[(DIAMOND, 6)], DIAMOND_ARMOR, 1),
+    bench(&[(IRON_INGOT, 3)], IRON_HELMET, 1),
+    bench(&[(IRON_INGOT, 4)], IRON_LEGGINGS, 1),
+    bench(&[(IRON_INGOT, 2)], IRON_BOOTS, 1),
+    bench(&[(DIAMOND, 3)], DIAMOND_HELMET, 1),
+    bench(&[(DIAMOND, 4)], DIAMOND_LEGGINGS, 1),
+    bench(&[(DIAMOND, 2)], DIAMOND_BOOTS, 1),
     bench(&[(APPLE, 1), (GOLD_INGOT, 2)], GOLDEN_APPLE, 1),
     bench(&[(b::OAK_PLANKS, 3), (FLEECE, 1)], FISHING_ROD, 1),
     bench(&[(b::OAK_PLANKS, 8)], b::CRATE, 1),
@@ -1116,7 +1249,7 @@ pub const RECIPES: [Recipe; 134] = [
     bench(&[(STEEL_PLATE, 3), (BATTERY, 1)], b::MACHINE_BLOCK, 1),
     bench(&[(MICROCHIP, 2), (BATTERY, 1), (STEEL_PLATE, 2)], ROBOT_CORE, 1),
     bench(&[(b::OAK_PLANKS, 3), (STEEL_PLATE, 1)], b::SCAFFOLD, 6),
-    bench(&[(FLEECE, 4), (b::OAK_PLANKS, 3), (COPPER_INGOT, 1)], GLIDER, 1),
+    bench(&[(FEATHER, 6), (FLEECE, 4), (COPPER_INGOT, 2)], GLIDER, 1),
     bench(&[(FLEECE, 1), (b::OAK_PLANKS, 2), (COPPER_INGOT, 1)], b::SPRING_PAD, 2),
     bench(&[(COAL, 3), (DUSK_SHARD, 1), (b::OAK_PLANKS, 2)], b::BLAST_BARREL, 2),
     kiln(&[(b::IRON_ORE, 1), (COAL, 1)], IRON_INGOT, 1),

@@ -240,7 +240,7 @@ impl Challenge {
             Challenge::FarSight => "망원경으로 멀리 보기",
             Challenge::Guardian => "밤 습격에서 마을 지켜내기",
             Challenge::Tycoon => "마을 시장에서 10번 사고팔기",
-            Challenge::Daredevil => "글라이더로 30블록 넘게 활공하기",
+            Challenge::Daredevil => "날개를 달고 30블록 넘게 활공하기",
             Challenge::Demolition => "폭약 통 터뜨리기",
             Challenge::Delver => "지하 보관소의 보물 상자 열기",
             Challenge::CityLights => "도시에 들어가 보기",
@@ -325,10 +325,12 @@ pub fn treasure_loot(world_seed: u64, pos: [i32; 3], dimension: DimensionId) -> 
         ],
         DimensionId::AetherIsles => &[
             item::DIAMOND, item::DIAMOND_ARMOR, item::GOLDEN_APPLE, item::SPYGLASS, item::BUILDER_WAND,
+            item::GLIDER, item::DIAMOND_BOOTS,
         ],
         DimensionId::Overworld => &[
             item::DIAMOND, item::BOW, item::IRON_ARMOR, item::EXPLORER_COMPASS, item::SPYGLASS,
             item::BUILDER_WAND, item::GOLDEN_APPLE, item::FISHING_ROD, item::RECALL_CHARM,
+            item::IRON_HELMET, item::IRON_LEGGINGS,
         ],
     };
     let mut loot: Vec<ItemStack> = Vec::with_capacity(4);

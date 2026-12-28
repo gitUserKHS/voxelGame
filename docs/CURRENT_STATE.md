@@ -29,6 +29,13 @@ cargo build --release
 .\target\release\koa_voxel.exe --verify-screenshots verify_shots
 ```
 
+2026-12-29 · World management, equipment and rebuilt villages
+
+- The release build has no warnings. 95 integration tests (71 core, 7 garden, 8 metropolis, 9 terrain) and 10 unit tests passed. The verification run on an RTX 4060 captured 83 images at 1600×900; the logs have only the driver present-mode warning.
+- New tests cover moving worlds to the trash and back without leaving their folder, wings that glide only when worn, saving every worn piece, and villages: enough houses, doors level with their street, and furnished rooms.
+- Renaming, changing the mode of, deleting (also the open and the last world) and restoring worlds was run through the real game code in a separate save folder; a placed block survived the round trip.
+- Villages in worlds made earlier are rebuilt too, and some move up to 24 blocks to level land. Blocks players placed there stay where they were.
+
 2026-12-29 · Textures and grand terrain
 
 - The release build has no warnings. 92 integration tests (68 core, 7 garden, 8 metropolis, 9 terrain) and 10 unit tests passed. The verification run on an RTX 4060 captured 67 images at 1600×900.
@@ -91,12 +98,13 @@ Earlier runs on 2026-12-09
 - **보물 상자**: 돌 성채, 사막 피라미드, 고산 감시탑, 화염 성채, 하늘 정자 안에 보물 상자가 있어. 우클릭하면 차원마다 다른 보물(재료 3종 + 희귀품 1개)이 튀어나오고 빈 나무 상자로 바뀌어.
 - **도전과제**: 36개의 도전과제가 있어(첫 통나무, 철기 시대, 어둠 사냥꾼, 보물 사냥꾼, 명사수, 하늘섬 방문 등). 달성하면 오른쪽 위에 카드가 뜨고, `J` 일지의 🏆 탭과 일시정지 메뉴에서 진행도와 다음 목표를 볼 수 있어.
 - **새 도구**: **활**은 우클릭을 길게 눌러 당겼다 놓으면 화살을 쏘고, 박힌 화살은 다시 주울 수 있어. **망원경**은 우클릭을 누르는 동안 확대해. **탐험 나침반**을 들면 위쪽 나침반에 가까운 유적이 📍로 표시되고 거리가 나와. **건축 지팡이**는 블록 면을 우클릭하면 같은 블록을 최대 3×3으로 한 겹 더 쌓아. **낚싯대**는 물을 우클릭해 던지고, 찌가 가라앉으면 다시 우클릭해 생선(가끔 보물)을 낚아.
-- **갑옷**: 철 갑옷(피해 -40%)과 금강석 갑옷(-60%)을 들고 우클릭하면 입어. 인벤토리의 🛡 장비 줄에서 벗을 수 있고, 쓰러지면 갑옷도 떨어뜨려.
+- **장비**: 머리·몸통·다리·발·등 다섯 칸이 있어. 투구, 갑옷, 각반, 장화를 들고 우클릭하거나 `E` 가방의 ‘입을 수 있는 장비’에서 누르면 입고, 칸을 누르면 벗어. 가방 왼쪽에는 입은 모습과 피해 감소 막대가 보여. 갑옷은 철 40%·금강석 60%, 나머지 부위는 5~9%씩 더 막아. 쓰러지면 모두 떨어뜨려.
+- **월드 관리**: 월드 선택 화면에서 ✏로 이름과 모드를 바꾸고 🗑로 지워. 지운 월드는 휴지통에 남아서 되살리거나 완전히 지울 수 있어. 도시 시뮬 월드는 이름만 바뀌어.
 - **음식 추가**: 나뭇잎을 부수면 가끔 사과가 떨어져. 사과+금 주괴 2개로 황금 사과(체력 크게 회복)를 만들고, 생선은 화덕에서 구워 먹어. 화덕에서는 점토로 벽돌도 구울 수 있어.
 - **살아 있는 마을 경제**: 지상 마을마다 주민 8명(농부·제빵사·목동·광부·대장장이·사냥꾼·백수)이 사는 작은 경제가 돌아가. 주민은 배고픔·피로·주화·행복도를 갖고, 07~16시에는 일터에서 일하고 17~20시에는 광장에서 장을 보거나 쉬고 밤에는 집에서 자. 일한 만큼 햇곡·곡물빵·양털·석탄·철·고기가 시장 재고에 쌓이고, 값은 재고에 따라 매시간 오르내려. 아침마다 벌이가 나은 직업이 있으면 주민이 직업을 바꾸고(예: 빵이 비싸지면 백수가 제빵사로), 채팅에 소식이 떠. 마을 상태는 월드 저장에 함께 기록되고, 멀리 있다 돌아와도 최대 48시간까지 따라잡아.
 - **마을 거래소**: 주민을 우클릭하면 📈 시장 탭에서 시세·재고·추세를 보고 주화로 묶음 단위로 사고팔 수 있어(되파는 값은 사는 값의 85%). 모자란 물건을 팔면 평판이 오르고 평판이 높으면 최대 10% 할인돼. 💛 후원(주화 5)은 금고와 주민 행복도를 채워. 👥 주민 탭에는 이름·직업·지금 하는 일·주화·기분·배부름이 나와. 주민 위를 조준하면 이름과 직업, 하는 일이 보여. 기존 교환·의뢰는 📜 탭에 있어.
 - **마을 습격**: 서바이벌에서 부유한 마을(금고+재고 가치 40 이상) 근처에 저녁(21~01시)에 있으면 밤마다 한 번 확률로 어스름 망령 2~4마리가 마을로 몰려와. 모두 물리치면 주화 4개와 평판, 주민 행복도를 얻고 '마을 수호자' 도전과제가 열려.
-- **탄성 발판·폭약 통·글라이더**: 작업대에서 양털·판자·구리로 **탄성 발판**(밟으면 약 8칸 튀어 오르고 낙하 피해 없음)을, 석탄·어스름 조각·판자로 **폭약 통**을 만들어. 폭약 통을 우클릭하면 3초 뒤 반경 약 3칸을 날리고, 근처 생물과 플레이어에게 피해를 주며 다른 통으로 연쇄 폭발해(보물 상자·차원문·기반암은 안전). 양털 4·판자 3·구리 1로 만든 **글라이더**를 가방에 넣고 떨어지는 중에 `Space`를 누르고 있으면 천천히 앞으로 활공해.
+- **탄성 발판·폭약 통·활공 날개**: 작업대에서 양털·판자·구리로 **탄성 발판**(밟으면 약 8칸 튀어 오르고 낙하 피해 없음)을, 석탄·어스름 조각·판자로 **폭약 통**을 만들어. 폭약 통을 우클릭하면 3초 뒤 반경 약 3칸을 날리고, 근처 생물과 플레이어에게 피해를 주며 다른 통으로 연쇄 폭발해(보물 상자·차원문·기반암은 안전). 깃털 6·양털 4·구리 주괴 2로 만든 **활공 날개**를 등 칸에 달고 떨어지는 중에 `Space`를 누르고 있으면 천천히 앞으로 활공해. 크리에이티브에서도 달아야 날개가 펴져.
 - **지하 보관소**: 지상 구조물 칸의 2/3에 이끼 벽돌로 된 비밀 방이 땅속 약 22칸 아래 숨어 있어. 입구가 없으니 파고 들어가야 하고, 탐험 나침반이 위치를 알려 줘(`/locate vault`). 보물 상자 2개와 나무 상자, 폭약 통이 있어. 관련 도전과제도 있어(마을 수호자, 큰손 상인, 하늘을 나는 꿈, 쾅!, 지하 탐험가 추가).
 - **강변 도시(예전 월드)** — 도시 시뮬 모드 전에 만든 월드에 풍경으로 남아 있어. 새 서바이벌·크리에이티브 월드에는 생기지 않아. 지상에서 `/locate city`로 찾아. 크리에이티브에서는 `/tp city`나 `/tp 도시`로 현수교 입구까지 갈 수 있어. 최대 184×184블록 안에서 시가지 가장자리에는 지형을 따라 등불을 세운 산책길이 돌고, 대각선 대로가 교차로와 쐐기 모양 상가를 만들어. 시청 북쪽 수로에는 중앙 현수교와 양쪽 아치교, 산책로와 부두가 있어. 지도에서 흰 선은 다리, 금빛 선은 대로, 별은 전망대야.
 - **탐험** — 강 건너 별빛 전망대의 가운데 사다리를 올라가 상자를 열면 ‘별과 가장 가까운 곳’이 열려. 시청 남쪽 네온 지붕 세 곳의 계단은 지하 화물로로 이어져. 양 끝 보물 상자도 찾아봐.
@@ -136,6 +144,8 @@ Earlier runs on 2026-12-09
 - **Authentic Flowing Fluids & Bucket Mechanics (`src/world/fluids.rs`, `mesher.rs`)**: Fluids ignore solid-block break/place (`RaycastMode::SolidOnly`) and are collected/placed with Empty/Water/Lava Buckets. Cellular simulation supports steepest-descent BFS downhill routing, draining, 2×2 infinite water sources, flora washing, and water+lava reactions (`OBSIDIAN`, `COBBLESTONE`, `STONE`).
 - The **terrain generator** uses cached bilinear columns and world-aligned trilinear density grids for terrain, biome lookup, and feature elevations. Surface material checks include the voxel layer above section boundaries. Ember and Aether generation reuse horizontal noise across density layers.
 - Trees use the same root height and full crown reach in every section. Structure and road footprints reserve clearance for entire trees before stamping. Fallen logs require four consecutive supported ground cells. These generation fixes apply when a section is generated.
+- **Village sites** (`src/world/structures/siting.rs`): `village_site` moves a village up to 24 blocks to level land, or gives the cell to a keep, tower or pyramid when the land is too rough. Streets follow the averaged land (`SmoothGround`), houses stand level with their street, and `grade_ground` cuts or fills an 8-block strip around both; shores and water stay untouched.
+- **Village shapes** (`src/world/village.rs`): hollow stair roofs, log frames, glazed windows, furnished rooms, and one design per building kind. `SHAPE_MATERIALS` must contain a palette's `roof_main` for stairs. Existing plans are pure functions of the seed.
 - **Village** road centerlines connect to the plaza with one-block elevation steps. Parcels reserve the rotated foundation, roof, and windmill clearance, with paths from entrances to streets. Starter gateways sit outside village bounds. Procedural placement and `/locate` use the same reservations, and Aether pavilions require island ground below the center and corners.
 - `World::ensure_safe_spawn_position` loads sections as ground and body clearance are checked. Fresh worlds start in `MovementMode::Walking`.
 - Padded `34×34×34` skylight + emissive blocklight BFS solver (`compute_chunk_light_with_gen` sealing deep caves from surface skylight leaks) & neighbor-aware greedy mesher (`build_section_mesh_with_world`) rendering ONLY real stored voxels with 4-corner smooth AO + sky/block lighting and waterlogged `KELP`.

@@ -34,6 +34,11 @@ const GLOW_LAYER: u32 = u32::MAX - 1;
 /// Blade and tip of the dawn blade.
 const DAWN_GLOW: [[u8; 3]; 2] = [[255, 186, 82], [255, 242, 184]];
 
+/// Plate and trim colours of iron or diamond armor.
+fn armor_colors(iron: bool) -> ([u8; 3], [u8; 3]) {
+    if iron { ([188, 188, 186], [226, 224, 220]) } else { ([70, 196, 206], [160, 242, 246]) }
+}
+
 #[derive(Clone, Copy)]
 struct Part {
     center: Vec3,
@@ -179,10 +184,16 @@ fn parts(id: ItemId, blocks: &BlockRegistry, mut add: impl FnMut(Part, Option<&B
             piece([0.0, 0.23, 0.0], [0.045, 0.03, 0.045], [150, 104, 62]);
         }
         item::GLIDER => {
-            piece([0.0, 0.16, 0.0], [0.48, 0.03, 0.20], [96, 178, 220]);
-            piece([0.0, 0.19, 0.0], [0.30, 0.02, 0.14], [236, 232, 214]);
-            piece([0.0, -0.08, 0.0], [0.03, 0.24, 0.03], [130, 78, 45]);
-            piece([0.0, -0.30, 0.0], [0.20, 0.03, 0.03], [130, 78, 45]);
+            // A pair of feathered wings on a leather harness.
+            piece([0.0, 0.02, 0.0], [0.05, 0.20, 0.05], [130, 78, 45]);
+            for side in [-1.0_f32, 1.0] {
+                for (x, y, h, c) in [(0.10, 0.10, 0.20, [96, 178, 220]), (0.21, 0.14, 0.27, [126, 198, 232]),
+                    (0.32, 0.12, 0.26, [170, 218, 240]), (0.42, 0.06, 0.20, [236, 240, 244])]
+                {
+                    piece([side * x, y - h * 0.5 + 0.12, 0.0], [0.06, h, 0.025], c);
+                }
+                piece([side * 0.25, 0.27, 0.01], [0.21, 0.035, 0.035], [70, 132, 178]);
+            }
         }
         item::THORN => {
             piece([0.0, -0.18, 0.0], [0.09, 0.14, 0.09], [120, 146, 76]);
@@ -254,12 +265,34 @@ fn parts(id: ItemId, blocks: &BlockRegistry, mut add: impl FnMut(Part, Option<&B
             piece([0.0, 0.38, 0.0], [0.11, 0.11, 0.11], [246, 206, 96]);
             piece([0.0, 0.38, 0.0], [0.07, 0.15, 0.07], [255, 238, 168]);
         }
+        item::IRON_HELMET | item::DIAMOND_HELMET => {
+            let (base, trim) = armor_colors(id == item::IRON_HELMET);
+            piece([0.0, 0.14, 0.0], [0.27, 0.10, 0.25], base);
+            piece([0.0, 0.26, 0.0], [0.19, 0.04, 0.18], base);
+            piece([-0.23, -0.08, 0.0], [0.05, 0.16, 0.25], base);
+            piece([0.23, -0.08, 0.0], [0.05, 0.16, 0.25], base);
+            piece([0.0, 0.05, 0.26], [0.27, 0.035, 0.03], trim);
+            piece([0.0, -0.04, 0.26], [0.035, 0.10, 0.03], trim);
+        }
+        item::IRON_LEGGINGS | item::DIAMOND_LEGGINGS => {
+            let (base, trim) = armor_colors(id == item::IRON_LEGGINGS);
+            piece([0.0, 0.26, 0.0], [0.25, 0.08, 0.12], base);
+            piece([0.0, 0.33, 0.0], [0.26, 0.03, 0.13], trim);
+            for x in [-0.14, 0.14] {
+                piece([x, -0.10, 0.0], [0.105, 0.30, 0.11], base);
+                piece([x, -0.06, 0.11], [0.075, 0.06, 0.03], trim);
+            }
+        }
+        item::IRON_BOOTS | item::DIAMOND_BOOTS => {
+            let (base, trim) = armor_colors(id == item::IRON_BOOTS);
+            for x in [-0.17, 0.17] {
+                piece([x, 0.02, -0.03], [0.11, 0.22, 0.12], base);
+                piece([x, -0.16, 0.10], [0.115, 0.07, 0.24], base);
+                piece([x, 0.23, -0.03], [0.125, 0.035, 0.135], trim);
+            }
+        }
         item::IRON_ARMOR | item::DIAMOND_ARMOR => {
-            let (base, trim) = if id == item::IRON_ARMOR {
-                ([188, 188, 186], [226, 224, 220])
-            } else {
-                ([70, 196, 206], [160, 242, 246])
-            };
+            let (base, trim) = armor_colors(id == item::IRON_ARMOR);
             piece([0.0, -0.02, 0.0], [0.24, 0.30, 0.11], base);
             piece([-0.30, 0.17, 0.0], [0.09, 0.12, 0.10], base);
             piece([0.30, 0.17, 0.0], [0.09, 0.12, 0.10], base);

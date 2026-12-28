@@ -333,6 +333,11 @@ fn fs_water(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             portal_glow *= mix(0.07, 1.0, resonance);
         }
         var col = mix(bg * mix(vec3<f32>(1.0), tex_col.rgb, tint_amt), refl, fresnel * 0.72) + tex_col.rgb * emit * 0.45 + portal_glow;
+        if in.block_id == 59u {
+            // The frame and glints of clear panes are painted on, lit by the sky and by lamps.
+            let lit = vec3<f32>(0.72, 0.78, 0.86) * (0.03 + 0.62 * day * in.sky_light) + vec3<f32>(1.0, 0.72, 0.42) * in.block_light * 0.6;
+            col = mix(col, tex_col.rgb * lit, smoothstep(0.16, 0.75, tex_col.a) * 0.92);
+        }
         let horiz_dist = length(in.world_pos.xz - frame.cam_pos_and_day.xz);
         let render_dist = max(atmo.post.y, 56.0);
         let edge_fade = smoothstep(render_dist * 0.66, render_dist * 0.96, horiz_dist);

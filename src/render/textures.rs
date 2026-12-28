@@ -223,7 +223,7 @@ fn eval_layer_texel(layer: u16, px: u32, py: u32) -> TexelSample {
             let glint = ((u + v - 0.52).abs() < 0.045 && u > 0.14 && u < 0.44)
                 || ((u + v - 1.38).abs() < 0.035 && u > 0.55 && u < 0.84);
             if rim {
-                out.rgba = [0.76, 0.89, 0.96, 0.75];
+                out.rgba = [0.86, 0.84, 0.78, 0.80];
             } else if glint {
                 out.rgba = [0.95, 0.98, 1.00, 0.42];
             } else {

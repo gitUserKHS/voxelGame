@@ -1,9 +1,9 @@
 //! Screens and overlays around play itself: title, world selection, danger and reward
 //! feedback, the death screen and the creative building toolbox.
 
-use super::ui::{glass_frame, paint_item_icon, pill_frame, title_family, UiCommand, UiState};
+use super::ui::{glass_frame, paint_item_icon, pill_frame, title_family, UiCommand, UiState, WorldDialog};
 use crate::app::state::ScreenState;
-use crate::app::world_catalog::WorldMeta;
+use crate::app::world_catalog::{WorldMeta, WORLD_NAME_LIMIT};
 use crate::game::build::{volume, BuildCommand, BuildTools, Fill, Stamp};
 use crate::game::items::{self, ItemId, WorldMode};
 use crate::game::player::HotbarState;
@@ -173,6 +173,9 @@ fn mode_card(ui: &mut egui::Ui, mode: WorldMode, selected: bool) -> bool {
 }
 
 fn ago(secs: u64) -> String {
+    if secs == 0 {
+        return "아직 안 열어 봄".into();
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     match now.saturating_sub(secs) {
         0..=119 => "방금 전".into(),
@@ -197,26 +200,51 @@ pub(super) fn draw_world_select(ctx: &egui::Context, ui_state: &mut UiState, wor
                     }
                 });
             });
+            let trash = ui_state.show_deleted && !ui_state.deleted_worlds.is_empty();
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut ui_state.world_mode_filter, None, "전체");
                 for mode in WorldMode::ALL {
                     ui.selectable_value(&mut ui_state.world_mode_filter, Some(mode), format!("{} {}", mode_icon(mode), mode.label()));
                 }
+                if !ui_state.deleted_worlds.is_empty() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.toggle_value(&mut ui_state.show_deleted, format!("🗑 휴지통 {}", ui_state.deleted_worlds.len()));
+                    });
+                }
             });
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height((screen.height() - 500.0).clamp(96.0, 250.0)).auto_shrink([false, true]).show(ui, |ui| {
-                for w in worlds.iter().filter(|w| ui_state.world_mode_filter.is_none_or(|m| m == w.mode)) {
-                    let (rect, r) = ui.allocate_exact_size(Vec2::new(600.0, 44.0), egui::Sense::click());
+            let filter = ui_state.world_mode_filter;
+            let deleted = if trash { ui_state.deleted_worlds.clone() } else { Vec::new() };
+            let list = if trash { &deleted[..] } else { worlds };
+            egui::ScrollArea::vertical().max_height((screen.height() - 500.0).clamp(96.0, 260.0)).auto_shrink([false, true]).show(ui, |ui| {
+                for w in list.iter().filter(|w| filter.is_none_or(|m| m == w.mode)) {
+                    let (rect, r) = ui.allocate_exact_size(Vec2::new(600.0, 48.0), if trash { egui::Sense::hover() } else { egui::Sense::click() });
                     let p = ui.painter();
-                    let current = w.id == active;
+                    let current = !trash && w.id == active;
                     p.rect_filled(rect, 9.0, if r.hovered() { Color32::from_rgb(48, 55, 70) } else { Color32::from_rgb(28, 33, 45) });
                     if current { p.rect_stroke(rect, 9.0, Stroke::new(1.4_f32, GOLD), egui::StrokeKind::Inside); }
                     p.text(rect.left_center() + Vec2::new(24.0, 0.0), Align2::CENTER_CENTER, mode_icon(w.mode), FontId::proportional(18.0), mode_color(w.mode));
-                    p.text(rect.left_center() + Vec2::new(48.0, -8.0), Align2::LEFT_CENTER, &w.name, FontId::proportional(15.0), Color32::WHITE);
+                    p.text(rect.left_center() + Vec2::new(48.0, -9.0), Align2::LEFT_CENTER, &w.name, FontId::proportional(15.0), Color32::WHITE);
                     p.text(rect.left_center() + Vec2::new(48.0, 11.0), Align2::LEFT_CENTER,
                         format!("{}  ·  {}  ·  시드 {}", w.mode.label(), w.preset.label_ko(), w.seed), FontId::proportional(11.0), Color32::from_gray(165));
-                    p.text(rect.right_center() - Vec2::new(14.0, 0.0), Align2::RIGHT_CENTER, ago(w.last_played_secs), FontId::proportional(12.0), Color32::from_gray(175));
-                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    p.text(rect.right_center() - Vec2::new(92.0, 0.0), Align2::RIGHT_CENTER, ago(w.last_played_secs), FontId::proportional(12.0), Color32::from_gray(175));
+                    let side = |n: f32| Rect::from_center_size(rect.right_center() - Vec2::new(24.0 + n * 40.0, 0.0), Vec2::splat(34.0));
+                    if trash {
+                        if row_button(ui, side(1.0), (&w.id, "back"), "↩", "이 월드 되살리기", false) {
+                            *cmd = UiCommand::RestoreWorld(w.id.clone());
+                        }
+                        if row_button(ui, side(0.0), (&w.id, "purge"), "🗑", "완전히 지우기", true) {
+                            ui_state.world_dialog = Some(WorldDialog::Purge { id: w.id.clone() });
+                        }
+                        continue;
+                    }
+                    let edit = row_button(ui, side(1.0), (&w.id, "edit"), "✏", "이름·모드 바꾸기", false);
+                    let delete = row_button(ui, side(0.0), (&w.id, "delete"), "🗑", "월드 지우기", true);
+                    if edit {
+                        ui_state.world_dialog = Some(WorldDialog::Edit { id: w.id.clone(), name: w.name.clone(), mode: w.mode });
+                    } else if delete {
+                        ui_state.world_dialog = Some(WorldDialog::Delete { id: w.id.clone() });
+                    } else if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         *cmd = if current { UiCommand::EnterWorld } else { UiCommand::SwitchWorld(w.id.clone()) };
                     }
                 }
@@ -256,6 +284,99 @@ pub(super) fn draw_world_select(ctx: &egui::Context, ui_state: &mut UiState, wor
                 };
             }
         });
+    draw_world_dialog(ctx, ui_state, worlds, cmd);
+}
+
+/// A small square button painted inside a world row.
+fn row_button(ui: &egui::Ui, rect: Rect, id: impl std::hash::Hash, icon: &str, tip: &str, danger: bool) -> bool {
+    let r = ui.interact(rect, ui.id().with(id), egui::Sense::click());
+    let hot = r.hovered();
+    let fill = match (hot, danger) {
+        (false, _) => Color32::from_white_alpha(12),
+        (true, false) => Color32::from_rgb(92, 84, 58),
+        (true, true) => Color32::from_rgb(142, 46, 46),
+    };
+    ui.painter().rect_filled(rect, 8.0, fill);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(16.0),
+        if hot { Color32::WHITE } else if danger { Color32::from_rgb(226, 150, 142) } else { Color32::from_rgb(226, 214, 180) });
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+}
+
+/// Editing or deleting one world. The rest of the screen waits until it is answered.
+fn draw_world_dialog(ctx: &egui::Context, ui_state: &mut UiState, worlds: &[WorldMeta], cmd: &mut UiCommand) {
+    let Some(mut dialog) = ui_state.world_dialog.take() else { return };
+    let id = match &dialog { WorldDialog::Edit { id, .. } | WorldDialog::Delete { id } | WorldDialog::Purge { id } => id.clone() };
+    let pool = if matches!(dialog, WorldDialog::Purge { .. }) { &ui_state.deleted_worlds[..] } else { worlds };
+    let Some(world) = pool.iter().find(|w| w.id == id) else { return };
+    let mut open = true;
+    egui::Modal::new("world_dialog".into()).frame(glass_frame()).show(ctx, |ui| {
+        ui.set_width(430.0);
+        let title = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).size(20.0).strong().color(GOLD));
+        let mut confirm = false;
+        let (text, danger) = match &mut dialog {
+            WorldDialog::Edit { name, mode, .. } => {
+                title(ui, "✏ 월드 바꾸기");
+                ui.add_space(6.0);
+                ui.label("이름");
+                let field = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY).char_limit(WORLD_NAME_LIMIT).font(FontId::proportional(16.0)));
+                confirm = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.add_space(6.0);
+                ui.label("모드");
+                if world.mode.city() {
+                    ui.label(RichText::new("도시 시뮬 월드는 지형부터 달라서 모드를 바꿀 수 없어.").size(12.0).color(Color32::from_gray(175)));
+                } else {
+                    ui.horizontal(|ui| {
+                        for m in [WorldMode::Survival, WorldMode::Creative] {
+                            ui.selectable_value(mode, m, RichText::new(format!("{} {}", mode_icon(m), m.label())).size(15.0));
+                        }
+                    });
+                    if *mode != world.mode {
+                        ui.label(RichText::new(if mode.creative() { "날아다니고 블록을 끝없이 쓸 수 있게 돼. 가방은 그대로 있어." }
+                            else { "이제부터 체력과 허기가 생기고, 가방에 있는 물건만 쓸 수 있어." }).size(12.0).color(Color32::from_rgb(240, 206, 140)));
+                    }
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("지형 {}  ·  시드 {}", world.preset.label_ko(), world.seed)).size(12.0).color(Color32::from_gray(175)));
+                    if ui.small_button("시드 복사").clicked() { ui.ctx().copy_text(world.seed.to_string()); }
+                });
+                ("저장", false)
+            }
+            WorldDialog::Delete { .. } => {
+                title(ui, "🗑 월드 지우기");
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("'{}' 월드를 지울까?", world.name)).size(16.0));
+                ui.label(RichText::new("휴지통으로 옮겨져. 이 화면의 휴지통에서 다시 되살릴 수 있어.").color(Color32::from_gray(190)));
+                if worlds.len() == 1 {
+                    ui.label(RichText::new("마지막 월드라서, 지우면 새 서바이벌 월드를 하나 만들어 둘게.").color(Color32::from_rgb(240, 206, 140)));
+                }
+                ("지우기", true)
+            }
+            WorldDialog::Purge { .. } => {
+                title(ui, "🗑 완전히 지우기");
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("'{}' 월드를 완전히 지울까?", world.name)).size(16.0));
+                ui.label(RichText::new("지은 것과 가방까지 모두 사라지고, 다시는 되돌릴 수 없어.").color(Color32::from_rgb(244, 150, 136)));
+                ("완전히 지우기", true)
+            }
+        };
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            let size = Vec2::new(210.0, 36.0);
+            if ui.add_sized(size, egui::Button::new(RichText::new("취소").size(15.0))).clicked() { open = false; }
+            let (fill, ink) = if danger { (Color32::from_rgb(170, 52, 50), Color32::WHITE) } else { (Color32::from_rgb(222, 165, 74), Color32::from_rgb(30, 20, 8)) };
+            confirm |= ui.add_sized(size, egui::Button::new(RichText::new(text).size(15.0).strong().color(ink)).fill(fill)).clicked();
+        });
+        if confirm {
+            open = false;
+            *cmd = match &dialog {
+                WorldDialog::Edit { id, name, mode } => UiCommand::EditWorld { id: id.clone(), name: name.clone(), mode: *mode },
+                WorldDialog::Delete { id } => UiCommand::DeleteWorld(id.clone()),
+                WorldDialog::Purge { id } => UiCommand::PurgeWorld(id.clone()),
+            };
+        }
+    });
+    if open { ui_state.world_dialog = Some(dialog); }
 }
 
 /// Danger, rewards and goals drawn over the world.

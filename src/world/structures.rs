@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
 mod conservatory;
+mod siting;
+
+use super::village::stamp_village_plan;
+use siting::{grade_ground, village_site, SmoothGround};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
@@ -100,7 +104,7 @@ impl VillagePalette {
                 wall: block_id::LIMESTONE,
                 trim: block_id::CHERRY_LOG,
                 foundation: block_id::COBBLESTONE,
-                roof_main: block_id::TERRACOTTA_RED,
+                roof_main: block_id::DEEPSLATE,
                 roof_accent: block_id::OAK_PLANKS,
                 road: block_id::GRAVEL,
                 road_edge: block_id::COBBLESTONE,
@@ -109,8 +113,8 @@ impl VillagePalette {
             Biome::AlpineTaiga | Biome::SnowyPeaks => Self {
                 kind: VillagePaletteKind::Alpine,
                 wall: block_id::OAK_PLANKS,
-                trim: block_id::PINE_LOG,
-                foundation: block_id::DEEPSLATE,
+                trim: block_id::LOG,
+                foundation: block_id::COBBLESTONE,
                 roof_main: block_id::DEEPSLATE,
                 roof_accent: block_id::COBBLESTONE,
                 road: block_id::COBBLESTONE,
@@ -122,7 +126,7 @@ impl VillagePalette {
                 wall: block_id::OAK_PLANKS,
                 trim: block_id::BIRCH_LOG,
                 foundation: block_id::COBBLESTONE,
-                roof_main: block_id::TERRACOTTA_OCHRE,
+                roof_main: block_id::BRICKS,
                 roof_accent: block_id::TERRACOTTA_RED,
                 road: block_id::GRAVEL,
                 road_edge: block_id::COBBLESTONE,
@@ -130,10 +134,10 @@ impl VillagePalette {
             },
             Biome::Savanna => Self {
                 kind: VillagePaletteKind::Savanna,
-                wall: block_id::TERRACOTTA_CREAM,
+                wall: block_id::TERRACOTTA_OCHRE,
                 trim: block_id::ACACIA_LOG,
                 foundation: block_id::SANDSTONE,
-                roof_main: block_id::TERRACOTTA_OCHRE,
+                roof_main: block_id::OAK_PLANKS,
                 roof_accent: block_id::TERRACOTTA_RED,
                 road: block_id::SANDSTONE,
                 road_edge: block_id::GRAVEL,
@@ -144,7 +148,7 @@ impl VillagePalette {
                 wall: block_id::SANDSTONE,
                 trim: block_id::TERRACOTTA_OCHRE,
                 foundation: block_id::SANDSTONE,
-                roof_main: block_id::TERRACOTTA_CREAM,
+                roof_main: block_id::LIMESTONE,
                 roof_accent: block_id::TERRACOTTA_RED,
                 road: block_id::SANDSTONE,
                 road_edge: block_id::GRAVEL,
@@ -155,7 +159,7 @@ impl VillagePalette {
                 wall: block_id::OAK_PLANKS,
                 trim: block_id::LOG,
                 foundation: block_id::MOSS_BRICK,
-                roof_main: block_id::MOSS_BLOCK,
+                roof_main: block_id::MOSS_BRICK,
                 roof_accent: block_id::OAK_PLANKS,
                 road: block_id::OAK_PLANKS,
                 road_edge: block_id::MOSS_BRICK,
@@ -163,7 +167,7 @@ impl VillagePalette {
             },
             _ => Self {
                 kind: VillagePaletteKind::Temperate,
-                wall: block_id::OAK_PLANKS,
+                wall: block_id::TERRACOTTA_CREAM,
                 trim: block_id::LOG,
                 foundation: block_id::COBBLESTONE,
                 roof_main: block_id::OAK_PLANKS,
@@ -196,6 +200,20 @@ pub struct VillageRoadPoint {
     pub z: i32,
     pub is_bridge: bool,
     pub lamp: bool,
+    /// A half step up to the next tile.
+    #[serde(default)]
+    pub ramp: bool,
+}
+
+/// A column whose ground is cut or filled so streets and houses sit in the land.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct VillageGrade {
+    pub x: i32,
+    pub z: i32,
+    /// Natural surface height.
+    pub from: i32,
+    pub to: i32,
+    pub top: BlockId,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -217,6 +235,8 @@ pub struct VillagePlan {
     pub palette: VillagePalette,
     pub roads: Vec<VillageRoadPoint>,
     pub buildings: Vec<VillageBuilding>,
+    #[serde(default)]
+    pub grades: Vec<VillageGrade>,
     pub min_x: i32,
     pub max_x: i32,
     pub min_z: i32,
@@ -245,6 +265,8 @@ pub struct StructureManifest {
 
 const GRID_CELL: i32 = 384;
 const GRID_STRUCTURE_RADIUS: i32 = 72;
+/// Deepest cut or fill a village street or house makes in the land.
+const MAX_CUT: i32 = 5;
 
 fn rotate_xz(x: i32, z: i32, rot: u8) -> (i32, i32) {
     match rot & 3 {
@@ -302,8 +324,9 @@ pub fn generate_village_plan(
     v_seed: u64,
     ensure_landmarks: bool,
 ) -> VillagePlan {
+    let ground = SmoothGround::new(gen, cx, cz);
     let col = gen.generated_column(cx, cz);
-    let center_y = gen.overworld_surface(cx, cz, col).max(SEA_LEVEL + 2);
+    let center_y = ground.height(cx, cz).max(SEA_LEVEL + 2);
     let palette = VillagePalette::from_biome(col.biome);
     let center = IVec3::new(cx, center_y, cz);
 
@@ -358,10 +381,11 @@ pub fn generate_village_plan(
             pz += heading.sin();
             let ix = px.round() as i32;
             let iz = pz.round() as i32;
-            let road_surface = gen.surface_height(ix, iz).max(SEA_LEVEL + 1);
-            let road_y = road_cells.get(&(ix, iz)).copied()
-                .unwrap_or(road_surface.clamp(prev_y - 1, prev_y + 1));
-            if (road_y - prev_y).abs() > 1 || (road_surface - road_y).abs() > 4 {
+            // Streets follow the smoothed land and leave the plaza level.
+            let natural = gen.surface_height(ix, iz).max(SEA_LEVEL + 1);
+            let wanted = if step <= 4 { prev_y } else { ground.height(ix, iz).clamp(prev_y - 1, prev_y + 1) };
+            let road_y = road_cells.get(&(ix, iz)).copied().unwrap_or(wanted);
+            if (road_y - prev_y).abs() > 1 || (natural - road_y).abs() > MAX_CUT {
                 break;
             }
 
@@ -389,6 +413,7 @@ pub fn generate_village_plan(
                         z,
                         is_bridge,
                         lamp: lamp && !is_bridge,
+                        ramp: false,
                     });
                 }
             };
@@ -397,7 +422,7 @@ pub fn generate_village_plan(
             }
             stamp_tile(ix, iz, road_y, false);
             for w in [-1, 1] {
-                stamp_tile(ix + nx * w, iz + nz * w, road_y, w == 1 && step % 9 == 4);
+                stamp_tile(ix + nx * w, iz + nz * w, road_y, w == 1 && step % 12 == 9);
             }
             (prev_x, prev_y, prev_z) = (ix, road_y, iz);
 
@@ -465,6 +490,9 @@ pub fn generate_village_plan(
     let mut has_belltower = false;
     let mut has_windmill = false;
     let mut has_field = false;
+    let mut has_smith = false;
+    let mut has_market = false;
+    let mut has_barn = false;
     let target_buildings = 8 + (hash64(v_seed ^ 0x7D) % 5) as usize; // 8..=12
 
     // Pass A: try road-side slots; if ensure_landmarks is set and some landmark missed due to terrain, run Pass B fallback ring
@@ -492,15 +520,15 @@ pub fn generate_village_plan(
         } else if ensure_landmarks && complete && !has_field {
             // Use a spare roadside parcel without displacing any existing houses.
             VillageBuildingKind::FarmPlot
-        } else if roll < 0.36 {
+        } else if roll < 0.36 && !has_smith {
             VillageBuildingKind::Blacksmith
-        } else if roll < 0.48 {
+        } else if roll < 0.46 && !has_market {
             VillageBuildingKind::MarketHall
-        } else if roll < 0.62 {
+        } else if (0.46..0.60).contains(&roll) {
             VillageBuildingKind::FarmPlot
-        } else if roll < 0.72 {
+        } else if (0.60..0.68).contains(&roll) && !has_barn {
             VillageBuildingKind::BarnStable
-        } else if roll < 0.80 {
+        } else if (0.68..0.78).contains(&roll) {
             VillageBuildingKind::LHall
         } else {
             VillageBuildingKind::Cottage
@@ -517,7 +545,7 @@ pub fn generate_village_plan(
             VillageBuildingKind::Cottage => (
                 3 + ((b_seed >> 10) % 2) as i32,
                 3 + ((b_seed >> 12) % 2) as i32,
-                3 + ((b_seed >> 14) % 2) as i32,
+                4 + ((b_seed >> 14) % 2) as i32,
             ),
             VillageBuildingKind::TownCenter => (5, 5, 4),
         };
@@ -538,34 +566,20 @@ pub fn generate_village_plan(
             continue;
         }
 
-        let c_surf = gen.surface_height(ax, az);
-        if c_surf < SEA_LEVEL - 1 {
-            continue;
-        }
-        let h_span = [
-            c_surf,
-            gen.surface_height(bounds.0, bounds.1),
-            gen.surface_height(bounds.0, bounds.3),
-            gen.surface_height(bounds.2, bounds.1),
-            gen.surface_height(bounds.2, bounds.3),
-        ];
-        let min_s = h_span.iter().copied().min().unwrap_or(c_surf);
-        let max_s = h_span.iter().copied().max().unwrap_or(c_surf);
-        let slope_limit = if ensure_landmarks && matches!(kind, VillageBuildingKind::Belltower | VillageBuildingKind::Windmill) {
-            10
-        } else {
-            6
-        };
-        if max_s - min_s > slope_limit {
-            continue;
-        }
-        let by = c_surf.max(SEA_LEVEL + 1);
         let end_distance = (front + 1..=offset).find(|&d| {
             road_cells.contains_key(&(ax - pdx * d, az - pdz * d))
         }).unwrap_or(offset);
         let street_y = road_cells[&(ax - pdx * end_distance, az - pdz * end_distance)];
-        let approach_len = end_distance - front;
-        if (by - street_y).abs() > approach_len || (front + 1..end_distance).any(|d| {
+        // The house stands level with its street; the land around it is graded to fit.
+        let by = street_y;
+        let mut steep = false;
+        for z in (bounds.1..=bounds.3).step_by(3).chain([bounds.3]) {
+            for x in (bounds.0..=bounds.2).step_by(3).chain([bounds.2]) {
+                let h = gen.surface_height(x, z);
+                steep |= (h - by).abs() > MAX_CUT || h < SEA_LEVEL - 2;
+            }
+        }
+        if steep || (front + 1..end_distance).any(|d| {
             let x = ax - pdx * d;
             let z = az - pdz * d;
             occupied.iter().any(|&(x0, z0, x1, z1)| {
@@ -582,18 +596,21 @@ pub fn generate_village_plan(
         } else if kind == VillageBuildingKind::FarmPlot {
             has_field = true;
         }
+        has_smith |= kind == VillageBuildingKind::Blacksmith;
+        has_market |= kind == VillageBuildingKind::MarketHall;
+        has_barn |= kind == VillageBuildingKind::BarnStable;
 
         occupied.push(bounds);
 
         for d in front + 1..end_distance {
             let x = ax - pdx * d;
             let z = az - pdz * d;
-            let y = by + ((street_y - by) * (d - front)) / approach_len;
-            road_cells.insert((x, z), y);
+            road_cells.insert((x, z), by);
             roads.push(VillageRoadPoint {
-                x, y, z,
+                x, y: by, z,
                 is_bridge: gen.surface_height(x, z) < SEA_LEVEL,
                 lamp: false,
+                ramp: false,
             });
         }
 
@@ -608,6 +625,13 @@ pub fn generate_village_plan(
             seed: b_seed,
         });
     }
+
+    for r in &mut roads {
+        r.ramp = !r.lamp && [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter()
+            .any(|(dx, dz)| road_cells.get(&(r.x + dx, r.z + dz)) == Some(&(r.y + 1)));
+    }
+    let lots: Vec<_> = occupied.iter().zip(&buildings).map(|(area, b)| (*area, b.anchor.y)).collect();
+    let grades = grade_ground(gen, &road_cells, &lots);
 
     let mut min_x = cx - 8;
     let mut max_x = cx + 8;
@@ -626,6 +650,12 @@ pub fn generate_village_plan(
         min_z = min_z.min(b.anchor.z - pad);
         max_z = max_z.max(b.anchor.z + pad);
     }
+    for g in &grades {
+        min_x = min_x.min(g.x);
+        max_x = max_x.max(g.x);
+        min_z = min_z.min(g.z);
+        max_z = max_z.max(g.z);
+    }
 
     VillagePlan {
         center,
@@ -633,6 +663,7 @@ pub fn generate_village_plan(
         palette,
         roads,
         buildings,
+        grades,
         min_x,
         max_x,
         min_z,
@@ -719,13 +750,13 @@ impl StructureManifest {
             DimensionId::Overworld => {
                 // 1. Place organic starter village directly forward of camera gaze (48..68 blocks),
                 //    widening outward across 360 deg if spawn_xz sits near ocean/cliffs
-                let mut best_v = None;
-                let mut best_score = f64::INFINITY;
+                let mut best: Option<VillagePlan> = None;
                 let pass0_dists: &[f64] = &[48.0, 58.0, 68.0];
                 let pass1_dists: &[f64] = &[48.0, 64.0, 96.0, 144.0, 210.0, 290.0, 380.0];
                 for pass in 0..2 {
                     let angle_range = if pass == 0 { 11 } else { 24 };
                     let dists = if pass == 0 { pass0_dists } else { pass1_dists };
+                    let mut spots = Vec::new();
                     for &dist in dists {
                         for step in 0..angle_range {
                             let ang = if pass == 0 {
@@ -744,31 +775,37 @@ impl StructureManifest {
                             }
                             let mut h_min = col.surface;
                             let mut h_max = col.surface;
-                            for &(dx, dz) in &[(12, 0), (-12, 0), (0, 12), (0, -12)] {
-                                let h = gen.surface_height(vx + dx, vz + dz);
+                            for &(dx, dz) in &[(12, 0), (-12, 0), (0, 12), (0, -12), (28, 0), (-28, 0), (0, 28), (0, -28)] {
+                                let h = gen.surface_height(vx + dx, vz + dz).max(SEA_LEVEL - 4);
                                 h_min = h_min.min(h);
                                 h_max = h_max.max(h);
                             }
-                            let var = (h_max - h_min) as f64;
-                            if var < best_score {
-                                best_score = var;
-                                best_v = Some((vx, vz));
-                            }
+                            spots.push((f64::from(h_max - h_min) + dist * 0.03, vx, vz));
                         }
-                        if best_v.is_some() && pass == 1 {
+                    }
+                    // The levellest spots first, until a whole village fits.
+                    spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    for &(_, x, z) in spots.iter().take(12) {
+                        let plan = generate_village_plan(&gen, x, z, seed ^ 0x57A8, true);
+                        if best.as_ref().is_none_or(|b| plan.buildings.len() > b.buildings.len()) {
+                            best = Some(plan);
+                        }
+                        if best.as_ref().is_some_and(|b| b.buildings.len() >= 9) {
                             break;
                         }
                     }
-                    if best_v.is_some() {
+                    if best.as_ref().is_some_and(|b| b.buildings.len() >= 7) {
                         break;
                     }
                 }
-                let (starter_x, starter_z) = best_v.unwrap_or((
+                let plan = best.unwrap_or_else(|| generate_village_plan(
+                    &gen,
                     spawn_xz.0 + (spawn_yaw.cos() * 52.0).round() as i32,
                     spawn_xz.1 + (spawn_yaw.sin() * 52.0).round() as i32,
+                    seed ^ 0x57A8,
+                    true,
                 ));
-
-                let plan = generate_village_plan(&gen, starter_x, starter_z, seed ^ 0x57A8, true);
+                let (starter_x, starter_z) = (plan.center.x, plan.center.z);
                 village_centers.push(plan.center);
                 placements.push(StructurePlacement {
                     kind: StructureKind::VillagePlaza,
@@ -1013,7 +1050,7 @@ fn generate_cell_structures(
     manifest: Option<&StructureManifest>,
     placements: &mut Vec<StructurePlacement>,
     village_centers: &mut Vec<IVec3>,
-    village_plans: Option<&mut Vec<Arc<VillagePlan>>>,
+    mut village_plans: Option<&mut Vec<Arc<VillagePlan>>>,
 ) {
     let (cx, cz, h) = candidate;
     // Nothing else grows inside or right beside the metropolis or its river.
@@ -1039,11 +1076,17 @@ fn generate_cell_structures(
             if ground <= SEA_LEVEL + 1 {
                 return;
             }
-            let add_village = || {
-                village_centers.push(IVec3::new(cx, ground, cz));
-                if let Some(vp) = village_plans {
-                    vp.push(get_or_build_village_plan(gen, cx, cz, h));
+            // False when the land around is too rough for a village.
+            let mut add_village = || {
+                let Some(site) = village_site(gen, cx, cz) else { return false };
+                if manifest.is_some_and(|m| m.placements.iter().any(|st| overlaps_square(site.x, site.z, GRID_STRUCTURE_RADIUS, st))) {
+                    return false;
                 }
+                village_centers.push(site);
+                if let Some(vp) = village_plans.as_deref_mut() {
+                    vp.push(get_or_build_village_plan(gen, site.x, site.z, h));
+                }
+                true
             };
             let roll = ((h >> 16) & 0xff) % 10;
             // About one temperate cell in four grows into a city when the land is flat enough.
@@ -1075,8 +1118,7 @@ fn generate_cell_structures(
             }
             match col.biome {
                 Biome::Desert | Biome::Badlands => {
-                    if roll < 4 {
-                        add_village();
+                    if roll < 4 && add_village() {
                     } else if roll < 8 {
                         placements.push(StructurePlacement {
                             kind: StructureKind::DesertPyramid,
@@ -1096,8 +1138,7 @@ fn generate_cell_structures(
                     }
                 }
                 Biome::AlpineTaiga | Biome::SnowyPeaks => {
-                    if roll < 3 {
-                        add_village();
+                    if roll < 3 && add_village() {
                     } else if roll < 7 {
                         placements.push(StructurePlacement {
                             kind: StructureKind::AlpineWatchtower,
@@ -1126,8 +1167,7 @@ fn generate_cell_structures(
                     });
                 }
                 _ => {
-                    if roll < 6 {
-                        add_village();
+                    if roll < 6 && add_village() {
                     } else if matches!(roll, 7 | 8) && conservatory::fits(gen, cx, ground, cz) {
                         placements.push(StructurePlacement {
                             kind: StructureKind::Conservatory,
@@ -1361,25 +1401,25 @@ pub fn locate_nearest_structure(
     best.map(|(l, p, _)| (l, p))
 }
 
-struct BoxWriter<'a> {
-    sec: &'a mut Section,
-    ox: i32,
-    oy: i32,
-    oz: i32,
-    ax: i32,
-    ay: i32,
-    az: i32,
-    rot: u8,
+pub(super) struct BoxWriter<'a> {
+    pub(super) sec: &'a mut Section,
+    pub(super) ox: i32,
+    pub(super) oy: i32,
+    pub(super) oz: i32,
+    pub(super) ax: i32,
+    pub(super) ay: i32,
+    pub(super) az: i32,
+    pub(super) rot: u8,
 }
 
 impl<'a> BoxWriter<'a> {
     #[inline]
-    fn rot_xz(&self, rx: i32, rz: i32) -> (i32, i32) {
+    pub(super) fn rot_xz(&self, rx: i32, rz: i32) -> (i32, i32) {
         rotate_xz(rx, rz, self.rot)
     }
 
     #[inline]
-    fn set(&mut self, rx: i32, ry: i32, rz: i32, block: BlockId) {
+    pub(super) fn set(&mut self, rx: i32, ry: i32, rz: i32, block: BlockId) {
         let (tx, tz) = self.rot_xz(rx, rz);
         let wx = self.ax + tx;
         let wy = self.ay + ry;
@@ -1403,7 +1443,7 @@ impl<'a> BoxWriter<'a> {
         }
     }
 
-    fn fill(&mut self, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, block: BlockId) {
+    pub(super) fn fill(&mut self, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, block: BlockId) {
         if x0 > x1 || y0 > y1 || z0 > z1 {
             return;
         }
@@ -1438,94 +1478,6 @@ impl<'a> BoxWriter<'a> {
     }
 }
 
-fn stamp_village_plan(
-    section: &mut Section,
-    ox: i32,
-    oy: i32,
-    oz: i32,
-    plan: &VillagePlan,
-) {
-    if plan.max_x < ox
-        || plan.min_x >= ox + SECTION_SIZE_I32
-        || plan.max_z < oz
-        || plan.min_z >= oz + SECTION_SIZE_I32
-    {
-        return;
-    }
-
-    let pal = &plan.palette;
-
-    // 1. Stamp organic road tiles, bridges, and roadside lanterns first
-    for r in &plan.roads {
-        if r.x < ox - 1 || r.x > ox + SECTION_SIZE_I32 || r.z < oz - 1 || r.z > oz + SECTION_SIZE_I32 {
-            continue;
-        }
-        if r.y + 8 < oy || r.y - 6 >= oy + SECTION_SIZE_I32 {
-            continue;
-        }
-        let mut rw = BoxWriter {
-            sec: section,
-            ox,
-            oy,
-            oz,
-            ax: r.x,
-            ay: r.y,
-            az: r.z,
-            rot: 0,
-        };
-        if r.is_bridge {
-            rw.fill(0, -4, 0, 0, -1, 0, pal.trim);
-            rw.set(0, 0, 0, pal.bridge);
-            rw.fill(0, 1, 0, 0, 4, 0, block_id::AIR);
-        } else {
-            rw.fill(0, -2, 0, 0, -1, 0, pal.foundation);
-            let surface_blk = if ((r.x * 7 + r.z * 11).rem_euclid(5)) == 0 {
-                pal.road_edge
-            } else {
-                pal.road
-            };
-            rw.set(0, 0, 0, surface_blk);
-            rw.fill(0, 1, 0, 0, 4, 0, block_id::AIR);
-            if r.lamp {
-                rw.set(0, 1, 0, pal.trim);
-                rw.set(0, 2, 0, pal.trim);
-                rw.set(0, 3, 0, pal.trim);
-                rw.set(0, 4, 0, block_id::AMBER_LANTERN);
-            }
-        }
-    }
-
-    // 2. Stamp varied buildings oriented toward streets
-    for b in &plan.buildings {
-        let br = b.half_w.max(b.half_d) + 5;
-        if b.anchor.x + br < ox
-            || b.anchor.x - br >= ox + SECTION_SIZE_I32
-            || b.anchor.z + br < oz
-            || b.anchor.z - br >= oz + SECTION_SIZE_I32
-            || b.anchor.y + 32 < oy
-            || b.anchor.y - 16 >= oy + SECTION_SIZE_I32
-        {
-            continue;
-        }
-        let mut bw = BoxWriter {
-            sec: section,
-            ox,
-            oy,
-            oz,
-            ax: b.anchor.x,
-            ay: b.anchor.y,
-            az: b.anchor.z,
-            rot: b.rot,
-        };
-        build_village_building(&mut bw, b, pal);
-        if b.kind != VillageBuildingKind::TownCenter {
-            let front = if b.kind == VillageBuildingKind::Windmill { 7 } else { b.half_d + 1 };
-            bw.fill(0, -3, b.half_d + 1, 0, 0, front, pal.foundation);
-            bw.fill(0, 1, b.half_d + 1, 0, 2, front, block_id::AIR);
-        }
-    }
-}
-
 /// Ground, crop and lantern layers in local farm coordinates. Keep the gate,
 /// both channel ends and a central crossing dry even on the smallest parcel.
 pub fn farm_surface(hw: i32, hd: i32, x: i32, z: i32, trim: BlockId, seed: u64) -> [BlockId; 3] {
@@ -1546,307 +1498,6 @@ pub fn farm_surface(hw: i32, hd: i32, x: i32, z: i32, trim: BlockId, seed: u64) 
         _ => SUNGRAIN_RIPE,
     };
     [GARDEN_SOIL, crop, AIR]
-}
-
-fn build_village_building(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &VillagePalette) {
-    let hw = b.half_w;
-    let hd = b.half_d;
-    let wh = b.wall_h;
-    match b.kind {
-        VillageBuildingKind::TownCenter => {
-            w.fill(-5, -10, -5, 5, 0, 5, pal.foundation);
-            w.fill(-5, 1, -5, 5, 9, 5, block_id::AIR);
-            w.fill(-4, 0, -4, 4, 0, 4, pal.road);
-            match b.roof_style {
-                0 => {
-                    // Cobblestone fountain well
-                    w.fill(-2, 0, -2, 2, 1, 2, pal.foundation);
-                    w.fill(-1, 1, -1, 1, 1, 1, block_id::WATER);
-                    for &(px, pz) in &[(-2, -2), (2, -2), (-2, 2), (2, 2)] {
-                        w.fill(px, 2, pz, px, 3, pz, pal.trim);
-                    }
-                    w.fill(-2, 4, -2, 2, 4, 2, pal.roof_main);
-                    w.set(0, 5, 0, pal.roof_accent);
-                    w.set(0, 3, 0, block_id::AMBER_LANTERN);
-                }
-                1 => {
-                    // Plaza tree monument
-                    w.fill(-2, 0, -2, 2, 1, 2, pal.road_edge);
-                    w.fill(0, 1, 0, 0, 5, 0, pal.trim);
-                    w.fill(-2, 5, -2, 2, 6, 2, if pal.kind == VillagePaletteKind::Cherry { block_id::CHERRY_LEAVES } else { block_id::LEAVES });
-                    w.set(2, 2, 0, block_id::AMBER_LANTERN);
-                    w.set(-2, 2, 0, block_id::AMBER_LANTERN);
-                }
-                2 => {
-                    // Sunlit stone obelisk shrine
-                    w.fill(-2, 0, -2, 2, 1, 2, pal.foundation);
-                    w.fill(-1, 1, -1, 1, 2, 1, block_id::LIMESTONE);
-                    w.fill(0, 3, 0, 0, 6, 0, block_id::SUN_TILE);
-                    w.set(0, 7, 0, block_id::GLOW_CRYSTAL);
-                    for &(px, pz) in &[(-3, -3), (3, -3), (-3, 3), (3, 3)] {
-                        w.set(px, 1, pz, block_id::AMBER_LANTERN);
-                    }
-                }
-                _ => {
-                    // Open market gazebo
-                    for &(px, pz) in &[(-3, -3), (3, -3), (-3, 3), (3, 3)] {
-                        w.fill(px, 1, pz, px, 4, pz, pal.trim);
-                    }
-                    w.fill(-3, 5, -3, 3, 5, 3, pal.roof_accent);
-                    w.fill(-1, 6, -1, 1, 6, 1, pal.roof_main);
-                    w.set(0, 4, 0, block_id::AMBER_LANTERN);
-                }
-            }
-        }
-        VillageBuildingKind::Cottage => {
-            w.fill(-hw - 1, -12, -hd - 1, hw + 1, 0, hd + 1, pal.foundation);
-            w.fill(-hw - 1, 1, -hd - 1, hw + 1, wh + 6, hd + 1, block_id::AIR);
-            for y in 1..=wh {
-                for rz in -hd..=hd {
-                    for rx in -hw..=hw {
-                        let on_x = rx.abs() == hw;
-                        let on_z = rz.abs() == hd;
-                        if on_x && on_z {
-                            w.set(rx, y, rz, pal.trim);
-                        } else if on_x || on_z {
-                            let is_door = rz == hd && rx == 0 && y <= 2;
-                            let is_win = y == 2 && ((on_x && rz == 0) || (on_z && rz == -hd && rx == 0));
-                            let mat = if is_door {
-                                block_id::DOOR_CLOSED
-                            } else if is_win {
-                                block_id::CLEAR_GLASS
-                            } else {
-                                pal.wall
-                            };
-                            w.set(rx, y, rz, mat);
-                        }
-                    }
-                }
-            }
-            if pal.kind == VillagePaletteKind::Desert {
-                w.fill(-hw, wh + 1, -hd, hw, wh + 1, hd, pal.roof_main);
-                for z in -hd..=hd {
-                    for x in -hw..=hw {
-                        if (x.abs() == hw || z.abs() == hd) && (x + z).rem_euclid(2) == 0 {
-                            w.set(x, wh + 2, z, pal.roof_accent);
-                        }
-                    }
-                }
-            } else if b.roof_style == 0 {
-                // Hip/pyramid roof
-                let steps = hw.min(hd) + 1;
-                for s in 0..=steps {
-                    let rx = (hw + 1 - s).max(0);
-                    let rz = (hd + 1 - s).max(0);
-                    w.fill(-rx, wh + 1 + s, -rz, rx, wh + 1 + s, rz, if s % 2 == 0 { pal.roof_main } else { pal.roof_accent });
-                }
-            } else {
-                // Gable pitched roof
-                for s in 0..=hw {
-                    let mat = if b.roof_style == 2 && s % 2 == 1 { pal.roof_accent } else { pal.roof_main };
-                    w.fill(-hw - 1 + s, wh + 1 + s, -hd - 1, hw + 1 - s, wh + 1 + s, hd + 1, mat);
-                }
-            }
-            if b.seed % 3 != 0 && pal.kind != VillagePaletteKind::Desert {
-                w.fill(-hw + 1, 1, -hd + 1, -hw + 1, wh + hw + 2, -hd + 1, pal.foundation);
-            }
-            w.set(0, wh, 0, block_id::AMBER_LANTERN);
-            w.set(1, 2, hd + 1, block_id::AMBER_LANTERN);
-        }
-        VillageBuildingKind::LHall => {
-            w.fill(-hw - 1, -12, -hd - 1, hw + 1, 0, hd + 1, pal.foundation);
-            w.fill(-hw - 1, 1, -hd - 1, hw + 1, wh + 7, hd + 1, block_id::AIR);
-            // Main wing (-hw..=hw, -hd..=0) + side wing (-hw..=1, 0..=hd)
-            for y in 1..=wh {
-                for rz in -hd..=hd {
-                    for rx in -hw..=hw {
-                        let in_a = rz <= 0;
-                        let in_b = rx <= 1 && rz >= 0;
-                        if !in_a && !in_b {
-                            continue;
-                        }
-                        let edge = (in_a && (rx.abs() == hw || rz == -hd || (rz == 0 && rx > 1)))
-                            || (in_b && (rx == -hw || rx == 1 || rz == hd));
-                        if edge {
-                            let door = rz == hd && rx == 0 && y <= 2;
-                            let win = y == 2 && !door && (rx == 0 || rz == -hd / 2);
-                            let corner = (rx.abs() == hw && rz == -hd) || (rx == -hw && rz == hd) || (rx == 1 && rz == hd);
-                            w.set(rx, y, rz, if door { block_id::DOOR_CLOSED } else if win { block_id::CLEAR_GLASS } else if corner { pal.trim } else { pal.wall });
-                        }
-                    }
-                }
-            }
-            for s in 0..=hd / 2 + 1 {
-                w.fill(-hw - 1, wh + 1 + s, -hd - 1 + s, hw + 1, wh + 1 + s, (1 - s).max(-hd), pal.roof_accent);
-            }
-            for s in 0..=3 {
-                w.fill(-hw - 1 + s, wh + 1 + s, 0, 2 - s, wh + 1 + s, hd + 1, pal.roof_main);
-            }
-            w.set(2, 2, 1, block_id::AMBER_LANTERN);
-            w.set(-2, 3, -1, block_id::AMBER_LANTERN);
-        }
-        VillageBuildingKind::Blacksmith => {
-            w.fill(-hw, -12, -hd, hw, 0, hd, pal.foundation);
-            w.fill(-hw, 1, -hd, hw, wh + 5, hd, block_id::AIR);
-            // Open stone porch on +Z front, stone forge bay on -X/-Z
-            w.fill(-hw, 1, -hd, hw, wh, -hd, pal.foundation);
-            w.fill(-hw, 1, -hd, -hw, wh, hd, pal.foundation);
-            w.fill(hw, 1, -hd, hw, wh, hd, pal.wall);
-            for y in 1..=wh {
-                for rx in -hw..=hw {
-                    if rx == 0 && y <= 2 {
-                        continue;
-                    }
-                    if rx.abs() == hw {
-                        w.set(rx, y, hd, pal.trim);
-                    }
-                }
-            }
-            w.fill(-hw - 1, wh + 1, -hd - 1, hw + 1, wh + 1, hd + 1, pal.foundation);
-            // Glowing lava forge & stone chimney
-            w.fill(-hw + 1, 0, -hd + 1, -hw + 2, 1, -hd + 2, block_id::STONE);
-            w.set(-hw + 1, 1, -hd + 1, block_id::LAVA);
-            w.fill(-hw + 1, 2, -hd + 1, -hw + 1, wh + 4, -hd + 1, block_id::COBBLESTONE);
-            w.set(1, 1, 1, block_id::DEEPSLATE); // Anvil stand
-            w.set(2, 3, hd, block_id::AMBER_LANTERN);
-        }
-        VillageBuildingKind::MarketHall => {
-            w.fill(-hw, -12, -hd, hw, 0, hd, pal.foundation);
-            w.fill(-hw, 1, -hd, hw, wh + 5, hd, block_id::AIR);
-            for y in 1..=wh {
-                for rz in -hd..=hd {
-                    for rx in -hw..=hw {
-                        let rim = rx.abs() == hw || rz.abs() == hd;
-                        if rim {
-                            let corner = rx.abs() == hw && rz.abs() == hd;
-                            let door = y <= 2 && rx.abs() <= 1 && rz == hd;
-                            let stall = y == 2 && !corner && !door;
-                            if door {
-                                w.set(rx, y, rz, block_id::AIR);
-                            } else if stall {
-                                w.set(rx, y, rz, block_id::CLEAR_GLASS);
-                            } else if corner {
-                                w.set(rx, y, rz, pal.trim);
-                            } else {
-                                w.set(rx, y, rz, pal.wall);
-                            }
-                        }
-                    }
-                }
-            }
-            for step in 0..=hd + 1 {
-                let mat = if step % 2 == 0 { pal.roof_accent } else { pal.roof_main };
-                w.fill(-hw - 1, wh + 1 + step, -hd - 1 + step, hw + 1, wh + 1 + step, hd + 1 - step, mat);
-            }
-            w.set(0, 3, 0, block_id::AMBER_LANTERN);
-            w.set(-2, 3, hd + 1, block_id::AMBER_LANTERN);
-        }
-        VillageBuildingKind::FarmPlot => {
-            w.fill(-hw, -8, -hd, hw, -2, hd, block_id::DIRT);
-            w.fill(-hw, -1, -hd, hw, -1, hd, block_id::CLAY);
-            w.fill(-hw, 3, -hd, hw, 7, hd, block_id::AIR);
-            for z in -hd..=hd {
-                for x in -hw..=hw {
-                    for (y, id) in farm_surface(hw, hd, x, z, pal.trim, b.seed).into_iter().enumerate() {
-                        w.set(x, y as i32, z, id);
-                    }
-                }
-            }
-        }
-        VillageBuildingKind::BarnStable => {
-            w.fill(-hw, -12, -hd, hw, 0, hd, pal.foundation);
-            w.fill(-hw, 1, -hd, hw, wh + 6, hd, block_id::AIR);
-            for &(px, pz) in &[(-hw, -hd), (hw, -hd), (-hw, hd), (hw, hd)] {
-                w.fill(px, 1, pz, px, wh, pz, pal.trim);
-            }
-            w.fill(-hw, 1, -hd, hw, wh, -hd, pal.wall);
-            w.fill(-hw, 1, -hd, -hw, 2, hd, pal.trim);
-            w.fill(hw, 1, -hd, hw, 2, hd, pal.trim);
-            for s in 0..=hw {
-                w.fill(-hw - 1 + s, wh + 1 + s, -hd - 1, hw + 1 - s, wh + 1 + s, hd + 1, pal.roof_main);
-            }
-            w.fill(-2, 1, -2, -1, 2, -1, block_id::SUN_TILE);
-            w.set(0, 3, hd, block_id::AMBER_LANTERN);
-        }
-        VillageBuildingKind::Belltower => {
-            w.fill(-3, -12, -3, 3, 0, 3, pal.foundation);
-            w.fill(-3, 1, -3, 3, wh + 8, 3, block_id::AIR);
-            for y in 1..=wh {
-                for rz in -2..=2_i32 {
-                    for rx in -2..=2_i32 {
-                        let rim = rx.abs() == 2 || rz.abs() == 2;
-                        if rim {
-                            let corner = rx.abs() == 2 && rz.abs() == 2;
-                            let door = y <= 2 && rx == 0 && rz == 2;
-                            let win = !door && y % 4 == 2 && (rx == 0 || rz == 0);
-                            let mat = if door {
-                                block_id::DOOR_CLOSED
-                            } else if win {
-                                block_id::AIR
-                            } else if corner {
-                                pal.trim
-                            } else if y % 4 == 0 {
-                                pal.foundation
-                            } else {
-                                block_id::STONE
-                            };
-                            w.set(rx, y, rz, mat);
-                        }
-                    }
-                }
-            }
-            let by = wh + 1;
-            for &(px, pz) in &[(-2, -2), (2, -2), (-2, 2), (2, 2)] {
-                w.fill(px, by, pz, px, by + 2, pz, pal.trim);
-            }
-            w.set(0, by + 1, 0, block_id::SUN_TILE);
-            w.set(0, by, 0, block_id::AMBER_LANTERN);
-            w.fill(-3, by + 3, -3, 3, by + 3, 3, pal.roof_main);
-            w.fill(-2, by + 4, -2, 2, by + 4, 2, pal.roof_accent);
-            w.fill(-1, by + 5, -1, 1, by + 5, 1, pal.roof_main);
-            w.set(0, by + 6, 0, block_id::GLOW_CRYSTAL);
-        }
-        VillageBuildingKind::Windmill => {
-            w.fill(-4, -12, -4, 4, 0, 4, pal.foundation);
-            w.fill(-4, 1, -4, 4, wh + 8, 7, block_id::AIR);
-            for y in 1..=wh {
-                let r: i32 = if y <= wh / 2 { 3 } else { 2 };
-                for rz in -r..=r {
-                    for rx in -r..=r {
-                        let rim = rx.abs() == r || rz.abs() == r;
-                        if rim {
-                            let door = y <= 2 && rx == 0 && rz == r;
-                            if door {
-                                w.set(rx, y, rz, block_id::DOOR_CLOSED);
-                            } else {
-                                let mat = if y <= 3 {
-                                    pal.foundation
-                                } else if rx.abs() == r && rz.abs() == r {
-                                    pal.trim
-                                } else {
-                                    pal.wall
-                                };
-                                w.set(rx, y, rz, mat);
-                            }
-                        }
-                    }
-                }
-            }
-            w.fill(-2, wh + 1, -2, 2, wh + 1, 2, pal.roof_main);
-            w.fill(-1, wh + 2, -1, 1, wh + 2, 1, pal.roof_accent);
-            let sy = wh - 1;
-            w.fill(0, sy, 2, 0, sy, 5, pal.trim);
-            for k in -5_i32..=5_i32 {
-                if k != 0 {
-                    w.set(0, sy + k, 4, pal.trim);
-                    w.set(1, sy + k, 4, block_id::PRISM_TILE);
-                    w.set(k, sy, 4, pal.trim);
-                    w.set(k, sy + 1, 4, block_id::PRISM_TILE);
-                }
-            }
-            w.set(0, 3, 4, block_id::AMBER_LANTERN);
-        }
-    }
 }
 
 fn build_structure(w: &mut BoxWriter<'_>, st: &StructurePlacement) {

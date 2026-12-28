@@ -741,6 +741,27 @@ impl TerrainGenerator {
         }
     }
 
+    /// Block that covers level ground at a column.
+    pub(crate) fn surface_top(&self, x: i32, z: i32) -> BlockId {
+        let col = self.generated_column(x, z);
+        if self.preset.grand() {
+            // Judged by the land's own slope, so graded ground matches what lies beside it.
+            let h = |dx: i32, dz: i32| self.generated_column(x + dx, z + dz).surface;
+            let slope = f64::from((h(1, 0) - h(-1, 0)).abs().max((h(0, 1) - h(0, -1)).abs())) * 0.5;
+            return self.ground_block(&col, slope.min(1.0), true, x, col.surface, z);
+        }
+        match col.biome {
+            Biome::SnowyPeaks => block_id::SNOW,
+            _ if col.surface > 158 => block_id::SNOW,
+            Biome::AlpineTaiga if col.surface > 134 => block_id::SNOW,
+            Biome::Badlands => pick_terracotta_band(self, x, col.surface, z),
+            Biome::Desert | Biome::Beach | Biome::TropicalLagoon => block_id::SAND,
+            Biome::Savanna => block_id::SAVANNA_GRASS,
+            Biome::VolcanicCoast => block_id::BASALT,
+            _ => block_id::GRASS,
+        }
+    }
+
     /// Height to stand on: the ground, or the surface of the liquid above it.
     pub fn dry_height(&self, x: i32, z: i32) -> i32 {
         let water = if self.dimension == DimensionId::Overworld { self.generated_column(x, z).water_level } else { WORLD_MIN_Y };

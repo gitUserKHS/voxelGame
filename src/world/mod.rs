@@ -14,4 +14,5 @@ pub mod structures;
 pub mod terrain;
 pub mod trees;
 pub mod types;
+mod village;
 pub mod world;

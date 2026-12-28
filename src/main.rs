@@ -5,7 +5,8 @@ use koa_voxel::app::input::{Action, ControlsConfig, InputState};
 use koa_voxel::app::settings::{app_data_root, CloudStyle, Settings};
 use koa_voxel::app::state::ScreenState;
 use koa_voxel::app::world_catalog::{
-    backup_session, derive_seed, list_worlds, load_journal, load_session, save_journal, save_session,
+    backup_session, clean_world_name, delete_world, list_deleted, purge_world, restore_world,
+    derive_seed, list_worlds, load_journal, load_session, save_journal, save_session,
     save_world_meta, worlds_root, SessionSave, WorldMeta,
 };
 use koa_voxel::audio::{AudioCue, AudioEngine, FootSurface, Soundscape};
@@ -15,7 +16,7 @@ use koa_voxel::game::drops::DroppedItems;
 use koa_voxel::game::entities::{EntityManager, EntityVertex};
 use koa_voxel::game::gates::{is_gate_block, Gate, GateResonance};
 use koa_voxel::game::homestead::{Homestead, MAX_HEALTH, MAX_HUNGER, MAX_STAMINA, OFFERS};
-use koa_voxel::game::items::{self, item, ItemId, ItemStack, NearbyStations, WorldMode, RECIPES};
+use koa_voxel::game::items::{self, item, EquipSlot, ItemId, ItemStack, NearbyStations, WorldMode, RECIPES};
 use koa_voxel::game::photo::{next_photo_path, save_rgba_png, PhotoModeState};
 use koa_voxel::game::economy::{absolute_hour, activity_at, hour_of_day, Activity, EconomyEvent, Good, Job, VillageEconomy};
 use koa_voxel::game::quests::{bow_power, treasure_loot, Arrow, Challenge, FishingLine};
@@ -27,7 +28,7 @@ use koa_voxel::game::weather::WeatherController;
 use koa_voxel::render::atmosphere::generate_voxel_clouds;
 use koa_voxel::render::item_models::{emit_drop, HeldView, ItemMesh};
 use koa_voxel::render::renderer::Renderer;
-use koa_voxel::render::ui::{build_ui, configure_korean_fonts, AdventureUi, PlayHud, UiCommand, UiState};
+use koa_voxel::render::ui::{build_ui, configure_korean_fonts, AdventureUi, PlayHud, WorldDialog, UiCommand, UiState};
 use koa_voxel::world::adventure::{JournalState, LandmarkManifest, PhotoRecord};
 use koa_voxel::world::block::{
     block_id, is_bucket, is_climbable, is_flora, is_fluid, is_lava, is_lava_source, is_replaceable_flora,
@@ -265,6 +266,10 @@ impl AppRuntime {
         let blocks = Arc::new(BlockRegistry::new());
 
         let mut worlds = list_worlds(&app_root);
+        let ui_state = UiState {
+            deleted_worlds: if verify_dir.is_some() { Vec::new() } else { list_deleted(&app_root) },
+            ..UiState::default()
+        };
         let active_meta = if verify_dir.is_some() {
             WorldMeta {
                 id: "verify-scenic".into(),
@@ -278,15 +283,7 @@ impl AppRuntime {
         } else if let Some(first) = worlds.first() {
             first.clone()
         } else {
-            let meta = WorldMeta {
-                id: "adventure-v1".into(),
-                name: "코아의 모험 월드".into(),
-                seed: 424242,
-                preset: TerrainPreset::Grand,
-                mode: WorldMode::Survival,
-                cities: CityRule::None,
-                last_played_secs: now_secs(),
-            };
+            let meta = first_world();
             let _ = save_world_meta(&app_root, &meta);
             worlds.push(meta.clone());
             meta
@@ -365,7 +362,7 @@ impl AppRuntime {
             last_cloud_gen_time: -100.0,
             screen,
             prev_screen_before_settings: ScreenState::Title,
-            ui_state: UiState::default(),
+            ui_state,
             input: InputState::default(),
             last_pressed_key: None,
             audio: AudioEngine::try_new(),
@@ -505,6 +502,70 @@ impl AppRuntime {
         if self.save_all() {
             self.open_world(meta, false);
         }
+    }
+
+    fn refresh_worlds(&mut self) {
+        self.worlds = list_worlds(&self.app_root);
+        self.ui_state.deleted_worlds = list_deleted(&self.app_root);
+        self.ui_state.show_deleted &= !self.ui_state.deleted_worlds.is_empty();
+    }
+
+    /// Changes a world's name or mode. The terrain itself never changes.
+    fn edit_world(&mut self, id: &str, name: &str, mode: WorldMode) {
+        let active = self.active_meta.id == id;
+        let found = if active { Some(self.active_meta.clone()) } else { self.worlds.iter().find(|w| w.id == id).cloned() };
+        let Some(mut meta) = found else { return };
+        // City worlds have their own terrain, so nothing turns into or out of one.
+        let new_mode = if meta.mode.city() || mode.city() { meta.mode } else { mode };
+        let reload = active && new_mode != meta.mode;
+        if reload && !self.save_all() {
+            return;
+        }
+        meta.name = clean_world_name(name, &meta.name);
+        meta.mode = new_mode;
+        if let Err(err) = save_world_meta(&self.app_root, &meta) {
+            log::error!("Could not save world {id}: {err}");
+            self.ui_state.show_toast("바꾼 내용을 저장하지 못했어. 저장 공간을 확인해 줘.");
+            return;
+        }
+        if reload {
+            self.open_world(meta, false);
+            self.screen = ScreenState::WorldSelect;
+            self.sync_cursor_grab();
+        } else if active {
+            self.active_meta = meta;
+        }
+        self.refresh_worlds();
+        self.ui_state.show_toast("월드를 바꿨어.");
+    }
+
+    /// Moves a world to the trash. If it is the open one, another world is opened first.
+    fn delete_world(&mut self, id: &str) {
+        if self.active_meta.id == id {
+            if !self.save_all() {
+                return;
+            }
+            let next = self.worlds.iter().find(|w| w.id != id).cloned().unwrap_or_else(|| {
+                WorldMeta { id: format!("world-{}", now_secs()), name: "새 월드".into(), seed: derive_seed(""), ..first_world() }
+            });
+            if let Err(err) = save_world_meta(&self.app_root, &next) {
+                log::error!("Could not save world {}: {err}", next.id);
+                self.ui_state.show_toast("다른 월드를 열지 못해서 지우지 않았어.");
+                return;
+            }
+            // Opening the next world stops every thread that still writes to this one.
+            self.open_world(next, false);
+            self.screen = ScreenState::WorldSelect;
+            self.sync_cursor_grab();
+        }
+        match delete_world(&self.app_root, id) {
+            Ok(_) => self.ui_state.show_toast("월드를 휴지통으로 옮겼어. 되살릴 수 있어."),
+            Err(err) => {
+                log::error!("Could not delete world {id}: {err}");
+                self.ui_state.show_toast("월드를 지우지 못했어. 다른 프로그램이 폴더를 쓰고 있을 수 있어.");
+            }
+        }
+        self.refresh_worlds();
     }
 
     /// Loads `meta` and resets everything that belonged to the previous world.
@@ -1022,7 +1083,10 @@ impl AppRuntime {
                 self.clock.set_ticks(2600.0);
                 self.entities.daylight = world_daylight_from_ticks(self.clock.ticks());
                 self.camera = CameraView::ThirdPersonBack;
-                self.hotbar.armor = item::IRON_ARMOR;
+                for id in [item::IRON_HELMET, item::IRON_ARMOR, item::IRON_LEGGINGS, item::IRON_BOOTS] {
+                    self.hotbar.equip(WorldMode::Creative, id);
+                }
+                self.hotbar.equip(WorldMode::Creative, item::GLIDER);
                 self.hotbar.pick(item::IRON_SWORD);
                 if sub_frame == 0 {
                     // Face the open valley so the camera has room behind the player.
@@ -1425,6 +1489,70 @@ impl AppRuntime {
                     "60_mesa.png", "61_dunes.png", "62_icebergs.png", "63_forest_floor.png", "64_autumn.png", "65_cherry.png",
                     "66_cliff_close.png", "67_meadow_close.png"][i]
             }
+            67 => {
+                // The bag with a full set of armor, wings and spare pieces.
+                self.hide_hud = false;
+                self.clock.set_ticks(3000.0);
+                self.active_meta.mode = WorldMode::Survival;
+                self.hotbar = HotbarState::empty();
+                for (id, n) in [(item::DIAMOND_SWORD, 1), (item::IRON_PICKAXE, 1), (item::BOW, 1), (item::ARROW, 48), (item::APPLE, 7), (block_id::TORCH, 32),
+                    (block_id::OAK_PLANKS, 64), (item::IRON_INGOT, 14), (item::FEATHER, 9), (item::FLEECE, 6), (item::DIAMOND, 3), (item::COPPER_INGOT, 5),
+                    (item::IRON_HELMET, 1), (item::DIAMOND_ARMOR, 1), (item::IRON_LEGGINGS, 1), (item::DIAMOND_BOOTS, 1), (item::GLIDER, 1),
+                    (item::IRON_ARMOR, 1), (item::IRON_BOOTS, 1)]
+                {
+                    self.hotbar.collect(ItemStack::new(id, n));
+                }
+                for id in [item::IRON_HELMET, item::DIAMOND_ARMOR, item::IRON_LEGGINGS, item::DIAMOND_BOOTS, item::GLIDER] {
+                    self.hotbar.equip(WorldMode::Survival, id);
+                }
+                self.ui_state.show_recipes = false;
+                self.screen = ScreenState::Inventory;
+                "68_equipment.png"
+            }
+            68..=70 => {
+                // Editing, deleting and restoring worlds.
+                self.screen = ScreenState::WorldSelect;
+                let sample = |id: &str, name: &str, mode, hours: u64| WorldMeta {
+                    id: id.into(), name: name.into(), mode, last_played_secs: now_secs() - hours * 3600, ..first_world()
+                };
+                self.worlds = vec![self.active_meta.clone(), sample("a", "바닷가 오두막", WorldMode::Survival, 5), sample("b", "하늘 성 짓기", WorldMode::Creative, 60)];
+                self.ui_state.deleted_worlds = vec![sample("c", "연습용 월드", WorldMode::Creative, 200)];
+                self.ui_state.show_deleted = step == 70;
+                self.ui_state.world_dialog = match step {
+                    68 => Some(WorldDialog::Edit { id: "a".into(), name: "바닷가 오두막".into(), mode: WorldMode::Creative }),
+                    69 => Some(WorldDialog::Delete { id: "a".into() }),
+                    _ => None,
+                };
+                ["69_world_edit.png", "70_world_delete.png", "71_world_trash.png"][step - 68]
+            }
+            71 => {
+                // Gliding on spread wings, seen from behind.
+                self.screen = ScreenState::Playing;
+                self.camera = CameraView::ThirdPersonBack;
+                self.movement.mode = MovementMode::Flying;
+                if sub_frame == 0 {
+                    self.player_pos.y += 14.0;
+                }
+                self.pitch = -0.3;
+                self.gliding = true;
+                "72_wings_gliding.png"
+            }
+            72..=82 => {
+                // Villages from above, each kind of building from its street, then a home inside.
+                if self.verify.as_ref().unwrap().teleport_start.is_none() {
+                    self.screen = ScreenState::Playing;
+                    self.gliding = false;
+                    self.camera = CameraView::FirstPerson;
+                    self.hide_hud = true;
+                    self.clock.set_ticks(3600.0);
+                    self.view_village(step - 72);
+                    self.verify.as_mut().unwrap().teleport_start = Some(Instant::now());
+                    return None;
+                }
+                if wait_for_teleport(&mut self.verify, &self.streamer) { return None; }
+                ["73_village_above.png", "74_village_above_far.png", "75_cottage.png", "76_l_hall.png", "77_blacksmith.png",
+                    "78_market_hall.png", "79_farm.png", "80_barn.png", "81_belltower.png", "82_windmill.png", "83_home_inside.png"][step - 72]
+            }
             _ => {
                 self.verify.as_mut().unwrap().done = true;
                 return None;
@@ -1441,6 +1569,73 @@ impl AppRuntime {
             v.teleport_start = None;
             Some(name.to_string())
         }
+    }
+
+    /// Looks at a village from above, or at one kind of building (verification only).
+    fn view_village(&mut self, i: usize) {
+        use koa_voxel::world::structures::{cached_village_plan, procedural_village_centers_near, VillageBuildingKind::*};
+        let gen = self.world.generator().clone();
+        self.active_meta.mode = WorldMode::Creative;
+        self.movement.mode = MovementMode::Flying;
+        self.movement.vertical_velocity = 0.0;
+        let mut plans: Vec<_> = self.world.structures().map(|m| m.village_plans.clone()).unwrap_or_default();
+        for c in procedural_village_centers_near(&gen, IVec3::new(0, 80, 0), 1600).into_iter().take(9) {
+            let _ = self.world.get_block(c.x, c.y, c.z, true);
+            if let Some(p) = cached_village_plan(&gen, c) {
+                plans.push((*p).clone());
+            }
+        }
+        if i == 0 {
+            for p in &plans {
+                log::info!("verify: village at {:?} with {} buildings, {} road tiles", p.center, p.buildings.len(), p.roads.len());
+            }
+        }
+        let (eye, target) = if i < 2 {
+            let Some(p) = plans.iter().max_by_key(|p| (p.buildings.len(), if i == 0 { p.roads.len() } else { p.grades.len() })) else { return };
+            let c = DVec3::new(f64::from(p.center.x), f64::from(p.center.y), f64::from(p.center.z));
+            (c + DVec3::new(-38.0, 40.0, 34.0), c)
+        } else {
+            let kind = [Cottage, LHall, Blacksmith, MarketHall, FarmPlot, BarnStable, Belltower, Windmill, Cottage][i - 2];
+            // A different village for each kind shows the regional materials too.
+            let skip = i * 2 % plans.len().max(1);
+            plans.rotate_left(skip);
+            let Some(b) = plans.iter().flat_map(|p| &p.buildings).find(|b| b.kind == kind) else {
+                log::warn!("verify: no {kind:?}");
+                return;
+            };
+            let c = DVec3::new(f64::from(b.anchor.x) + 0.5, f64::from(b.anchor.y) + f64::from(b.wall_h) * 0.5, f64::from(b.anchor.z) + 0.5);
+            let (fx, fz) = match b.rot & 3 { 0 => (0.0, 1.0), 1 => (-1.0, 0.0), 2 => (0.0, -1.0), _ => (1.0, 0.0) };
+            if i == 10 {
+                let inside = f64::from(b.half_d) - 1.2;
+                let floor = f64::from(b.anchor.y) + 1.0;
+                let eye = DVec3::new(c.x + fx * inside, floor + 1.75, c.z + fz * inside);
+                self.aim_from(eye, DVec3::new(c.x - fx * 2.0, floor + 1.0, c.z - fz * 2.0));
+                return;
+            }
+            // The clearest of several spots in front: far from every other house of the village.
+            let far = 10.0 + f64::from(b.wall_h) * 0.7;
+            let eye = (-3..=3).map(|k| {
+                let a = f64::from(k) * 0.28;
+                let (ax, az) = (fx * a.cos() - fz * a.sin(), fz * a.cos() + fx * a.sin());
+                c + DVec3::new(ax * far, 3.0 + f64::from(b.wall_h) * 0.45, az * far)
+            }).max_by_key(|e| {
+                plans.iter().flat_map(|p| &p.buildings).filter(|o| o.anchor != b.anchor)
+                    .map(|o| (0..3).map(|s| {
+                        let q = *e + (c - *e) * (f64::from(s) * 0.25);
+                        ((q.x - f64::from(o.anchor.x)).abs() - f64::from(o.half_w)).max((q.z - f64::from(o.anchor.z)).abs() - f64::from(o.half_d)) as i64
+                    }).min().unwrap_or(0))
+                    .min().unwrap_or(0).min(6)
+            }).unwrap_or(c);
+            (eye, c)
+        };
+        self.aim_from(eye, target);
+    }
+
+    fn aim_from(&mut self, eye: DVec3, target: DVec3) {
+        let d = target - eye;
+        self.player_pos = eye;
+        self.yaw = d.z.atan2(d.x);
+        self.pitch = (d.y / (d.x * d.x + d.z * d.z).sqrt().max(1.0)).atan();
     }
 
     /// Moves the camera to a viewpoint of the `i`th kind of scenery (verification only).
@@ -1811,6 +2006,8 @@ impl AppRuntime {
         if self.input.pressed_keys.contains(&KeyCode::Escape) {
             if self.ui_state.rebinding_action.is_some() {
                 self.ui_state.rebinding_action = None;
+            } else if self.ui_state.world_dialog.take().is_some() {
+                // Esc only closes the question about a world.
             } else {
                 self.screen = match self.screen {
                     ScreenState::Title => ScreenState::Title,
@@ -2111,9 +2308,13 @@ impl AppRuntime {
                         } else if self.homestead.effects.has(Effect::Feather) {
                             self.movement.vertical_velocity = self.movement.vertical_velocity.max(-7.0);
                         }
-                        // Glider: hold jump while falling to sail forward slowly.
-                        let can_glide = (!survival || self.hotbar.count(item::GLIDER) > 0)
-                            && self.hotbar.can_use(mode, item::GLIDER);
+                        // Wings: hold jump while falling to sail forward slowly.
+                        let can_glide = self.hotbar.can_glide();
+                        if !can_glide && self.movement.vertical_velocity < -6.0 && self.hotbar.count(item::GLIDER) > 0
+                            && self.input.action_pressed(&self.controls, Action::MoveUp)
+                        {
+                            self.ui_state.show_toast("날개를 등에 달아야 활공할 수 있어. 가방에서 입어 줘.");
+                        }
                         let boosted = self.play.boost > 0.0;
                         self.gliding = can_glide && up_held && !self.movement.grounded
                             && (self.movement.vertical_velocity < -1.0 || boosted);
@@ -2661,7 +2862,7 @@ impl AppRuntime {
         let target_hud_ref = target_entity_hud_owned
             .as_ref()
             .map(|(n, hp, max)| (n.as_str(), *hp, *max));
-        let worn_armor = self.hotbar.armor;
+        let guard = self.guard();
         let market_village = self.trader_village();
         let city_view = self.viewed_city();
         let storage_view = if self.screen == ScreenState::Storage { self.open_storage_index() } else { None };
@@ -2695,7 +2896,7 @@ impl AppRuntime {
                         mode: self.active_meta.mode, homestead: &self.homestead, stamina: self.stamina,
                         dawn: self.dawn, prompt: self.interact_prompt.as_deref(),
                         mining: self.mining_fraction, stations: self.stations,
-                        armor: worn_armor,
+                        guard,
                         compass: compass_hud,
                         spyglass: self.spyglass_time > 0.0,
                         bow_charge: self.bow_charge,
@@ -2947,7 +3148,7 @@ impl AppRuntime {
                     .duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
                 let meta = WorldMeta {
                     id: format!("world-{}", created.as_nanos()),
-                    name: if name.trim().is_empty() { "새 월드".into() } else { name.trim().to_string() },
+                    name: clean_world_name(&name, "새 월드"),
                     seed: s,
                     preset,
                     mode,
@@ -3049,12 +3250,36 @@ impl AppRuntime {
                     }
                 }
             }
-            UiCommand::UnequipArmor => {
-                if self.hotbar.unequip_armor(self.active_meta.mode) {
+            UiCommand::Equip(id) => self.wear(id),
+            UiCommand::Unequip(slot) => {
+                if self.hotbar.unequip(self.active_meta.mode, slot) {
                     self.audio.play_ui_click();
                 } else {
-                    self.ui_state.show_toast("가방에 갑옷을 넣을 자리가 없어.");
+                    self.ui_state.show_toast("가방에 벗은 장비를 넣을 자리가 없어.");
                 }
+            }
+            UiCommand::EditWorld { id, name, mode } => self.edit_world(&id, &name, mode),
+            UiCommand::DeleteWorld(id) => self.delete_world(&id),
+            UiCommand::RestoreWorld(id) => {
+                match restore_world(&self.app_root, &id) {
+                    Ok(_) => self.ui_state.show_toast("월드를 되살렸어."),
+                    Err(err) => {
+                        log::error!("Could not restore world {id}: {err}");
+                        self.ui_state.show_toast("월드를 되살리지 못했어. 저장 폴더를 확인해 줘.");
+                    }
+                }
+                self.refresh_worlds();
+            }
+            UiCommand::PurgeWorld(id) => {
+                // Thousands of region files: remove them off the main thread.
+                self.ui_state.deleted_worlds.retain(|w| w.id != id);
+                let root = self.app_root.clone();
+                std::thread::spawn(move || {
+                    if let Err(err) = purge_world(&root, &id) {
+                        log::error!("Could not remove world {id}: {err}");
+                    }
+                });
+                self.ui_state.show_toast("월드를 완전히 지웠어.");
             }
         }
 
@@ -4227,7 +4452,11 @@ impl AppRuntime {
             sneaking: self.movement.sneaking,
             held: held_color,
             held_is_block: items::placeable_block(held).is_some(),
-            armor: self.hotbar.armor_tint(),
+            armor: [EquipSlot::Head, EquipSlot::Chest, EquipSlot::Legs, EquipSlot::Feet].map(|s| {
+                items::definition(self.hotbar.worn(s), &self.blocks).filter(|d| d.id != items::EMPTY)
+                    .map(|d| d.color.map(|c| (f32::from(c) / 255.0).powf(2.2) * 0.9))
+            }),
+            wings: self.hotbar.can_glide().then_some(if self.gliding { 1.0 } else { 0.0 }),
         };
         emit_player_avatar(&pose, &mut self.entity_verts, &mut self.entity_indices);
     }
@@ -4731,19 +4960,8 @@ impl AppRuntime {
                 }
                 true
             }
-            id if items::is_armor(id) => {
-                if self.hotbar.equip_armor(mode, id) {
-                    self.hand_swing = 0.24;
-                    self.audio.play(AudioCue::Parry);
-                    self.ui_state.show_toast(format!("🛡 {}을 입었어. 받는 피해 -{:.0}%",
-                        items::definition(id, &self.blocks).map_or("갑옷", |d| d.label),
-                        self.hotbar.protection() * 100.0));
-                    self.unlock(Challenge::Armored);
-                } else if self.hotbar.armor == id {
-                    self.ui_state.show_toast("이미 입고 있어. 인벤토리에서 벗을 수 있어.");
-                } else {
-                    self.ui_state.show_toast("가방에 벗은 갑옷을 넣을 자리가 없어.");
-                }
+            id if items::equip_slot(id).is_some() => {
+                self.wear(id);
                 true
             }
             item::BUILDER_WAND => {
@@ -4961,11 +5179,36 @@ impl AppRuntime {
         self.unlock(Challenge::Inscriber);
     }
 
+    /// Puts on one item from the bag.
+    fn wear(&mut self, id: items::ItemId) {
+        let Some(slot) = items::equip_slot(id) else { return };
+        let label = items::definition(id, &self.blocks).map_or("장비", |d| d.label);
+        if self.hotbar.equip(self.active_meta.mode, id) {
+            self.hand_swing = 0.24;
+            self.audio.play(AudioCue::Parry);
+            if slot == EquipSlot::Back {
+                self.ui_state.show_toast(format!("{label} 장착! 떨어질 때 Space를 누르고 있으면 활공해."));
+            } else {
+                self.ui_state.show_toast(format!("🛡 {label} 장착! 받는 피해 -{:.0}%", self.guard() * 100.0));
+                self.unlock(Challenge::Armored);
+            }
+        } else if self.hotbar.worn(slot) == id {
+            self.ui_state.show_toast("이미 입고 있어. 가방을 열면 벗을 수 있어.");
+        } else {
+            self.ui_state.show_toast("가방에 벗은 장비를 넣을 자리가 없어.");
+        }
+    }
+
+    /// Fraction of damage kept off by worn armor and its guard rune.
+    fn guard(&self) -> f32 {
+        let chest = self.hotbar.worn(EquipSlot::Chest);
+        let rune = if chest == items::EMPTY { 0 } else { self.homestead.rune_rank(chest, Rune::Guard) };
+        (self.hotbar.protection() + 0.08 * f32::from(rune)).min(items::MAX_PROTECTION)
+    }
+
     /// Damage multiplier from armor, the guard rune and stoneskin.
     fn damage_scale(&self) -> f32 {
-        let guard = 0.08 * f32::from(self.homestead.rune_rank(self.hotbar.armor, Rune::Guard));
-        let armor = (self.hotbar.protection() + if self.hotbar.armor != items::EMPTY { guard } else { 0.0 }).min(0.85);
-        (1.0 - armor) * if self.homestead.effects.has(Effect::Stoneskin) { 0.6 } else { 1.0 }
+        (1.0 - self.guard()) * if self.homestead.effects.has(Effect::Stoneskin) { 0.6 } else { 1.0 }
     }
 
     fn gain_experience(&mut self, points: u32) {
@@ -5504,6 +5747,19 @@ fn open_world_instance(
         dimension, world, streamer, pos, yaw, pitch, movement, hotbar, clock, weather, journal,
         entities, homestead, dropped_items, gamerules, custom_spawn,
     )
+}
+
+/// The world made when there is none to open.
+fn first_world() -> WorldMeta {
+    WorldMeta {
+        id: "adventure-v1".into(),
+        name: "코아의 모험 월드".into(),
+        seed: 424242,
+        preset: TerrainPreset::Grand,
+        mode: WorldMode::Survival,
+        cities: CityRule::None,
+        last_played_secs: now_secs(),
+    }
 }
 
 fn now_secs() -> u64 {

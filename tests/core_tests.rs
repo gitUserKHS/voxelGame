@@ -6,7 +6,7 @@ use koa_voxel::game::entities::{EntityKind, EntityManager};
 use koa_voxel::game::gates::{gateway_destination, Gate, GateResonance, CHARGE_SECONDS};
 use koa_voxel::game::drops::DroppedItems;
 use koa_voxel::game::homestead::{Homestead, OFFERS};
-use koa_voxel::game::items::{self, item, Inventory, ItemStack, WorldMode, RECIPES};
+use koa_voxel::game::items::{self, item, EquipSlot, Inventory, ItemStack, WorldMode, RECIPES};
 use koa_voxel::game::player::{
     has_ground_support, move_player_in_world_with_sneak, move_player_with_collisions, player_overlaps_block, CollisionCell, HotbarState, MovementMode,
     PlayerCollisionConfig, PlayerMovementState,
@@ -1305,20 +1305,85 @@ fn armor_equips_from_the_bag_and_reduces_damage() {
     let mut bag = Inventory::empty();
     bag.collect(ItemStack::new(item::IRON_ARMOR, 1));
     bag.collect(ItemStack::new(item::DIAMOND_ARMOR, 1));
-    assert!(bag.equip_armor(WorldMode::Survival, item::IRON_ARMOR));
+    assert!(bag.equip(WorldMode::Survival, item::IRON_ARMOR));
     assert_eq!(bag.count(item::IRON_ARMOR), 0);
     assert!((bag.protection() - 0.40).abs() < 1e-6);
     // Swapping returns the old piece to the bag.
-    assert!(bag.equip_armor(WorldMode::Survival, item::DIAMOND_ARMOR));
+    assert!(bag.equip(WorldMode::Survival, item::DIAMOND_ARMOR));
     assert_eq!(bag.count(item::IRON_ARMOR), 1);
-    assert_eq!(bag.armor, item::DIAMOND_ARMOR);
-    assert!(!bag.equip_armor(WorldMode::Survival, item::SWORD));
+    assert_eq!(bag.worn(EquipSlot::Chest), item::DIAMOND_ARMOR);
+    assert!(!bag.equip(WorldMode::Survival, item::SWORD));
     // Death drops include worn armor.
     let dropped = bag.clone().take_contents();
     assert!(dropped.iter().any(|s| s.item == item::DIAMOND_ARMOR));
-    assert!(bag.unequip_armor(WorldMode::Survival));
+    assert!(bag.unequip(WorldMode::Survival, EquipSlot::Chest));
     assert_eq!(bag.count(item::DIAMOND_ARMOR), 1);
     assert_eq!(bag.protection(), 0.0);
+}
+
+#[test]
+fn wings_glide_only_when_worn_and_every_piece_survives_a_save() {
+    // Neither owning wings nor playing in creative is enough.
+    let mut bag = Inventory::default();
+    assert!(!bag.can_glide());
+    bag.collect(ItemStack::new(item::GLIDER, 1));
+    assert!(!bag.can_glide());
+    let set = [item::DIAMOND_HELMET, item::DIAMOND_ARMOR, item::DIAMOND_LEGGINGS, item::DIAMOND_BOOTS, item::GLIDER];
+    for id in &set[..4] {
+        bag.collect(ItemStack::new(*id, 1));
+    }
+    for id in set {
+        assert!(bag.equip(WorldMode::Survival, id));
+        assert_eq!(bag.count(id), 0);
+    }
+    assert!(bag.can_glide());
+    assert!((bag.protection() - 0.80).abs() < 1e-6);
+    let mut loaded: Inventory = toml::from_str(&toml::to_string_pretty(&bag).unwrap()).unwrap();
+    loaded.sanitize(WorldMode::Survival);
+    assert_eq!(EquipSlot::ALL.map(|s| loaded.worn(s)), set);
+    // A save from before the other slots keeps its chest armor.
+    let mut old: Inventory = toml::from_str("slots = [0,0,0,0,0,0,0,0,0]\nselected = 0\narmor = 284\n").unwrap();
+    old.sanitize(WorldMode::Survival);
+    assert_eq!(old.worn(EquipSlot::Chest), item::IRON_ARMOR);
+    assert!(!old.can_glide());
+    // Falling in battle drops all of it.
+    let dropped = loaded.take_contents();
+    assert!(set.iter().all(|id| dropped.iter().any(|s| s.item == *id)));
+    assert!(!loaded.can_glide());
+}
+
+#[test]
+fn deleted_worlds_can_be_restored_and_never_leave_their_folder() {
+    use koa_voxel::app::world_catalog::*;
+    let root = std::env::temp_dir().join(format!("koa-worlds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let meta = |id: &str, name: &str| WorldMeta {
+        id: id.into(), name: name.into(), seed: 7, preset: TerrainPreset::Grand, mode: WorldMode::Survival,
+        cities: WorldMeta::cities_for(WorldMode::Survival), last_played_secs: 1,
+    };
+    save_world_meta(&root, &meta("a", "첫째")).unwrap();
+    save_world_meta(&root, &meta("b", "둘째")).unwrap();
+    std::fs::write(worlds_root(&root).join("a/keep.txt"), "x").unwrap();
+    assert_eq!(delete_world(&root, "a").unwrap(), "a");
+    assert_eq!(list_worlds(&root).iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["둘째"]);
+    assert_eq!(list_deleted(&root)[0].name, "첫째");
+    // A new world took the id meanwhile, so the restored one gets another.
+    save_world_meta(&root, &meta("a", "셋째")).unwrap();
+    assert_eq!(restore_world(&root, "a").unwrap(), "a-2");
+    assert!(worlds_root(&root).join("a-2/keep.txt").exists());
+    assert_eq!(list_worlds(&root).len(), 3);
+    for bad in ["", ".", "..", "../worlds", "a/b", "C:\\", "missing"] {
+        assert!(delete_world(&root, bad).is_err(), "{bad:?}");
+        assert!(purge_world(&root, bad).is_err(), "{bad:?}");
+    }
+    delete_world(&root, "b").unwrap();
+    purge_world(&root, "b").unwrap();
+    assert!(list_deleted(&root).is_empty());
+    assert_eq!(list_worlds(&root).len(), 2);
+    assert_eq!(clean_world_name("  나의 집\n ", "x"), "나의 집");
+    assert_eq!(clean_world_name("   ", "그대로"), "그대로");
+    assert_eq!(clean_world_name(&"가".repeat(80), "x").chars().count(), WORLD_NAME_LIMIT);
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -1842,6 +1907,58 @@ fn village_houses_have_two_high_doors() {
     assert!(doors >= houses, "each cottage has a two-high door ({doors} doors, {houses} houses)");
 }
 
+/// Villages stand on level land with enough houses, and every house meets its street at the door.
+#[test]
+fn villages_are_whole_level_and_furnished() {
+    use koa_voxel::world::structures::VillageBuildingKind as K;
+    for (seed, preset) in [(2026u64, TerrainPreset::Balanced), (7, TerrainPreset::Balanced), (424242, TerrainPreset::Grand), (5, TerrainPreset::Islands)] {
+        let gen = TerrainGenerator::new(seed, preset);
+        let starter = StructureManifest::generate(seed, preset, DimensionId::Overworld, (0, 0)).village_plans.remove(0);
+        assert!(starter.buildings.len() >= 7, "seed {seed}: starter village has {} buildings", starter.buildings.len());
+        let centers = procedural_village_centers_near(&gen, IVec3::new(0, 80, 0), 1600);
+        assert!(centers.len() >= 3, "seed {seed}: {} villages", centers.len());
+        let plans: Vec<_> = centers.iter().take(6).map(|c| generate_village_plan(&gen, c.x, c.z, seed, false)).collect();
+        assert!(plans.iter().filter(|p| p.buildings.len() >= 6).count() * 6 >= plans.len() * 5, "seed {seed}: villages with few houses");
+        for plan in plans.iter().chain([&starter]) {
+            let streets: FxHashMap<_, _> = plan.roads.iter().map(|r| ((r.x, r.z), r.y)).collect();
+            for g in &plan.grades {
+                assert!((g.from - g.to).abs() <= 16, "seed {seed}: cut of {} at {},{}", g.from - g.to, g.x, g.z);
+            }
+            for b in plan.buildings.iter().filter(|b| b.kind != K::TownCenter) {
+                let (fx, fz) = match b.rot & 3 { 0 => (0, 1), 1 => (-1, 0), 2 => (0, -1), _ => (1, 0) };
+                let front = if b.kind == K::Windmill { 8 } else { b.half_d + 2 };
+                let door = (b.anchor.x + fx * front, b.anchor.z + fz * front);
+                assert_eq!(streets.get(&door), Some(&b.anchor.y), "seed {seed}: {:?} at {:?}", b.kind, b.anchor);
+            }
+        }
+    }
+    // Homes are rooms with a bed, light and windows, not filled boxes.
+    let manifest = StructureManifest::generate(424242, TerrainPreset::Balanced, DimensionId::Overworld, (0, 0));
+    let world = World::new_with_dimension(424242, TerrainPreset::Balanced, DimensionId::Overworld, None, Some(Arc::new(manifest)), None);
+    let plan = world.structures().unwrap().village_plans[0].clone();
+    let mut homes = 0;
+    for b in plan.buildings.iter().filter(|b| b.kind == K::Cottage) {
+        homes += 1;
+        let (mut air, mut beds, mut glass, mut lamps) = (0, 0, 0, 0);
+        let r = b.half_w.max(b.half_d);
+        for y in 1..=b.wall_h + 2 {
+            for z in -r..=r {
+                for x in -r..=r {
+                    match world.get_block(b.anchor.x + x, b.anchor.y + y, b.anchor.z + z, true) {
+                        block_id::AIR => air += 1,
+                        block_id::BEDROLL => beds += 1,
+                        block_id::CLEAR_GLASS => glass += 1,
+                        block_id::AMBER_LANTERN => lamps += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(air > 60 && beds == 1 && glass >= 6 && lamps >= 1, "home at {:?}: {air} air, {beds} beds, {glass} panes, {lamps} lamps", b.anchor);
+    }
+    assert!(homes > 0);
+}
+
 /// A grounded player walks up slabs and stairs, but not up whole blocks, and stands on half height.
 #[test]
 fn half_blocks_are_climbed_by_walking() {
@@ -1906,7 +2023,7 @@ fn interface_symbols_have_glyphs() {
     koa_voxel::render::ui::configure_korean_fonts(&ctx);
     let _ = ctx.run(egui::RawInput::default(), |_| {});
     let sources = [
-        include_str!("../src/render/ui.rs"), include_str!("../src/render/hud.rs"), include_str!("../src/main.rs"),
+        include_str!("../src/render/ui.rs"), include_str!("../src/render/hud.rs"), include_str!("../src/render/bag.rs"), include_str!("../src/main.rs"),
         include_str!("../src/play.rs"), include_str!("../src/game/quests.rs"), include_str!("../src/game/city.rs"),
         include_str!("../src/game/alchemy.rs"), include_str!("../src/game/economy.rs"), include_str!("../src/game/commands.rs"),
         include_str!("../src/game/items.rs"), include_str!("../src/game/weather.rs"),
