@@ -99,7 +99,7 @@ fn fs_entity(in: EntityOut) -> FragmentOut {
     let direct = (albedo / PI) * sun_col * ndl * csm_vis * smoothstep(-0.02, 0.12, sun_dir.y);
     let moon_ndl = max(dot(n, moon_dir), 0.0);
     let night_w = clamp(1.0 - smoothstep(0.08, 0.42, daylight), 0.0, 1.0);
-    let moon = (albedo / PI) * vec3<f32>(0.18, 0.25, 0.42) * moon_ndl * night_w;
+    let moon = (albedo / PI) * mix(vec3<f32>(0.18, 0.25, 0.42), vec3<f32>(0.52, 0.09, 0.07), max(atmo.lighting.x, 0.0)) * moon_ndl * night_w;
 
     let hemi = 0.5 + 0.5 * n.y;
     let sky_amb = mix(horizon_col * 0.55, sky_col * 0.85, hemi);

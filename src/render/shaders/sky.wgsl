@@ -48,6 +48,28 @@ fn hash12(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * p3.z);
 }
 
+/// Round stars scattered on the sky sphere: one candidate per cell of a direction-space grid.
+fn star_layer(dir: vec3<f32>, grid: f32, share: f32, radius: f32, time: f32) -> vec3<f32> {
+    let cell = floor(dir * grid);
+    let key = vec2<f32>(cell.x * 1.7 + cell.y * 31.3, cell.z * 2.3 - cell.y * 17.9);
+    let pick = hash12(key + vec2<f32>(4.7, 9.1));
+    if pick > share {
+        return vec3<f32>(0.0);
+    }
+    let jitter = vec3<f32>(hash12(key), hash12(key + vec2<f32>(19.7, 3.3)), hash12(key + vec2<f32>(5.9, 41.2)));
+    let center = normalize((cell + 0.15 + 0.7 * jitter) / grid);
+    // A star whose place on the sphere falls into another cell would be cut off at the border.
+    let inside = fract(center * grid);
+    if any(floor(center * grid) != cell) || any(inside < vec3<f32>(0.08)) || any(inside > vec3<f32>(0.92)) {
+        return vec3<f32>(0.0);
+    }
+    let d = length(dir - center) / radius;
+    let bright = mix(0.25, 1.0, pow(pick / share, 3.0));
+    let twinkle = 0.82 + 0.18 * sin(time * (1.3 + jitter.x * 2.7) + jitter.y * 40.0);
+    let tint = mix(vec3<f32>(0.70, 0.82, 1.0), vec3<f32>(1.0, 0.86, 0.66), jitter.z);
+    return tint * exp(-d * d) * bright * twinkle;
+}
+
 fn value_noise2(p: vec2<f32>) -> f32 {
     let i = floor(p);
     var f = fract(p);
@@ -67,6 +89,19 @@ fn mie_phase(cos_theta: f32, g: f32) -> f32 {
     let g2 = g * g;
     let d = max(0.045, 1.0 + g2 - 2.0 * g * cos_theta);
     return (1.0 - g2) / (d * sqrt(d));
+}
+
+/// Haze seen when looking down past the last loaded land. It is the colour distant terrain fades to
+/// in `voxel.wgsl` and `water.wgsl`, so the edge of the world never shows against the sky.
+fn haze_below_horizon(ray: vec3<f32>, sun_dir: vec3<f32>, day: f32) -> vec3<f32> {
+    let twilight = smoothstep(-0.22, 0.08, sun_dir.y) * (1.0 - smoothstep(0.15, 0.50, sun_dir.y));
+    let overcast = clamp(atmo.weather.x * 0.58 + atmo.weather.y * 0.42, 0.0, 1.0);
+    let night = mix(vec3<f32>(0.032, 0.045, 0.088), vec3<f32>(0.115, 0.020, 0.022), clamp(atmo.lighting.x, 0.0, 1.0));
+    var haze = mix(night, frame.sky_horizon_and_exposure.rgb, day);
+    let sun_dot = max(dot(ray, sun_dir), 0.0);
+    haze += vec3<f32>(1.0, 0.34, 0.14) * twilight * exp(-abs(ray.y) * 6.0) * (0.14 + pow(sun_dot, 3.5) * 0.42);
+    haze = mix(haze, vec3<f32>(0.24, 0.30, 0.38) * mix(0.28, 0.96, day), overcast * 0.46);
+    return haze + frame.sun_color_and_intensity.rgb * frame.sun_color_and_intensity.w * pow(sun_dot, 8.0) * 0.12 * day;
 }
 
 struct SkyFragOut {
@@ -101,8 +136,9 @@ fn fs_sky(in: SkyOut) -> SkyFragOut {
     let upward = clamp(elevation, 0.0, 1.0);
     let horizon_band = exp(-abs(elevation) * 6.0);
 
-    let night_horizon = vec3<f32>(0.032, 0.045, 0.088);
-    let night_zenith = vec3<f32>(0.005, 0.009, 0.028);
+    let red_moon = clamp(atmo.lighting.x, 0.0, 1.0);
+    let night_horizon = mix(vec3<f32>(0.032, 0.045, 0.088), vec3<f32>(0.115, 0.020, 0.022), red_moon);
+    let night_zenith = mix(vec3<f32>(0.005, 0.009, 0.028), vec3<f32>(0.026, 0.005, 0.014), red_moon);
     let day_horizon = frame.sky_horizon_and_exposure.rgb;
     let day_zenith = frame.sky_zenith_and_fog.rgb;
 
@@ -145,18 +181,13 @@ fn fs_sky(in: SkyOut) -> SkyFragOut {
     let moon_vis = night * smoothstep(-0.02, 0.12, moon_dir.y);
     let moon_disk = smoothstep(0.99925, 0.99978, moon_dot) * moon_vis;
     let moon_glow = pow(moon_dot, 72.0) * moon_vis;
-    sky += vec3<f32>(0.68, 0.78, 1.0) * (moon_disk * 2.2 + moon_glow * 0.16) * weather_trans;
+    let moon_tint = mix(vec3<f32>(0.68, 0.78, 1.0), vec3<f32>(1.0, 0.16, 0.10), red_moon);
+    sky += moon_tint * (moon_disk * 2.2 + moon_glow * mix(0.16, 0.42, red_moon)) * weather_trans;
 
     // World-space twinkling starfield + soft Milky Way band
     if night > 0.005 && ray_dir.y > 0.01 {
-        let star_a = atan2(ray_dir.z, ray_dir.x) * 110.0;
-        let star_b = ray_dir.y * 165.0;
-        let cell = floor(vec2<f32>(star_a, star_b));
-        let seed = hash12(cell);
-        let twinkle = mix(0.68, 1.22, hash12(cell + vec2<f32>(floor(time * 0.9), 3.1)));
-        let star_mask = smoothstep(0.991, 1.0, seed) * smoothstep(0.03, 0.40, ray_dir.y) * night * weather_trans;
-        let star_tint = mix(vec3<f32>(0.76, 0.84, 1.0), vec3<f32>(1.0, 0.90, 0.74), hash12(cell + vec2<f32>(7.0, 13.0)));
-        sky += star_tint * star_mask * twinkle * 1.15;
+        let star_fade = smoothstep(0.03, 0.30, ray_dir.y) * night * weather_trans;
+        sky += (star_layer(ray_dir, 34.0, 0.24, 0.0021, time) * 3.4 + star_layer(ray_dir, 88.0, 0.17, 0.0011, time) * 1.5) * star_fade;
 
         // Smooth organic Milky Way diagonal ribbon in world space (zero blocky hash cells!)
         let mw_coord = dot(ray_dir, normalize(vec3<f32>(0.55, 0.62, -0.56)));
@@ -190,9 +221,9 @@ fn fs_sky(in: SkyOut) -> SkyFragOut {
 
     // Below horizon blend (underground camera sees deep dark earth instead of sky glare)
     if elevation < 0.0 {
-        let ground_fade = smoothstep(-0.02, -0.32, elevation);
+        let ground_fade = 1.0 - smoothstep(-0.06, 0.0, elevation);
         let underground_mask = 1.0 - smoothstep(42.0, 56.0, frame.cam_pos_and_day.y);
-        let earth_col = mix(vec3<f32>(0.025, 0.035, 0.065), day_horizon * 0.62, day);
+        let earth_col = haze_below_horizon(ray_dir, sun_dir, day);
         sky = mix(sky, mix(earth_col, vec3<f32>(0.010, 0.012, 0.018), underground_mask), ground_fade);
     }
 

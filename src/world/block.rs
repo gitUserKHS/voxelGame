@@ -146,7 +146,112 @@ pub mod block_id {
     pub const HERB_CAULDRON: BlockId = 132;
     pub const INSCRIPTION_TABLE: BlockId = 133;
     pub const BOOKSHELF: BlockId = 134;
-    pub const BLOCK_COUNT: usize = 135;
+    // Metropolis facades, streets and lifts (135..=145)
+    pub const GLASS_DARK: BlockId = 135;
+    pub const GLASS_BRONZE: BlockId = 136;
+    pub const GLASS_TEAL: BlockId = 137;
+    pub const HOME_WINDOW: BlockId = 138;
+    pub const PANEL_WHITE: BlockId = 139;
+    pub const PANEL_DARK: BlockId = 140;
+    pub const NEON_CYAN: BlockId = 141;
+    pub const NEON_AMBER: BlockId = 142;
+    pub const ROAD_LINE_X: BlockId = 143;
+    pub const ROAD_LINE_Z: BlockId = 144;
+    pub const LIFT: BlockId = 145;
+    // Adventure and building staples (146..=161)
+    pub const TORCH: BlockId = 146;
+    pub const FENCE: BlockId = 147;
+    pub const DUSK_ALTAR: BlockId = 148;
+    pub const DUSK_CORE: BlockId = 149;
+    /// First of twelve painted blocks.
+    pub const PAINT: BlockId = 150;
+    /// First of the slab and stair states: six per material, see `shape_of`.
+    pub const SHAPED: BlockId = 162;
+    /// First id after the slabs and stairs.
+    pub const SHAPED_END: BlockId = 210;
+    // Natural rock and ground (210..216)
+    pub const PALE_ROCK: BlockId = 210;
+    pub const MOSSY_ROCK: BlockId = 211;
+    pub const SLATE: BlockId = 212;
+    pub const SNOWY_GRASS: BlockId = 213;
+    pub const FOREST_FLOOR: BlockId = 214;
+    pub const RED_SAND: BlockId = 215;
+    pub const GLACIER_ICE: BlockId = 216;
+    pub const BLOCK_COUNT: usize = 217;
+}
+
+pub const PAINT_COUNT: usize = 12;
+/// Linear-ish display colors of the painted blocks, in block order.
+pub const PAINTS: [(&str, &str, &str, [u8; 3]); PAINT_COUNT] = [
+    ("white_paint", "하얀 색블록", "White Block", [236, 238, 240]),
+    ("gray_paint", "회색 색블록", "Gray Block", [138, 144, 152]),
+    ("black_paint", "검은 색블록", "Black Block", [34, 36, 42]),
+    ("red_paint", "빨간 색블록", "Red Block", [206, 54, 50]),
+    ("orange_paint", "주황 색블록", "Orange Block", [238, 126, 40]),
+    ("yellow_paint", "노란 색블록", "Yellow Block", [246, 204, 62]),
+    ("lime_paint", "연두 색블록", "Lime Block", [142, 206, 66]),
+    ("green_paint", "초록 색블록", "Green Block", [50, 134, 76]),
+    ("cyan_paint", "청록 색블록", "Cyan Block", [48, 178, 190]),
+    ("blue_paint", "파란 색블록", "Blue Block", [54, 98, 206]),
+    ("purple_paint", "보라 색블록", "Purple Block", [136, 78, 196]),
+    ("pink_paint", "분홍 색블록", "Pink Block", [240, 142, 184]),
+];
+
+/// Materials that come as slabs and stairs.
+pub const SHAPE_MATERIALS: [(BlockId, &str, &str, &str, &str, &str, &str); 8] = [
+    (block_id::OAK_PLANKS, "plank_slab", "판자 반블록", "Plank Slab", "plank_stairs", "판자 계단", "Plank Stairs"),
+    (block_id::COBBLESTONE, "cobble_slab", "조약돌 반블록", "Cobble Slab", "cobble_stairs", "조약돌 계단", "Cobble Stairs"),
+    (block_id::BRICKS, "brick_slab", "벽돌 반블록", "Brick Slab", "brick_stairs", "벽돌 계단", "Brick Stairs"),
+    (block_id::LIMESTONE, "limestone_slab", "석회암 반블록", "Limestone Slab", "limestone_stairs", "석회암 계단", "Limestone Stairs"),
+    (block_id::CONCRETE, "concrete_slab", "콘크리트 반블록", "Concrete Slab", "concrete_stairs", "콘크리트 계단", "Concrete Stairs"),
+    (block_id::SANDSTONE, "sandstone_slab", "사암 반블록", "Sandstone Slab", "sandstone_stairs", "사암 계단", "Sandstone Stairs"),
+    (block_id::MOSS_BRICK, "moss_slab", "이끼벽돌 반블록", "Moss Brick Slab", "moss_stairs", "이끼벽돌 계단", "Moss Brick Stairs"),
+    (block_id::DEEPSLATE, "deepslate_slab", "심층암 반블록", "Deepslate Slab", "deepslate_stairs", "심층암 계단", "Deepslate Stairs"),
+];
+
+/// Form of a slab or stair block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    LowSlab,
+    HighSlab,
+    /// Stairs that climb toward +X, -X, +Z or -Z.
+    Stairs(u8),
+}
+
+/// Material index and form of a slab or stair state.
+#[inline]
+pub const fn shape_of(id: BlockId) -> Option<(usize, Shape)> {
+    if id < block_id::SHAPED || id >= block_id::SHAPED_END {
+        return None;
+    }
+    let n = id - block_id::SHAPED;
+    let form = n % 6;
+    Some((
+        (n / 6) as usize,
+        match form {
+            0 => Shape::LowSlab,
+            1 => Shape::HighSlab,
+            _ => Shape::Stairs(form as u8 - 2),
+        },
+    ))
+}
+
+/// Whether the half-block cell (each axis 0 or 1) of a collidable block is solid.
+#[inline]
+pub const fn half_solid(id: BlockId, hx: i32, hy: i32, hz: i32) -> bool {
+    match shape_of(id) {
+        None => true,
+        Some((_, Shape::LowSlab)) => hy == 0,
+        Some((_, Shape::HighSlab)) => hy == 1,
+        Some((_, Shape::Stairs(dir))) => {
+            hy == 0 || match dir {
+                0 => hx == 1,
+                1 => hx == 0,
+                2 => hz == 1,
+                _ => hz == 0,
+            }
+        }
+    }
 }
 
 pub mod tex_layer {
@@ -221,7 +326,35 @@ pub mod tex_layer {
     pub const INSCRIBE_TOP: u16 = 128;
     pub const INSCRIBE_SIDE: u16 = 129;
     pub const BOOKSHELF: u16 = 130;
-    pub const TEXTURE_LAYER_COUNT: u32 = 131;
+    pub const GLASS_DARK: u16 = 131;
+    pub const GLASS_BRONZE: u16 = 132;
+    pub const GLASS_TEAL: u16 = 133;
+    pub const HOME_WINDOW: u16 = 134;
+    pub const PANEL_WHITE: u16 = 135;
+    pub const PANEL_DARK: u16 = 136;
+    pub const NEON_CYAN: u16 = 137;
+    pub const NEON_AMBER: u16 = 138;
+    pub const ROAD_LINE_X: u16 = 139;
+    pub const ROAD_LINE_Z: u16 = 140;
+    pub const LIFT: u16 = 141;
+    pub const TORCH_FLAME: u16 = 142;
+    pub const ALTAR_TOP: u16 = 143;
+    pub const ALTAR_SIDE: u16 = 144;
+    pub const DUSK_CORE: u16 = 145;
+    pub const PAINT: u16 = 146;
+    pub const PALE_ROCK: u16 = 158;
+    pub const MOSSY_ROCK: u16 = 159;
+    pub const SLATE: u16 = 160;
+    pub const SNOWY_GRASS_SIDE: u16 = 161;
+    pub const FOREST_FLOOR_TOP: u16 = 162;
+    pub const FOREST_FLOOR_SIDE: u16 = 163;
+    pub const RED_SAND: u16 = 164;
+    pub const GLACIER_ICE: u16 = 165;
+    pub const PALE_ROCK_TOP: u16 = 166;
+    pub const TERRACOTTA_RED_TOP: u16 = 167;
+    pub const TERRACOTTA_OCHRE_TOP: u16 = 168;
+    pub const TERRACOTTA_CREAM_TOP: u16 = 169;
+    pub const TEXTURE_LAYER_COUNT: u32 = 170;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,7 +438,15 @@ pub const fn is_flora(id: BlockId) -> bool {
 /// Blocks drawn as small boxes instead of full cubes (doors, ladders, circuit parts).
 #[inline]
 pub const fn is_shaped(id: BlockId) -> bool {
-    id >= block_id::DOOR_CLOSED && id <= block_id::PLATE_ON
+    (id >= block_id::DOOR_CLOSED && id <= block_id::PLATE_ON)
+        || (id >= block_id::LIFT && id <= block_id::FENCE)
+        || shape_of(id).is_some()
+}
+
+/// Shaft blocks the player climbs: ladders by hand, lifts at speed.
+#[inline]
+pub const fn is_climbable(id: BlockId) -> bool {
+    id == block_id::LADDER || id == block_id::LIFT
 }
 
 /// Parts of a resonance circuit: they carry, emit or react to a signal.
@@ -336,7 +477,11 @@ pub const fn base_state(id: BlockId) -> BlockId {
         block_id::WIRE_ON => block_id::WIRE_OFF,
         block_id::PLATE_ON => block_id::PLATE_OFF,
         block_id::LAMP_ON => block_id::LAMP_OFF,
-        other => other,
+        other => match shape_of(other) {
+            Some((_, Shape::HighSlab)) => other - 1,
+            Some((_, Shape::Stairs(dir))) => other - dir as BlockId,
+            _ => other,
+        },
     }
 }
 
@@ -372,7 +517,7 @@ pub const fn needs_support(id: BlockId) -> bool {
         || id == block_id::CACTUS
         || matches!(
             id,
-            block_id::LEVER_OFF | block_id::LEVER_ON | block_id::WIRE_OFF | block_id::WIRE_ON | block_id::PLATE_OFF | block_id::PLATE_ON
+            block_id::LEVER_OFF | block_id::LEVER_ON | block_id::WIRE_OFF | block_id::WIRE_ON | block_id::PLATE_OFF | block_id::PLATE_ON | block_id::TORCH
         )
 }
 
@@ -383,7 +528,8 @@ pub fn has_valid_ground_support(id: BlockId, below: BlockId) -> bool {
         | block_id::WIRE_OFF
         | block_id::WIRE_ON
         | block_id::PLATE_OFF
-        | block_id::PLATE_ON => {
+        | block_id::PLATE_ON
+        | block_id::TORCH => {
             below != block_id::AIR && !is_flora(below) && !is_shaped(below) && !is_fluid(below) && !is_bucket(below)
         }
         block_id::SUNGRAIN_SEEDLING..=block_id::SUNGRAIN_RIPE => below == block_id::GARDEN_SOIL,
@@ -401,6 +547,7 @@ pub fn has_valid_ground_support(id: BlockId, below: BlockId) -> bool {
                 | block_id::MOSS_BLOCK
                 | block_id::MUD
                 | block_id::DREAM_SAND
+                | block_id::FOREST_FLOOR
         ),
         block_id::REED => matches!(
             below,
@@ -418,6 +565,7 @@ pub fn has_valid_ground_support(id: BlockId, below: BlockId) -> bool {
                 | block_id::TERRACOTTA_RED
                 | block_id::TERRACOTTA_OCHRE
                 | block_id::TERRACOTTA_CREAM
+                | block_id::RED_SAND
                 | block_id::DIRT
                 | block_id::DREAM_SAND
         ),
@@ -428,6 +576,8 @@ pub fn has_valid_ground_support(id: BlockId, below: BlockId) -> bool {
                 | block_id::MOSS_BLOCK
                 | block_id::MUD
                 | block_id::STONE
+                | block_id::FOREST_FLOOR
+                | block_id::MOSSY_ROCK
                 | block_id::DEEPSLATE
                 | block_id::LOG
                 | block_id::PINE_LOG
@@ -450,7 +600,7 @@ pub fn has_valid_ground_support(id: BlockId, below: BlockId) -> bool {
         ),
         block_id::CACTUS => matches!(
             below,
-            block_id::SAND | block_id::DREAM_SAND | block_id::CACTUS
+            block_id::SAND | block_id::RED_SAND | block_id::DREAM_SAND | block_id::CACTUS
         ),
         _ => true,
     }
@@ -1607,9 +1757,9 @@ impl BlockRegistry {
             specular: 0.22,
             emission: 0.0,
             light_level: 0,
-            top_layer: TERRACOTTA_RED,
+            top_layer: TERRACOTTA_RED_TOP,
             side_layer: TERRACOTTA_RED,
-            bottom_layer: TERRACOTTA_RED,
+            bottom_layer: TERRACOTTA_RED_TOP,
             swatch_rgb: [176, 86, 62],
         });
         push(BlockDefinition {
@@ -1629,9 +1779,9 @@ impl BlockRegistry {
             specular: 0.22,
             emission: 0.0,
             light_level: 0,
-            top_layer: TERRACOTTA_OCHRE,
+            top_layer: TERRACOTTA_OCHRE_TOP,
             side_layer: TERRACOTTA_OCHRE,
-            bottom_layer: TERRACOTTA_OCHRE,
+            bottom_layer: TERRACOTTA_OCHRE_TOP,
             swatch_rgb: [204, 134, 78],
         });
         push(BlockDefinition {
@@ -1651,9 +1801,9 @@ impl BlockRegistry {
             specular: 0.24,
             emission: 0.0,
             light_level: 0,
-            top_layer: TERRACOTTA_CREAM,
+            top_layer: TERRACOTTA_CREAM_TOP,
             side_layer: TERRACOTTA_CREAM,
-            bottom_layer: TERRACOTTA_CREAM,
+            bottom_layer: TERRACOTTA_CREAM_TOP,
             swatch_rgb: [226, 198, 166],
         });
         push(BlockDefinition {
@@ -2305,6 +2455,75 @@ impl BlockRegistry {
             swatch_rgb: [140, 90, 60],
             ..plank
         });
+        // Metropolis facades, streets and lifts.
+        let base = blocks[COBBLESTONE as usize].clone();
+        let solid = |id: BlockId, name: &'static str, ko: &'static str, en: &'static str, layer: u16, rgb: [u8; 3],
+                     rough: f32, metal: f32, emission: f32, light: u8| BlockDefinition {
+            id, name, display_ko: ko, display_en: en, category: BlockCategory::Building,
+            top_layer: layer, side_layer: layer, bottom_layer: layer, swatch_rgb: rgb,
+            roughness: rough, metallic: metal, specular: 0.6, emission, light_level: light,
+            ..base.clone()
+        };
+        blocks.push(solid(block_id::GLASS_DARK, "dark_glass_wall", "검은 유리벽", "Dark Glass Wall", tex_layer::GLASS_DARK, [40, 48, 62], 0.08, 0.7, 0.0, 0));
+        blocks.push(solid(block_id::GLASS_BRONZE, "bronze_glass_wall", "청동빛 유리벽", "Bronze Glass Wall", tex_layer::GLASS_BRONZE, [158, 112, 70], 0.08, 0.7, 0.0, 0));
+        blocks.push(solid(block_id::GLASS_TEAL, "teal_glass_wall", "비취 유리벽", "Teal Glass Wall", tex_layer::GLASS_TEAL, [70, 158, 150], 0.08, 0.7, 0.0, 0));
+        blocks.push(solid(block_id::HOME_WINDOW, "home_window", "아파트 창문", "Apartment Window", tex_layer::HOME_WINDOW, [150, 178, 196], 0.15, 0.3, 0.0, 0));
+        blocks.push(solid(block_id::PANEL_WHITE, "white_panel", "흰 외장 패널", "White Panel", tex_layer::PANEL_WHITE, [226, 230, 234], 0.35, 0.2, 0.0, 0));
+        blocks.push(solid(block_id::PANEL_DARK, "dark_panel", "검은 외장 패널", "Dark Panel", tex_layer::PANEL_DARK, [58, 62, 72], 0.4, 0.5, 0.0, 0));
+        blocks.push(solid(block_id::NEON_CYAN, "cyan_neon", "푸른 네온", "Cyan Neon", tex_layer::NEON_CYAN, [70, 224, 255], 0.3, 0.0, 5.0, 9));
+        blocks.push(solid(block_id::NEON_AMBER, "amber_neon", "금빛 네온", "Amber Neon", tex_layer::NEON_AMBER, [255, 186, 74], 0.3, 0.0, 5.0, 9));
+        for (id, name, layer) in [(block_id::ROAD_LINE_X, "road_line_x", tex_layer::ROAD_LINE_X), (block_id::ROAD_LINE_Z, "road_line_z", tex_layer::ROAD_LINE_Z)] {
+            blocks.push(BlockDefinition {
+                side_layer: tex_layer::ASPHALT, bottom_layer: tex_layer::ASPHALT,
+                ..solid(id, name, if id == block_id::ROAD_LINE_X { "가로 차선" } else { "세로 차선" }, "Road Line", layer, [84, 86, 90], 0.9, 0.0, 0.0, 0)
+            });
+        }
+        let part = |id: BlockId, name: &'static str, ko: &'static str, en: &'static str, layer: u16, rgb: [u8; 3],
+                    collidable: bool, emission: f32, light: u8| BlockDefinition {
+            solid: collidable, opaque: false, collidable, category: BlockCategory::Decorative,
+            ..solid(id, name, ko, en, layer, rgb, 0.6, 0.0, emission, light)
+        };
+        blocks.push(part(block_id::LIFT, "lift", "고속 승강로", "Lift Shaft", tex_layer::LIFT, [90, 214, 240], false, 2.0, 7));
+        blocks.push(part(block_id::TORCH, "torch", "횃불", "Torch", tex_layer::TORCH_FLAME, [255, 184, 78], false, 6.0, 14));
+        blocks.push(part(block_id::FENCE, "fence", "나무 울타리", "Wooden Fence", OAK_PLANKS as u16, [166, 122, 74], true, 0.0, 0));
+        blocks.push(BlockDefinition {
+            top_layer: tex_layer::ALTAR_TOP, category: BlockCategory::Decorative,
+            ..solid(block_id::DUSK_ALTAR, "dusk_altar", "어스름 제단", "Dusk Altar", tex_layer::ALTAR_SIDE, [98, 52, 142], 0.4, 0.2, 3.0, 9)
+        });
+        blocks.push(BlockDefinition {
+            category: BlockCategory::Decorative,
+            ..solid(block_id::DUSK_CORE, "dusk_core", "어스름 핵", "Dusk Core", tex_layer::DUSK_CORE, [150, 60, 190], 0.3, 0.1, 4.0, 5)
+        });
+        for (i, (name, ko, en, rgb)) in PAINTS.into_iter().enumerate() {
+            blocks.push(solid(block_id::PAINT + i as BlockId, name, ko, en, tex_layer::PAINT + i as u16, rgb, 0.6, 0.0, 0.0, 0));
+        }
+        for (material, slab, slab_ko, slab_en, stairs, stairs_ko, stairs_en) in SHAPE_MATERIALS {
+            for form in 0..6u16 {
+                let (name, ko, en) = if form < 2 { (slab, slab_ko, slab_en) } else { (stairs, stairs_ko, stairs_en) };
+                let like = blocks[material as usize].clone();
+                blocks.push(BlockDefinition {
+                    id: blocks.len() as BlockId, name, display_ko: ko, display_en: en,
+                    category: BlockCategory::Building, opaque: false, ..like
+                });
+            }
+        }
+        let ground = |like: BlockId, id: BlockId, name: &'static str, ko: &'static str, en: &'static str,
+                      layers: [u16; 3], rgb: [u8; 3]| BlockDefinition {
+            id, name, display_ko: ko, display_en: en, category: BlockCategory::Nature,
+            top_layer: layers[0], side_layer: layers[1], bottom_layer: layers[2], swatch_rgb: rgb,
+            ..blocks[like as usize].clone()
+        };
+        let natural = [
+            ground(STONE, block_id::PALE_ROCK, "pale_rock", "흰 암반", "Pale Rock", [tex_layer::PALE_ROCK_TOP, tex_layer::PALE_ROCK, tex_layer::PALE_ROCK_TOP], [206, 200, 186]),
+            ground(STONE, block_id::MOSSY_ROCK, "mossy_rock", "이끼 바위", "Mossy Rock", [tex_layer::MOSSY_ROCK; 3], [112, 128, 96]),
+            ground(STONE, block_id::SLATE, "slate", "점판암", "Slate", [tex_layer::SLATE; 3], [92, 100, 114]),
+            ground(GRASS, block_id::SNOWY_GRASS, "snowy_grass", "눈 덮인 풀", "Snowy Grass", [SNOW as u16, tex_layer::SNOWY_GRASS_SIDE, DIRT as u16], [232, 240, 248]),
+            ground(DIRT, block_id::FOREST_FLOOR, "forest_floor", "숲 바닥", "Forest Floor", [tex_layer::FOREST_FLOOR_TOP, tex_layer::FOREST_FLOOR_SIDE, DIRT as u16], [118, 88, 54]),
+            ground(SAND, block_id::RED_SAND, "red_sand", "붉은 모래", "Red Sand", [tex_layer::RED_SAND; 3], [202, 116, 66]),
+            ground(DEEPSLATE, block_id::GLACIER_ICE, "glacier_ice", "빙하 얼음", "Glacier Ice", [tex_layer::GLACIER_ICE; 3], [146, 200, 232]),
+        ];
+        blocks.extend(natural);
+        debug_assert_eq!(blocks.len(), BLOCK_COUNT);
         Self { blocks }
     }
 

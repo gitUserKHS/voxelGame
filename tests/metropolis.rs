@@ -158,7 +158,7 @@ fn time_batching_and_municipal_protections() {
     assert_eq!(city.exchange, hourly.exchange);
     city.gov.player_mayor = true;
     city.gov.treasury = 500.0;
-    for i in 0..LOT_COUNT {
+    for i in 0..city.lots.len() {
         if city.lots[i].state.kind.corridor() {
             assert!(!city.order_demolition(i));
             assert!(!city.order_build(i, LotKind::Factory, 48));
@@ -178,35 +178,90 @@ fn time_batching_and_municipal_protections() {
 }
 
 #[test]
-fn legacy_firm_and_tenants_follow_relocated_parcels_once() {
-    let mut city = CityState::new([0, 70, 0], 42, 0);
-    city.lots.truncate(CORE_LOTS);
-    city.firms.truncate(1);
-    city.firms[0].lot = 0;
-    city.firms[0].kind = FirmKind::Retail;
-    city.firms[0].player_shares = 80;
-    city.lots[0].state = LotState::new(LotKind::Shop, 2, 12);
-    city.lots[1].state = LotState::new(LotKind::Housing, 2, 14);
-    city.residents.truncate(1);
-    city.residents[0].employer = Some(0);
-    city.residents[0].home = 1;
-    let mut data = toml::Value::try_from(city).unwrap();
-    data.as_table_mut().unwrap().remove("freight");
-    for lot in data["lots"].as_array_mut().unwrap() {
-        lot.as_table_mut().unwrap().remove("reserved_until");
+fn metropolis_layout_is_consistent_and_complete() {
+    use koa_voxel::world::metro;
+    let center = metro::CENTER;
+    for i in 0..metro::LOT_COUNT {
+        let (col, row) = metro::lot_grid(i);
+        assert_eq!(metro::lot_index(col, row), i);
+        let o = metro::lot_origin(center, i);
+        assert_eq!(metro::lot_at(center, o.x, o.z), Some(i));
+        assert_eq!(metro::lot_at(center, o.x + 15, o.z + 15), Some(i));
+        assert_eq!(metro::lot_at(center, o.x - 1, o.z), None);
     }
-    let mut loaded: CityState = data.try_into().unwrap();
-    loaded.sanitize();
-    assert_eq!(loaded.lots.len(), LOT_COUNT);
-    assert_eq!(loaded.lots[0].state.kind, LotKind::Waterfront);
-    assert_eq!(loaded.lots[1].state.kind, LotKind::Waterfront);
-    let r = &loaded.residents[0];
-    assert_eq!(loaded.lots[r.home as usize].state.style, 14);
-    let job = r.employer.unwrap() as usize;
-    assert_eq!(loaded.lots[job].state.style, 12);
-    assert_eq!(loaded.firms[loaded.firm_at(job).unwrap()].player_shares, 80);
-    let count = loaded.firms.len();
-    loaded.sanitize();
-    assert_eq!(loaded.firms.len(), count);
-    assert_eq!(loaded.freight.orders.len(), 3);
+    for seed in 0..24 {
+        let lots = metro::initial_lots(seed * 77_731);
+        assert_eq!(lots[metro::CITY_HALL_LOT].kind, LotKind::CityHall);
+        for k in [FirmKind::Utility, FirmKind::Retail, FirmKind::Steelworks, FirmKind::CementWorks, FirmKind::Electronics, FirmKind::Services] {
+            assert!(lots.iter().any(|s| FirmKind::for_lot(*s) == Some(k)), "{seed} {k:?}");
+        }
+        assert!(lots.iter().filter(|s| s.kind == LotKind::Vacant).count() >= 5);
+        let tallest = lots.iter().map(|&s| metro::height(s)).max().unwrap();
+        assert!((160..=metro::MAX_BUILDING_HEIGHT).contains(&tallest), "{tallest}");
+        // Nothing sticks out above the height the builder and the streamer rely on.
+        for &lot in lots.iter().step_by(11) {
+            for y in metro::height(lot) + 1..metro::height(lot) + 12 {
+                for x in 1..16 {
+                    for z in 1..16 {
+                        assert_eq!(metro::building_block(lot, x, y, z), AIR, "{lot:?} {x} {y} {z}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn metropolis_world_has_streets_river_bridges_and_skyline() {
+    use koa_voxel::world::metro;
+    use koa_voxel::world::terrain::CityRule;
+    let world = World::new(424242, TerrainPreset::Balanced, None, None).with_cities(CityRule::Metropolis);
+    let c = metro::CENTER;
+    let at = |x: i32, y: i32, z: i32| world.get_block(c.x + x, c.y + y, c.z + z, true);
+    let gen = world.generator();
+    assert_eq!(locate_nearest_structure(gen, None, IVec3::new(900, 80, 0), "city").unwrap().1, c);
+    // Every boulevard crosses the river on a deck a car can drive along.
+    for g in metro::WIDE_GAPS {
+        let x = metro::gap_start(g) - metro::HALF + 1;
+        for z in -150..-60 {
+            assert_eq!(at(x, 0, z), ASPHALT, "gap {g} z {z}");
+            assert_eq!((at(x, 1, z), at(x, 2, z)), (AIR, AIR), "gap {g} z {z}");
+        }
+    }
+    let (mid, half) = metro::river(424242, 20.0);
+    assert!(half > 10.0);
+    assert_eq!(at(20, -5, mid as i32), WATER);
+    assert_eq!(at(20, -4, mid as i32), AIR);
+    // The grand tower tops the skyline and streaming knows about it.
+    let (tx, tz) = metro::Site::GrandTower.center();
+    assert_ne!(at(tx - 1, 200, tz - 1), AIR);
+    let s = SectionCoord::from_world_block(c.x + tx, c.y, c.z + tz);
+    assert!(gen.estimate_column_y_range(s.x, s.z).1 >= c.y + metro::TOP - 1);
+    // City hall matches the blueprint the runtime builder uses.
+    let lots = metro::initial_lots(424242);
+    let hall = metro::lot_origin(c, metro::CITY_HALL_LOT);
+    for y in 0..20 {
+        for z in 0..16 {
+            for x in 0..16 {
+                assert_eq!(world.get_block(hall.x + x, hall.y + y, hall.z + z, true), metro::building_block(lots[metro::CITY_HALL_LOT], x, y, z));
+            }
+        }
+    }
+    // Survival and Creative worlds have no city at all.
+    let plain = World::new(424242, TerrainPreset::Balanced, None, None).with_cities(CityRule::None);
+    assert!(locate_nearest_structure(plain.generator(), None, IVec3::new(0, 80, 0), "city").is_none());
+}
+
+#[test]
+fn metropolis_commuters_find_a_bridge() {
+    use koa_voxel::world::metro;
+    for (start, goal) in [(40.0, -170.0), (-170.0, 90.0)] {
+        for x in [-200.0, -8.0, 120.0] {
+            let (bridge, approach) = metro::crossing_waypoint(x, start, goal).unwrap();
+            assert!(metro::WIDE_GAPS.iter().any(|&g| metro::gap_center(g) == bridge));
+            let (same, exit) = metro::crossing_waypoint(bridge, approach, goal).unwrap();
+            assert_eq!(bridge, same);
+            assert!(metro::crossing_waypoint(same, exit, goal).is_none());
+        }
+    }
 }

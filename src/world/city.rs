@@ -43,10 +43,12 @@ pub enum LotKind {
     Waterfront,
     Avenue,
     Wild,
+    /// Part of a special site of the metropolis (central park, stadium, …).
+    Landmark,
 }
 
 impl LotKind {
-    pub const ALL: [LotKind; 14] = [
+    pub const ALL: [LotKind; 15] = [
         LotKind::Vacant,
         LotKind::Park,
         LotKind::Housing,
@@ -61,6 +63,7 @@ impl LotKind {
         LotKind::Waterfront,
         LotKind::Avenue,
         LotKind::Wild,
+        LotKind::Landmark,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -79,6 +82,7 @@ impl LotKind {
             LotKind::Waterfront => "강변 산책로",
             LotKind::Avenue => "사선 대로",
             LotKind::Wild => "자연 녹지",
+            LotKind::Landmark => "도시 명소",
         }
     }
 
@@ -98,12 +102,13 @@ impl LotKind {
             LotKind::Waterfront => "≈",
             LotKind::Avenue => "↗",
             LotKind::Wild => " ",
+            LotKind::Landmark => "✦",
         }
     }
 
     pub const fn max_level(self) -> u8 {
         match self {
-            LotKind::Vacant | LotKind::Park | LotKind::CityHall | LotKind::Observatory | LotKind::Waterfront | LotKind::Avenue | LotKind::Wild => 1,
+            LotKind::Vacant | LotKind::Park | LotKind::CityHall | LotKind::Observatory | LotKind::Waterfront | LotKind::Avenue | LotKind::Wild | LotKind::Landmark => 1,
             LotKind::Barracks => 3,
             _ => 4,
         }
@@ -115,7 +120,7 @@ impl LotKind {
     }
 
     pub const fn corridor(self) -> bool {
-        matches!(self, Self::Waterfront | Self::Avenue | Self::Wild)
+        matches!(self, Self::Waterfront | Self::Avenue | Self::Wild | Self::Landmark)
     }
 
     pub fn map_color(self) -> [u8; 3] {
@@ -134,6 +139,7 @@ impl LotKind {
             LotKind::Waterfront => [43, 127, 170],
             LotKind::Avenue => [78, 97, 92],
             LotKind::Wild => [43, 66, 51],
+            LotKind::Landmark => [242, 206, 120],
         }
     }
 }
@@ -167,7 +173,7 @@ impl LotState {
             LotKind::TechLab => 4 + 4 * l + 8,
             LotKind::CityHall => 15,
             LotKind::Observatory => 60,
-            LotKind::Waterfront | LotKind::Avenue | LotKind::Wild => return 0,
+            LotKind::Waterfront | LotKind::Avenue | LotKind::Wild | LotKind::Landmark => return 0,
             LotKind::Barracks => 10 + 2 * l,
         }
         .clamp(5, MAX_BUILDING_HEIGHT)
@@ -445,7 +451,7 @@ pub fn building_block(state: LotState, x: i32, y: i32, z: i32) -> BlockId {
     }
     match state.kind {
         Observatory => observatory(x, y, z),
-        Wild | Avenue | Waterfront => block_id::AIR,
+        Wild | Avenue | Waterfront | Landmark => block_id::AIR,
         LotKind::Vacant => {
             let stack = (x, z) == (4, 11) && y <= 2 || (x, z) == (5, 11) && y == 1;
             if stack { block_id::CRATE } else { block_id::AIR }

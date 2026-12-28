@@ -1,5 +1,6 @@
 use crate::world::block::block_id;
 use crate::world::dimension::DimensionId;
+use crate::world::landform::{Pool, Volcano};
 use crate::world::trees::{populate_aether_features, populate_section_features, populate_section_flora};
 use crate::world::types::{
     block_index, BlockId, DVec3, Section, SectionCoord, SectionState, SEA_LEVEL,
@@ -94,17 +95,33 @@ impl Biome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TerrainPreset {
+    /// Classic editions: worlds saved before the grand landforms keep generating with them.
     Balanced,
     Highlands,
     Archipelago,
+    /// Grand editions, used by every new world.
+    Grand,
+    Alps,
+    Islands,
 }
 
 impl TerrainPreset {
+    /// The editions a new world can choose from.
+    pub const CHOICES: [Self; 3] = [Self::Grand, Self::Alps, Self::Islands];
+
+    /// Whether the grand landforms shape this world.
+    pub const fn grand(self) -> bool {
+        matches!(self, Self::Grand | Self::Alps | Self::Islands)
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             TerrainPreset::Balanced => "balanced",
             TerrainPreset::Highlands => "highlands",
             TerrainPreset::Archipelago => "archipelago",
+            TerrainPreset::Grand => "grand",
+            TerrainPreset::Alps => "alps",
+            TerrainPreset::Islands => "islands",
         }
     }
 
@@ -112,15 +129,21 @@ impl TerrainPreset {
         match id {
             "highlands" => TerrainPreset::Highlands,
             "archipelago" => TerrainPreset::Archipelago,
+            "grand" => TerrainPreset::Grand,
+            "alps" => TerrainPreset::Alps,
+            "islands" => TerrainPreset::Islands,
             _ => TerrainPreset::Balanced,
         }
     }
 
     pub fn label_ko(self) -> &'static str {
         match self {
-            TerrainPreset::Balanced => "밸런스 (지구형 기본)",
-            TerrainPreset::Highlands => "웅장한 알프스·협곡",
-            TerrainPreset::Archipelago => "에메랄드 산호 군도",
+            TerrainPreset::Balanced => "클래식 밸런스",
+            TerrainPreset::Highlands => "클래식 고원",
+            TerrainPreset::Archipelago => "클래식 군도",
+            TerrainPreset::Grand => "대자연 (추천)",
+            TerrainPreset::Alps => "설산과 협곡",
+            TerrainPreset::Islands => "산호 바다와 기암섬",
         }
     }
 }
@@ -134,7 +157,7 @@ pub fn hash64(mut x: u64) -> u64 {
 }
 
 #[inline]
-fn unit(x: u64) -> f64 {
+pub(crate) fn unit(x: u64) -> f64 {
     ((hash64(x) >> 11) as f64) * (1.0 / 9007199254740992.0)
 }
 
@@ -144,17 +167,17 @@ fn fade(t: f64) -> f64 {
 }
 
 #[inline]
-fn lerp(a: f64, b: f64, t: f64) -> f64 {
+pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
 #[inline]
-fn clamp01(v: f64) -> f64 {
+pub(crate) fn clamp01(v: f64) -> f64 {
     v.clamp(0.0, 1.0)
 }
 
 #[inline]
-fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
+pub(crate) fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
     let t = clamp01((x - a) / (b - a));
     t * t * (3.0 - 2.0 * t)
 }
@@ -203,6 +226,36 @@ pub struct ColumnSample {
     pub river_distance: f64,
     pub ravine_distance: f64,
     pub overhang_strength: f64,
+    /// Still liquid fills the column up to here: the sea, or a highland lake or crater.
+    pub water_level: i32,
+    /// The liquid above sea level is lava.
+    pub molten: bool,
+    /// Caves stay below this height so nothing drains a lake.
+    pub cave_ceiling: i32,
+    /// Above one half, the bedrock here is banded badlands clay (grand editions).
+    pub red_rock: f64,
+    /// Height of a floating iceberg above the waterline.
+    pub ice: f64,
+    /// 0 on temperate coasts to 1 where the sea carries ice (grand editions).
+    pub chill: f64,
+}
+
+impl Default for ColumnSample {
+    fn default() -> Self {
+        Self {
+            surface: SEA_LEVEL,
+            biome: Biome::Meadow,
+            river_distance: 1.0,
+            ravine_distance: 1.0,
+            overhang_strength: 0.0,
+            water_level: SEA_LEVEL,
+            molten: false,
+            cave_ceiling: WORLD_MAX_Y,
+            red_rock: 0.0,
+            ice: 0.0,
+            chill: 0.0,
+        }
+    }
 }
 
 /// Cached 34x34 column metadata for a single `(sx, sz)` chunk column so all 10 vertical sections
@@ -243,7 +296,23 @@ fn interpolate_column(
         river_distance: blend(a.river_distance, b.river_distance, c.river_distance, d.river_distance),
         ravine_distance: blend(a.ravine_distance, b.ravine_distance, c.ravine_distance, d.ravine_distance),
         overhang_strength: blend(a.overhang_strength, b.overhang_strength, c.overhang_strength, d.overhang_strength),
+        red_rock: blend(a.red_rock, b.red_rock, c.red_rock, d.red_rock),
+        ice: blend(a.ice, b.ice, c.ice, d.ice),
+        chill: blend(a.chill, b.chill, c.chill, d.chill),
+        ..a
     }
+}
+
+/// Which cities terrain generation builds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum CityRule {
+    /// No cities: new Survival and Creative worlds.
+    None,
+    /// The 9×9 district cities of worlds created before City mode, kept as scenery.
+    #[default]
+    Scattered,
+    /// One metropolis at the world's origin: City worlds.
+    Metropolis,
 }
 
 #[derive(Clone)]
@@ -251,7 +320,10 @@ pub struct TerrainGenerator {
     seed: u64,
     preset: TerrainPreset,
     dimension: DimensionId,
+    cities: CityRule,
     col_cache: Arc<RwLock<FxHashMap<(i32, i32), Arc<ColumnChunkData>>>>,
+    pub(crate) lakes: Arc<RwLock<FxHashMap<(i32, i32), Option<Pool>>>>,
+    pub(crate) volcanoes: Arc<RwLock<FxHashMap<(i32, i32), Option<Volcano>>>>,
 }
 
 impl TerrainGenerator {
@@ -264,8 +336,22 @@ impl TerrainGenerator {
             seed,
             preset,
             dimension,
+            cities: CityRule::default(),
             col_cache: Arc::new(RwLock::new(FxHashMap::default())),
+            lakes: Arc::default(),
+            volcanoes: Arc::default(),
         }
+    }
+
+    /// Sets which cities this world has. Call before any column is sampled.
+    pub fn with_cities(mut self, cities: CityRule) -> Self {
+        self.cities = cities;
+        self
+    }
+
+    /// The city rule, if this dimension can hold cities at all.
+    pub fn cities(&self) -> CityRule {
+        if self.dimension == DimensionId::Overworld { self.cities } else { CityRule::None }
     }
 
     pub fn seed(&self) -> u64 {
@@ -370,17 +456,17 @@ impl TerrainGenerator {
         let variant = self.fbm2(wx / 420.0, wz / 420.0, 97, 3);
 
         match self.preset {
-            TerrainPreset::Highlands => {
+            TerrainPreset::Highlands | TerrainPreset::Alps => {
                 continental = (continental + 0.08).clamp(-1.0, 1.0);
                 uplift = (uplift * 1.18 + 0.12).clamp(-1.0, 1.0);
                 erosion = clamp01(erosion * 0.88);
             }
-            TerrainPreset::Archipelago => {
+            TerrainPreset::Archipelago | TerrainPreset::Islands => {
                 continental = (continental * 0.86 - 0.14).clamp(-1.0, 1.0);
                 uplift = (uplift * 0.78 - 0.02).clamp(-1.0, 1.0);
                 erosion = clamp01(0.14 + erosion * 0.86);
             }
-            TerrainPreset::Balanced => {}
+            TerrainPreset::Balanced | TerrainPreset::Grand => {}
         }
 
         let river_field = self.fbm2(
@@ -589,15 +675,30 @@ impl TerrainGenerator {
             river_distance: c.river_distance,
             ravine_distance: ravine_field.abs(),
             overhang_strength,
+            ..ColumnSample::default()
         }
     }
 
     pub fn sample_column(&self, x: i32, z: i32) -> ColumnSample {
         let c = self.sample_climate(x, z);
-        self.column_from_climate(x, z, &c)
+        let mut col = if self.preset.grand() { self.grand_column(x, z, &c) } else { self.column_from_climate(x, z, &c) };
+        if self.cities() == CityRule::Metropolis {
+            // Level the ground for the metropolis and let its river run through the land.
+            let (surface, wild) = crate::world::metro::shape_terrain(self.seed, x, z, col.surface);
+            col.surface = surface.clamp(WORLD_MIN_Y + 2, WORLD_MAX_Y - 12);
+            col.overhang_strength *= wild;
+            if wild < 0.999 {
+                col.ice = 0.0;
+                col.ravine_distance = 1.0;
+            }
+            if wild < 0.45 {
+                col.biome = Biome::Meadow;
+            }
+        }
+        col
     }
 
-    pub(crate) fn generated_column(&self, x: i32, z: i32) -> ColumnSample {
+    pub fn generated_column(&self, x: i32, z: i32) -> ColumnSample {
         let sx = x.div_euclid(SECTION_SIZE_I32);
         let sz = z.div_euclid(SECTION_SIZE_I32);
         if let Some(data) = self.col_cache.read().get(&(sx, sz)) {
@@ -611,13 +712,16 @@ impl TerrainGenerator {
         let tx = x.rem_euclid(4) as f64 * 0.25;
         let tz = z.rem_euclid(4) as f64 * 0.25;
         let a = self.sample_column(x0, z0);
-        if tx == 0.0 && tz == 0.0 {
-            return a;
-        }
-        let b = self.sample_column(x0 + 4, z0);
-        let c = self.sample_column(x0, z0 + 4);
-        let d = self.sample_column(x0 + 4, z0 + 4);
-        interpolate_column(a, b, c, d, tx, tz)
+        let mut col = if tx == 0.0 && tz == 0.0 {
+            a
+        } else {
+            let b = self.sample_column(x0 + 4, z0);
+            let c = self.sample_column(x0, z0 + 4);
+            let d = self.sample_column(x0 + 4, z0 + 4);
+            interpolate_column(a, b, c, d, tx, tz)
+        };
+        self.apply_pools(&mut col, x, z, &self.pools_in(x, z, x, z));
+        col
     }
 
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
@@ -635,6 +739,12 @@ impl TerrainGenerator {
                 self.aether_surface(x, z).unwrap_or(WORLD_MIN_Y)
             }
         }
+    }
+
+    /// Height to stand on: the ground, or the surface of the liquid above it.
+    pub fn dry_height(&self, x: i32, z: i32) -> i32 {
+        let water = if self.dimension == DimensionId::Overworld { self.generated_column(x, z).water_level } else { WORLD_MIN_Y };
+        self.surface_height(x, z).max(water + 1)
     }
 
     fn overhang_noise(&self, x: f64, y: f64, z: f64) -> f64 {
@@ -703,6 +813,7 @@ impl TerrainGenerator {
         let base_wz = oz - 4;
 
         let mut coarse = Vec::with_capacity(CG * CG);
+        let pools = self.pools_in(ox - 1, oz - 1, ox + SECTION_SIZE_I32, oz + SECTION_SIZE_I32);
 
         for gz in 0..CG {
             let wz = base_wz + (gz as i32) * 4;
@@ -733,7 +844,9 @@ impl TerrainGenerator {
                 let i01 = i00 + CG;
                 let i11 = i01 + 1;
 
-                let col = interpolate_column(coarse[i00], coarse[i10], coarse[i01], coarse[i11], tx, tz);
+                let mut col = interpolate_column(coarse[i00], coarse[i10], coarse[i01], coarse[i11], tx, tz);
+                self.apply_pools(&mut col, wx, wz, &pools);
+                max_surf = max_surf.max(col.water_level + col.ice.ceil() as i32);
                 max_surf = max_surf.max(col.surface + (col.overhang_strength * 19.0).ceil() as i32);
                 min_surf = min_surf.min(col.surface);
                 cols.push(col);
@@ -815,6 +928,7 @@ impl TerrainGenerator {
         let mut overhang_grid = [0.0_f64; G * G * G];
         let mut patch_grid = [0.0_f64; G * G * G];
 
+        let grand = self.preset.grand();
         let need_underground = oy <= col_data.max_surf - 5;
         let has_overhangs = col_data.cols.iter().any(|c| c.overhang_strength > 0.06)
             && oy <= col_data.max_surf + 18
@@ -868,7 +982,7 @@ impl TerrainGenerator {
                 let surface = col.surface;
                 let biome = col.biome;
                 let cold_water =
-                    (biome == Biome::SnowyPeaks || biome == Biome::AlpineTaiga) && surface <= SEA_LEVEL + 2;
+                    (biome == Biome::SnowyPeaks || biome == Biome::AlpineTaiga) && !col.molten && (grand && biome == Biome::SnowyPeaks || surface <= SEA_LEVEL + 2);
 
                 let hx0 = col_data.cols[(z + 1) * PAD + x].surface;
                 let hx1 = col_data.cols[(z + 1) * PAD + (x + 2)].surface;
@@ -877,7 +991,8 @@ impl TerrainGenerator {
                 let slope = ((hx1 - hx0).abs().max((hz1 - hz0).abs())) as f64 * 0.5;
 
                 let top_reach = surface + (col.overhang_strength * 19.0).ceil() as i32;
-                if oy > top_reach.max(SEA_LEVEL) {
+                let berg = if col.ice >= 1.0 { col.ice.round() as i32 } else { 0 };
+                if oy > top_reach.max(col.water_level + berg) {
                     continue;
                 }
 
@@ -951,7 +1066,7 @@ impl TerrainGenerator {
 
                         let mut cheese = 0.0;
                         let mut cave = false;
-                        if need_underground && cave_strength > 0.02 {
+                        if need_underground && cave_strength > 0.02 && wy < col.cave_ceiling {
                             cheese = trilerp(
                                 cave_grid[gi000],
                                 cave_grid[gi100],
@@ -987,7 +1102,9 @@ impl TerrainGenerator {
                             let near_surface = near_top || wy >= surface - 3;
                             let steep = slope >= 1.65;
 
-                            if near_surface && (steep || wy > surface + 1) {
+                            if grand && (near_surface || (steep && wy >= surface - 3 - (slope * 2.0) as i32)) {
+                                self.ground_block(&col, slope, near_top, wx, wy, wz)
+                            } else if near_surface && (steep || wy > surface + 1) {
                                 pick_strata_block(self, biome, wx, wy, wz)
                             } else if near_top {
                                 if biome == Biome::SnowyPeaks || wy > 158 {
@@ -1103,12 +1220,14 @@ impl TerrainGenerator {
                                     block_id::DEEPSLATE
                                 } else if biome == Biome::VolcanicCoast && wy > 30 {
                                     block_id::BASALT
-                                } else if biome == Biome::Badlands && wy > 52 {
+                                } else if wy > 52 && (if grand { col.red_rock > 0.5 } else { biome == Biome::Badlands }) {
                                     pick_terracotta_band(self, wx, wy, wz)
                                 } else if stone_patch > 0.48 {
                                     block_id::GRANITE
                                 } else if stone_patch < -0.50 {
-                                    block_id::LIMESTONE
+                                    block_id::PALE_ROCK
+                                } else if grand && stone_patch > 0.36 {
+                                    block_id::SLATE
                                 } else {
                                     block_id::STONE
                                 }
@@ -1128,8 +1247,12 @@ impl TerrainGenerator {
                         } else {
                             block_id::AIR
                         }
-                    } else if wy <= SEA_LEVEL {
-                        if cold_water && wy == SEA_LEVEL {
+                    } else if berg > 0 && wy <= SEA_LEVEL + berg && wy >= SEA_LEVEL - berg * 2 {
+                        if wy == SEA_LEVEL + berg { block_id::SNOW } else { block_id::GLACIER_ICE }
+                    } else if wy <= col.water_level {
+                        if col.molten && wy > SEA_LEVEL {
+                            block_id::LAVA
+                        } else if cold_water && wy == col.water_level {
                             block_id::ICE
                         } else {
                             block_id::WATER
@@ -1382,7 +1505,7 @@ impl TerrainGenerator {
                         } else if d < 2.8 {
                             block_id::CLOUDSTONE
                         } else {
-                            block_id::LIMESTONE
+                            block_id::PALE_ROCK
                         }
                     } else {
                         block_id::AIR
@@ -1403,7 +1526,7 @@ impl TerrainGenerator {
 }
 
 #[inline]
-fn pick_terracotta_band(gen: &TerrainGenerator, wx: i32, wy: i32, wz: i32) -> BlockId {
+pub(crate) fn pick_terracotta_band(gen: &TerrainGenerator, wx: i32, wy: i32, wz: i32) -> BlockId {
     let shift = gen.noise2(wx as f64 / 48.0, wz as f64 / 48.0, 509) * 3.0;
     let band = ((wy as f64 + shift).round() as i32).rem_euclid(11);
     match band {
@@ -1423,7 +1546,7 @@ fn pick_strata_block(gen: &TerrainGenerator, biome: Biome, wx: i32, wy: i32, wz:
         Biome::Desert => block_id::SANDSTONE,
         Biome::SnowyPeaks => {
             if wy > 142 && ((wy + wx / 6) % 7 == 0) {
-                block_id::LIMESTONE
+                block_id::PALE_ROCK
             } else {
                 block_id::STONE
             }
@@ -1431,7 +1554,7 @@ fn pick_strata_block(gen: &TerrainGenerator, biome: Biome, wx: i32, wy: i32, wz:
         _ => {
             let band = ((wy + (wx / 10) + (wz / 12)).rem_euclid(9)) as i32;
             if band < 3 {
-                block_id::LIMESTONE
+                block_id::PALE_ROCK
             } else if band == 4 {
                 block_id::GRANITE
             } else {
@@ -1465,7 +1588,7 @@ pub fn find_scenic_spawn(seed: u64, preset: TerrainPreset) -> ScenicSpawn {
             if col.surface < SEA_LEVEL + 6 || col.surface > SEA_LEVEL + 42 {
                 continue;
             }
-            if matches!(col.biome, Biome::Ocean | Biome::Swamp | Biome::VolcanicCoast) {
+            if matches!(col.biome, Biome::Ocean | Biome::Swamp | Biome::VolcanicCoast) || gen.pool_near(gx, gz, 24) {
                 continue;
             }
             let h_max = gen
@@ -1571,6 +1694,15 @@ pub fn find_scenic_spawn(seed: u64, preset: TerrainPreset) -> ScenicSpawn {
     best
 }
 
+/// Like [`find_dimension_spawn`], but a City world starts on the metropolis plaza.
+pub fn find_world_spawn(seed: u64, preset: TerrainPreset, dim: DimensionId, cities: CityRule) -> ScenicSpawn {
+    if dim == DimensionId::Overworld && cities == CityRule::Metropolis {
+        let ([x, y, z], yaw, pitch) = crate::world::metro::spawn();
+        return ScenicSpawn { position: DVec3::new(x, y, z), yaw, pitch };
+    }
+    find_dimension_spawn(seed, preset, dim)
+}
+
 pub fn find_dimension_spawn(
     seed: u64,
     preset: TerrainPreset,
@@ -1645,7 +1777,7 @@ pub fn locate_nearest_biome(
                 if col.biome == target {
                     return Some(crate::world::types::IVec3::new(
                         wx,
-                        gen.overworld_surface(wx, wz, col).max(SEA_LEVEL + 1),
+                        gen.overworld_surface(wx, wz, col).max(col.water_level + 1),
                         wz,
                     ));
                 }

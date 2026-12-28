@@ -1,6 +1,6 @@
 use crate::world::block::block_id;
 use crate::world::dimension::DimensionId;
-use crate::world::terrain::{hash64, Biome, TerrainGenerator, TerrainPreset};
+use crate::world::terrain::{hash64, Biome, CityRule, TerrainGenerator, TerrainPreset};
 use crate::world::trees::TREE_REACH;
 use crate::world::types::{
     floor_div, BlockId, IVec3, Section, SectionCoord, SEA_LEVEL, SECTION_SIZE_I32, WORLD_MAX_Y, WORLD_MIN_Y,
@@ -640,7 +640,7 @@ pub fn generate_village_plan(
     }
 }
 
-type VillageCacheKey = (u64, TerrainPreset, u64, i32, i32);
+type VillageCacheKey = (u64, TerrainPreset, CityRule, u64, i32, i32);
 static VILLAGE_CACHE: OnceLock<RwLock<FxHashMap<VillageCacheKey, Arc<VillagePlan>>>> = OnceLock::new();
 
 fn get_or_build_village_plan(
@@ -650,7 +650,7 @@ fn get_or_build_village_plan(
     v_seed: u64,
 ) -> Arc<VillagePlan> {
     let cache = VILLAGE_CACHE.get_or_init(|| RwLock::new(FxHashMap::default()));
-    let key = (gen.seed(), gen.preset(), v_seed, cx, cz);
+    let key = (gen.seed(), gen.preset(), gen.cities(), v_seed, cx, cz);
     {
         let r = cache.read();
         if let Some(p) = r.get(&key) {
@@ -670,7 +670,7 @@ pub fn cached_village_plan(gen: &TerrainGenerator, center: IVec3) -> Option<Arc<
     let cache = VILLAGE_CACHE.get()?;
     let r = cache.read();
     r.iter()
-        .find(|(key, plan)| key.0 == gen.seed() && key.1 == gen.preset()
+        .find(|(key, plan)| key.0 == gen.seed() && key.1 == gen.preset() && key.2 == gen.cities()
             && plan.center.x == center.x && plan.center.z == center.z)
         .map(|(_, plan)| Arc::clone(plan))
 }
@@ -739,7 +739,7 @@ impl StructureManifest {
                             if col.surface < SEA_LEVEL + 2 || col.surface > SEA_LEVEL + 42 {
                                 continue;
                             }
-                            if matches!(col.biome, Biome::Ocean | Biome::VolcanicCoast) {
+                            if matches!(col.biome, Biome::Ocean | Biome::VolcanicCoast) || gen.pool_near(vx, vz, GRID_STRUCTURE_RADIUS) {
                                 continue;
                             }
                             let mut h_min = col.surface;
@@ -809,6 +809,7 @@ impl StructureManifest {
                             for (ox, oz) in [(-4, -4), (-4, 4), (4, -4), (4, 4)] {
                                 score += (gen.surface_height(x + ox, z + oz) - y).abs();
                             }
+                            if gen.pool_near(x, z, r) { score += 1000; }
                             if best.is_none_or(|(old_score, _)| score < old_score) {
                                 best = Some((score, IVec3::new(x, y.max(SEA_LEVEL + 2), z)));
                             }
@@ -827,7 +828,7 @@ impl StructureManifest {
                 let mut keep_x = keep_x;
                 let mut keep_z = keep_z;
                 let keep_radius = StructureKind::StoneKeep.max_radius();
-                while placements.iter().any(|st| {
+                while gen.pool_near(keep_x, keep_z, keep_radius) || placements.iter().any(|st| {
                     // The plaza's radius covers all road and building geometry.
                     overlaps_square(keep_x, keep_z, keep_radius, st)
                 }) {
@@ -953,6 +954,16 @@ fn grid_candidate(gen: &TerrainGenerator, rx: i32, rz: i32) -> Option<(i32, i32,
     Some((cx, cz, h))
 }
 
+/// True when a village, tower or other gridded structure may stand within `reach` blocks.
+pub(crate) fn sites_near(gen: &TerrainGenerator, x: i32, z: i32, reach: i32) -> bool {
+    let r = reach + GRID_STRUCTURE_RADIUS;
+    (floor_div(z - r, GRID_CELL)..=floor_div(z + r, GRID_CELL)).any(|rz| {
+        (floor_div(x - r, GRID_CELL)..=floor_div(x + r, GRID_CELL)).any(|rx| {
+            grid_candidate(gen, rx, rz).is_some_and(|(cx, cz, _)| (cx - x).abs() <= r && (cz - z).abs() <= r)
+        })
+    })
+}
+
 // A 384-block cell can put its anchor only 64 blocks from the boundary.
 // Reserve space on both sides so a neighboring village or city cannot cut in.
 fn city_fits(gen: &TerrainGenerator, cx: i32, cz: i32, manifest: Option<&StructureManifest>) -> bool {
@@ -976,6 +987,11 @@ fn city_fits(gen: &TerrainGenerator, cx: i32, cz: i32, manifest: Option<&Structu
 /// Conservative bound for distant meshes. Only columns near a potential
 /// skyline need more than the ordinary vegetation/structure allowance.
 pub(crate) fn skyline_top(gen: &TerrainGenerator, ox: i32, oz: i32) -> i32 {
+    match gen.cities() {
+        CityRule::None => return SEA_LEVEL,
+        CityRule::Metropolis => return crate::world::metro::skyline_top(gen.seed(), ox, oz),
+        CityRule::Scattered => {}
+    }
     let r = crate::world::city::CITY_HALF;
     let mut top = SEA_LEVEL;
     for rz in floor_div(oz-r, GRID_CELL)..=floor_div(oz+SECTION_SIZE_I32+r, GRID_CELL) {
@@ -1000,6 +1016,15 @@ fn generate_cell_structures(
     village_plans: Option<&mut Vec<Arc<VillagePlan>>>,
 ) {
     let (cx, cz, h) = candidate;
+    // Nothing else grows inside or right beside the metropolis or its river.
+    if gen.cities() == CityRule::Metropolis {
+        use crate::world::metro;
+        let (dx, dz) = (cx - metro::CENTER.x, cz - metro::CENTER.z);
+        let (mid, half) = metro::river(gen.seed(), f64::from(dx));
+        if metro::inside_city(metro::CENTER, cx, cz, 130) || (f64::from(dz) - mid).abs() < half + 90.0 {
+            return;
+        }
+    }
     if manifest.is_some_and(|m| m.placements.iter().any(|st| {
         overlaps_square(cx, cz, GRID_STRUCTURE_RADIUS, st)
     })) {
@@ -1023,7 +1048,7 @@ fn generate_cell_structures(
             let roll = ((h >> 16) & 0xff) % 10;
             // About one temperate cell in four grows into a city when the land is flat enough.
             let city_biome = !matches!(col.biome, Biome::Desert | Biome::Badlands | Biome::AlpineTaiga | Biome::SnowyPeaks | Biome::VolcanicCoast);
-            if city_biome && (h >> 52) % 4 == 0 && city_fits(gen, cx, cz, manifest) {
+            if gen.cities() == CityRule::Scattered && city_biome && (h >> 52) % 4 == 0 && city_fits(gen, cx, cz, manifest) {
                 if let Some(street) = crate::world::city::city_site(gen, cx, cz) {
                     placements.push(StructurePlacement {
                         kind: StructureKind::City,
@@ -1203,6 +1228,14 @@ pub fn cities_near(gen: &TerrainGenerator, manifest: Option<&StructureManifest>,
     if gen.dimension() != DimensionId::Overworld || radius_blocks < 0 {
         return Vec::new();
     }
+    if gen.cities() == CityRule::Metropolis {
+        let c = crate::world::metro::CENTER;
+        let (dx, dz) = (i64::from(c.x - pos.x), i64::from(c.z - pos.z));
+        return if dx * dx + dz * dz <= i64::from(radius_blocks).pow(2) { vec![(c, gen.seed())] } else { Vec::new() };
+    }
+    if gen.cities() == CityRule::None {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let mut placements = Vec::new();
     let mut centers = Vec::new();
@@ -1269,6 +1302,14 @@ pub fn locate_nearest_structure(
             _ => None,
         }
     };
+
+    if want_city {
+        match gen.cities() {
+            CityRule::Metropolis => return Some(("City", crate::world::metro::CENTER)),
+            CityRule::None => return None,
+            CityRule::Scattered => {}
+        }
+    }
 
     if let Some(m) = manifest {
         if want_village {
@@ -2020,6 +2061,9 @@ fn build_structure(w: &mut BoxWriter<'_>, st: &StructurePlacement) {
             }
             w.set(0, 5, 0, block_id::GLOW_CRYSTAL);
             w.set(0, 0, -4, block_id::TREASURE_CHEST);
+            // The dusk core keeps calling creatures until someone breaks it.
+            w.set(0, 0, 0, block_id::MOSS_BRICK);
+            w.set(0, 1, 0, block_id::DUSK_CORE);
             if seed % 2 == 0 {
                 w.set(4, 0, 0, block_id::TREASURE_CHEST);
             } else {
@@ -2130,6 +2174,8 @@ impl StructureManifest {
 
 #[derive(Default)]
 pub(crate) struct GridStructures {
+    /// World seed of the metropolis when this section may touch it.
+    metropolis: Option<u64>,
     placements: Vec<StructurePlacement>,
     village_plans: Vec<Arc<VillagePlan>>,
 }
@@ -2139,6 +2185,12 @@ impl GridStructures {
     let ox = coord.x * SECTION_SIZE_I32;
     let oz = coord.z * SECTION_SIZE_I32;
     let mut grid = Self::default();
+    if gen.cities() == CityRule::Metropolis
+        && crate::world::metro::inside_city(crate::world::metro::CENTER, ox + 16, oz + 16, 16 + 2 * TREE_REACH)
+    {
+        grid.metropolis = Some(gen.seed());
+        return grid;
+    }
     if coord.y * SECTION_SIZE_I32 + SECTION_SIZE_I32 <= 24 {
         return grid;
     }
@@ -2172,11 +2224,16 @@ impl GridStructures {
     }
 
     pub(crate) fn reserves_tree(&self, x: i32, y: i32, z: i32) -> bool {
-        placements_reserve_tree(&self.placements, x, y, z)
+        self.metropolis.is_some_and(|seed| crate::world::metro::clears_nature(seed, x, z, TREE_REACH + 1))
+            || placements_reserve_tree(&self.placements, x, y, z)
             || self.village_plans.iter().any(|plan| village_reserves_tree(plan, x, y, z))
     }
 
     pub(crate) fn stamp(&self, section: &mut Section, gen: &TerrainGenerator) {
+    if let Some(seed) = self.metropolis {
+        crate::world::metro::stamp(section, seed);
+        return;
+    }
     let ox = section.coord.x * SECTION_SIZE_I32;
     let oy = section.coord.y * SECTION_SIZE_I32;
     let oz = section.coord.z * SECTION_SIZE_I32;

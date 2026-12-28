@@ -143,9 +143,41 @@ fn emission_of(id: u32) -> f32 {
         case 62u: { return 5.5; } // RiftPortal
         case 63u: { return 5.5; } // AetherPortal
         case 101u: { return 1.4; } // Kiln fire mouth
+        case 114u: { return 0.35; } // LitWindow by day; rooms light up at night below
+        case 115u: { return 3.4; } // NeonSign
+        case 117u: { return 2.2; } // ServerRack
+        case 127u: { return 2.6; } // live resonance wire
+        case 131u: { return 6.0; } // LampOn
+        case 141u, 142u: { return 4.6; } // neon tubes
+        case 145u: { return 2.4; } // LiftShaft
+        case 146u: { return 9.0; } // Torch
+        case 148u: { return 3.6; } // DuskAltar
+        case 149u: { return 5.0; } // DuskCore
         case 72u, 73u, 74u, 75u, 76u, 77u, 78u, 79u, 80u: { return 7.5; } // Lava
         default: { return 0.0; }
     }
+}
+
+/// Lit rooms behind facade glass: whole windows switch on after dusk, each room with its
+/// own lamp color, some staying dark. Purely a function of the world cell.
+fn room_light(id: u32, wp: vec3<f32>, n: vec3<f32>, daylight: f32) -> vec3<f32> {
+    let office = id == 113u || (id >= 135u && id <= 137u);
+    if !(office || id == 114u || id == 138u) {
+        return vec3<f32>(0.0);
+    }
+    let night = 1.0 - smoothstep(0.16, 0.52, daylight);
+    if night <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let inside = wp - n * 0.4;
+    let room = floor(inside / select(vec3<f32>(2.0, 3.0, 2.0), vec3<f32>(3.0, 4.0, 3.0), office));
+    let h = hash12(vec2<f32>(room.x * 3.7 + room.y * 17.3, room.z * 5.1 - room.y * 7.9));
+    let tone = hash12(vec2<f32>(room.z * 2.9 + room.y * 3.1, room.x * 6.3 + 11.0));
+    let share = select(select(0.62, 0.92, id == 114u), 0.44, office);
+    let lit = step(h, share) * night;
+    let warm = mix(vec3<f32>(1.0, 0.62, 0.28), vec3<f32>(1.0, 0.82, 0.54), tone);
+    let color = select(warm, mix(warm, vec3<f32>(0.72, 0.88, 1.0), step(0.66, tone)), office);
+    return color * lit * mix(0.55, 1.65, fract(h * 13.7));
 }
 
 fn is_leaf_or_flora(id: u32) -> bool {
@@ -188,7 +220,7 @@ fn compute_sky_fog_color(view_ray: vec3<f32>, sun_dir: vec3<f32>, day: f32) -> v
     let twilight = smoothstep(-0.22, 0.08, sun_lift) * (1.0 - smoothstep(0.15, 0.50, sun_lift));
     let overcast = clamp(atmo.weather.x * 0.58 + atmo.weather.y * 0.42, 0.0, 1.0);
 
-    let night_horizon = vec3<f32>(0.032, 0.045, 0.088);
+    let night_horizon = mix(vec3<f32>(0.032, 0.045, 0.088), vec3<f32>(0.115, 0.020, 0.022), max(atmo.lighting.x, 0.0));
     let night_zenith = vec3<f32>(0.005, 0.009, 0.028);
     let zenith_blend = pow(upward, 0.44);
     var fog = mix(
@@ -290,10 +322,54 @@ fn vs_main(in: VertexIn) -> VertexOut {
     return out;
 }
 
+/// How a texture layer hides its repetition: 1 = any direction, 2 = sideways only (turf fringes and beds).
+fn variation_of(layer: u32) -> u32 {
+    switch layer {
+        case 1u, 2u, 4u, 6u, 7u, 12u, 13u, 16u, 22u, 37u, 56u, 60u, 70u, 72u, 159u, 162u, 164u, 165u, 166u, 167u, 168u, 169u: { return 1u; }
+        case 15u, 48u, 49u, 50u, 51u, 61u, 73u, 158u, 161u, 163u: { return 2u; }
+        default: { return 0u; }
+    }
+}
+
+/// Darker and lighter beds running level through a whole cliff.
+fn strata_of(id: u32) -> f32 {
+    switch id {
+        case 1u, 16u: { return 0.55; }
+        case 15u, 48u, 49u, 50u, 51u, 212u: { return 0.8; }
+        case 210u: { return 1.0; }
+        default: { return 0.0; }
+    }
+}
+
+/// Meadows, forest floors and canopies drift between sunny, lush and dry hues.
+fn is_living_ground(id: u32) -> bool {
+    return id == 3u || id == 53u || id == 56u || id == 214u || (id >= 84u && id <= 90u);
+}
+
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut {
-    let albedo_sample = textureSample(albedo_tex, block_sampler, in.uv, i32(in.tex_layer));
-    let normal_sample = textureSample(normal_tex, block_sampler, in.uv, i32(in.tex_layer));
+    var albedo_sample = textureSample(albedo_tex, block_sampler, in.uv, i32(in.tex_layer));
+    var normal_sample = textureSample(normal_tex, block_sampler, in.uv, i32(in.tex_layer));
+    // A second copy of natural ground, turned and enlarged in world space, fades in and out so no tile repeats.
+    let flat_t = face_tangent(in.normal_idx);
+    let level = in.normal_idx == 2u || in.normal_idx == 3u;
+    let plane = vec2<f32>(dot(in.world_pos, flat_t), select(-in.world_pos.y, in.world_pos.z, level));
+    let plane_dx = dpdx(plane);
+    let plane_dy = dpdy(plane);
+    let variation = variation_of(in.tex_layer);
+    if variation != 0u {
+        // Any direction: rotate by ~53 degrees and enlarge; sideways: stretch along the horizon only.
+        var m = mat2x2<f32>(0.42, 0.56, -0.56, 0.42);
+        if variation == 2u { m = mat2x2<f32>(0.62, 0.0, 0.0, 1.0); }
+        let uv2 = m * plane + vec2<f32>(0.37, 0.0);
+        let a2 = textureSampleGrad(albedo_tex, block_sampler, uv2, i32(in.tex_layer), m * plane_dx, m * plane_dy);
+        let n2 = textureSampleGrad(normal_tex, block_sampler, uv2, i32(in.tex_layer), m * plane_dx, m * plane_dy);
+        let w2 = smoothstep(0.34, 0.66, value_noise2(plane * 0.61 + vec2<f32>(7.3, 2.9)));
+        albedo_sample = mix(albedo_sample, a2, w2);
+        // Turn the second normal back into the face's own axes.
+        let t2 = (n2.xy * 2.0 - 1.0) * m;
+        normal_sample = mix(normal_sample, vec4<f32>(t2 / max(length(m[0]), 0.001) * 0.5 + 0.5, n2.zw), w2);
+    }
     let orm_sample = textureSample(orm_tex, block_sampler, in.uv, i32(in.tex_layer));
 
     let chunk_fade = clamp(chunk_draw.params.x, 0.0, 1.0);
@@ -304,7 +380,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
     }
 
     // Leaves, flora and shaped homestead parts (door windows, ladder gaps) are alpha-tested.
-    let shaped_cutout = in.block_id >= 121u && in.block_id <= 129u;
+    let shaped_cutout = (in.block_id >= 121u && in.block_id <= 129u) || in.block_id == 145u;
     if (is_leaf_or_flora(in.block_id) || shaped_cutout) && albedo_sample.a < 0.42 {
         discard;
     }
@@ -314,7 +390,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
         geom_n = -geom_n;
     }
     let tang = face_tangent(in.normal_idx);
-    let bitang = normalize(cross(geom_n, tang));
+    // Texture v runs south on level faces and down on walls.
+    let bitang = select(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), level);
     let n_ts = normal_sample.xyz * 2.0 - 1.0;
     let dist = length(frame.cam_pos_and_day.xyz - in.world_pos);
     let normal_fade = 1.0 - smoothstep(52.0, 150.0, dist);
@@ -328,6 +405,19 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
     let micro_w = 1.0 - smoothstep(14.0, 42.0, dist);
     albedo *= mix(0.92, 1.08, macro_n * 0.55 + tri_n * 0.45);
     albedo *= mix(1.0, mix(0.95, 1.05, micro_n), micro_w * 0.65);
+    if is_living_ground(in.block_id) {
+        let region = value_noise2(in.world_pos.xz * 0.011 + vec2<f32>(3.1, 8.7));
+        let patchy = value_noise2(in.world_pos.xz * 0.071 + vec2<f32>(-5.2, 1.4));
+        let hue = clamp(region * 0.68 + patchy * 0.42 - 0.05, 0.0, 1.0);
+        albedo *= mix(vec3<f32>(0.84, 0.98, 0.92), vec3<f32>(1.16, 1.05, 0.84), hue);
+    }
+    let strata = strata_of(in.block_id);
+    if strata > 0.0 {
+        let fold = value_noise2(in.world_pos.xz * 0.021) * 9.0 + value_noise2(in.world_pos.xz * 0.11) * 1.6;
+        let bed = value_noise2(vec2<f32>((in.world_pos.y + fold) * 0.37, 4.5)) * 0.6
+            + value_noise2(vec2<f32>((in.world_pos.y + fold) * 1.13, 9.5)) * 0.4;
+        albedo *= 1.0 + (mix(vec3<f32>(0.80, 0.79, 0.80), vec3<f32>(1.17, 1.13, 1.05), bed) - 1.0) * strata;
+    }
     if in.block_id == 96u {
         let furrow = abs(fract(in.world_pos.x * 3.0) - 0.5);
         albedo *= mix(0.52, 0.91, smoothstep(0.08, 0.33, furrow));
@@ -369,7 +459,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
 
     // Gentle cool silver moonlight at night
     let night_w = clamp(1.0 - smoothstep(0.08, 0.42, daylight), 0.0, 1.0) * smoothstep(0.0, 0.25, moon_dir.y);
-    let moon_col = vec3<f32>(0.18, 0.25, 0.42) * night_w;
+    let moon_col = mix(vec3<f32>(0.18, 0.25, 0.42), vec3<f32>(0.52, 0.09, 0.07), max(atmo.lighting.x, 0.0)) * night_w;
     direct += ggx_direct(albedo, n, view_dir, moon_dir, moon_col, roughness, metallic, 0.35) * in.sky_light;
 
     // Leaf & wildflower backlit Subsurface Scattering (biome-tinted!)
@@ -397,7 +487,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
         + sun_col * (0.065 * (1.0 - hemi) * smoothstep(0.0, 0.4, sun_dir.y));
 
     let voxel_ao = mix(0.32, 1.0, in.ao) * mix(0.72, 1.0, tex_ao);
-    let sky_factor = mix(0.05, 1.0, pow(in.sky_light, 1.35));
+    // Ember caverns are lit by their own haze, so they never fall to cave darkness.
+    let sky_floor = select(0.05, 0.62, atmo.lighting.x < -0.5);
+    let sky_factor = mix(sky_floor, 1.0, pow(in.sky_light, 1.35));
     let ambient = albedo * (sky_ambient * 0.66 + ground_bounce * 0.46) * sky_factor * voxel_ao * (1.0 - metallic * 0.5);
 
     // Warm golden candlelight blocklight (lanterns, lava, crystals, moonstone)
@@ -411,7 +503,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragmentOut 
     let sheen_f = pow(1.0 - ndv, 4.2) * (1.0 - roughness) * mix(0.24, 0.92, puddle);
     let sheen = mix(horizon_col, sky_col, 0.5) * sheen_f * in.sky_light;
 
-    let emit = albedo * emission_of(in.block_id) * max(emissive_mask, select(0.25, 0.0, in.block_id == 101u));
+    // Homestead and city parts mark their glowing texels exactly; older blocks glow a little all over.
+    let floor_glow = select(0.25, 0.0, in.block_id == 101u || in.block_id >= 113u);
+    // Neon signs and tubes are switched down in daylight.
+    let neon = in.block_id == 115u || in.block_id == 141u || in.block_id == 142u;
+    let dimmer = select(1.0, mix(1.0, 0.30, smoothstep(0.25, 0.65, daylight)), neon);
+    let emit = albedo * emission_of(in.block_id) * dimmer * max(emissive_mask, floor_glow)
+        + room_light(in.block_id, in.world_pos, geom_n, daylight) * emissive_mask;
 
     let gate_delta = frame.gate_signal.xyz - in.world_pos;
     let gate_distance = length(gate_delta);

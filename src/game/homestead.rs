@@ -213,7 +213,7 @@ impl Homestead {
         p.y < WORLD_MAX_Y
             && matches!(
                 soil,
-                block_id::DIRT | block_id::GRASS | block_id::SAVANNA_GRASS | block_id::MUD
+                block_id::DIRT | block_id::GRASS | block_id::SAVANNA_GRASS | block_id::FOREST_FLOOR | block_id::MUD
             )
             && (above == block_id::AIR || is_replaceable_flora(above))
             && world

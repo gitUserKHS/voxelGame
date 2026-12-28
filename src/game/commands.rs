@@ -6,6 +6,7 @@ use crate::game::weather::{WeatherController, WeatherPhase};
 use crate::world::block::{block_id, is_fluid, BlockRegistry};
 use crate::world::dimension::DimensionId;
 use crate::world::fluids::FluidSimulator;
+use crate::world::landform::{locate_landform, Landform};
 use crate::world::structures::locate_nearest_structure;
 use crate::world::terrain::{locate_nearest_biome, Biome};
 use crate::world::types::{DVec3, IVec3, SectionCoord, WORLD_COORD_LIMIT, WORLD_MAX_Y, WORLD_MIN_Y};
@@ -30,7 +31,8 @@ pub struct ChatMessage {
     pub age: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GameRules {
     pub do_daylight_cycle: bool,
     pub do_weather_cycle: bool,
@@ -225,12 +227,18 @@ impl ChatState {
                 1 => {
                     push_if("structure");
                     push_if("biome");
+                    push_if("landform");
                     push_if("city");
                     push_if("garden");
                     push_if("village");
                 }
                 2 if parts.get(1).copied() == Some("structure") => {
                     for s in ["village", "city", "garden", "keep", "pyramid", "watchtower", "vault", "ember_gate", "aether_gate", "citadel", "pavilion"] {
+                        push_if(s);
+                    }
+                }
+                2 if parts.get(1).copied() == Some("landform") => {
+                    for s in ["peak", "canyon", "lake", "volcano", "towers", "sea_towers", "mesa", "dunes", "icebergs"] {
                         push_if(s);
                     }
                 }
@@ -411,7 +419,7 @@ pub fn execute_chat_input(
                     "fill" => "사용법: /fill <x1> <y1> <z1> <x2> <y2> <z2> <블록> [hollow|outline|keep|replace]",
                     "summon" => "사용법: /summon <sheep|deer|fox|songbird|villager|ember_wisp|starlight_wisp> [x y z]",
                     "kill" => "사용법: /kill [엔티티종류|all]",
-                    "locate" => "사용법: /locate structure <village|city|garden|keep|pyramid|watchtower|...> | /locate biome <이름>",
+                    "locate" => "사용법: /locate structure <village|city|garden|keep|pyramid|watchtower|...> | /locate biome <이름> | /locate landform <peak|canyon|lake|volcano|...>",
                     "gamerule" => "사용법: /gamerule <doDaylightCycle|doWeatherCycle|doMobSpawning|doFluidFlow|randomTickSpeed> [값]",
                     "dimension" | "dim" => "/dimension으로 현재 차원을 확인하고, 차원문에서 상호작용 키를 길게 눌러 이동하세요.",
                     _ => "사용 가능: /tp /time /weather /gamemode /give /setblock /fill /summon /kill /locate /gamerule /dimension /seed /spawnpoint /pos /clear",
@@ -431,7 +439,7 @@ pub fn execute_chat_input(
                     ChatTone::System,
                 );
                 chat.push_msg(
-                    "월드/엔티티: /give <블록> · /setblock · /fill · /summon · /kill · /locate <structure|biome> · /seed",
+                    "월드/엔티티: /give <블록> · /setblock · /fill · /summon · /kill · /locate <structure|biome|landform> · /seed",
                     ChatTone::System,
                 );
             }
@@ -482,10 +490,11 @@ pub fn execute_chat_input(
                 let target = if let Some(sp) = *ctx.custom_spawn {
                     sp
                 } else {
-                    crate::world::terrain::find_dimension_spawn(
+                    crate::world::terrain::find_world_spawn(
                         ctx.world.seed(),
                         ctx.world.preset(),
                         ctx.dimension,
+                        ctx.world.generator().cities(),
                     )
                     .position
                 };
@@ -522,6 +531,11 @@ pub fn execute_chat_input(
                         *ctx.yaw = site.as_ref().map_or(-std::f64::consts::FRAC_PI_2, |s| s.entrance_yaw());
                         *ctx.pitch = 0.12;
                         DVec3::new(gate.x as f64 + 0.5, gate.y as f64 + 3.0, gate.z as f64 + 0.5)
+                    } else if city && ctx.world.generator().cities() == crate::world::terrain::CityRule::Metropolis {
+                        let ([x, y, z], yaw, pitch) = crate::world::metro::spawn();
+                        *ctx.yaw = yaw;
+                        *ctx.pitch = pitch;
+                        DVec3::new(x, y, z)
                     } else if city {
                         *ctx.yaw = -std::f64::consts::FRAC_PI_2;
                         *ctx.pitch = 0.12;
@@ -537,13 +551,13 @@ pub fn execute_chat_input(
                     );
                     ctx.movement.vertical_velocity = 0.0;
                     ctx.movement.fly_vel = DVec3::default();
-                    let destination = if garden { "햇살 온실 입구" } else if city { "도시 현수교 입구" } else { "마을" };
+                    let destination = if garden { "햇살 온실 입구" } else if city { "도시 입구" } else { "마을" };
                     chat.push_msg(
                         format!("가장 가까운 {destination}로 이동했어. 중심 좌표 ({}, {}, {})", vp.x, vp.y, vp.z),
                         ChatTone::Success,
                     );
                 } else {
-                    chat.push_msg("현재 위치 근처에서 목적지를 찾지 못했어.", ChatTone::Warning);
+                    chat.push_msg(if city { "이 월드에는 도시가 없어. 월드 목록에서 '도시 시뮬' 월드를 만들어 봐." } else { "현재 위치 근처에서 목적지를 찾지 못했어." }, ChatTone::Warning);
                 }
             } else if args.len() >= 3 {
                 match (
@@ -923,19 +937,19 @@ pub fn execute_chat_input(
         }
 
         "/locate" => {
-            // `/locate city` and `/locate 사막` work too: a bare name is tried as a structure, then a biome.
-            let explicit = args.first().is_some_and(|a| matches!(a.to_lowercase().as_str(), "structure" | "s" | "biome" | "b"));
+            // `/locate city` and `/locate 사막` work too: a bare name is tried as a biome, a landform, then a structure.
+            let explicit = args.first().is_some_and(|a| matches!(a.to_lowercase().as_str(), "structure" | "s" | "biome" | "b" | "landform" | "l"));
             let shorthand: Vec<&str>;
             let args: &[&str] = if !explicit && !args.is_empty() {
                 let name = args.join(" ");
-                let kind = if Biome::from_name(&name).is_some() { "biome" } else { "structure" };
+                let kind = if Biome::from_name(&name).is_some() { "biome" } else if Landform::from_name(&name).is_some() { "landform" } else { "structure" };
                 shorthand = std::iter::once(kind).chain(args.iter().copied()).collect();
                 &shorthand
             } else {
                 &args
             };
             if args.len() < 2 {
-                chat.push_msg("사용법: /locate <structure|biome> <이름>  (예: /locate city, /locate structure village)", ChatTone::Error);
+                chat.push_msg("사용법: /locate <structure|biome|landform> <이름>  (예: /locate city, /locate 화산)", ChatTone::Error);
             } else {
                 let cur_i = IVec3::new(
                     ctx.player_pos.x.floor() as i32,
@@ -980,7 +994,26 @@ pub fn execute_chat_input(
                             chat.push_msg(format!("알 수 없는 바이옴 '{q}'입니다."), ChatTone::Error);
                         }
                     }
-                    _ => chat.push_msg("사용법: /locate <structure|biome> <이름>", ChatTone::Error),
+                    "landform" | "l" => {
+                        let q = args[1..].join(" ");
+                        let gen = ctx.world.generator();
+                        if ctx.dimension != DimensionId::Overworld || !gen.preset().grand() {
+                            chat.push_msg("지형 검색은 새 지형으로 만든 월드의 지상에서 쓸 수 있습니다.", ChatTone::Warning);
+                        } else if let Some(kind) = Landform::from_name(&q) {
+                            if let Some(p) = locate_landform(gen, cur_i, kind) {
+                                let dist = (((p.x - cur_i.x) as f64).powi(2) + ((p.z - cur_i.z) as f64).powi(2)).sqrt();
+                                chat.push_msg(
+                                    format!("가장 가까운 {}: ({}, {}, {}) — 약 {:.0}m 거리", kind.name_ko(), p.x, p.y, p.z, dist),
+                                    ChatTone::Success,
+                                );
+                            } else {
+                                chat.push_msg(format!("근처에서 {}을(를) 찾지 못했습니다.", kind.name_ko()), ChatTone::Warning);
+                            }
+                        } else {
+                            chat.push_msg(format!("알 수 없는 지형 '{q}'입니다."), ChatTone::Error);
+                        }
+                    }
+                    _ => chat.push_msg("사용법: /locate <structure|biome|landform> <이름>", ChatTone::Error),
                 }
             }
         }

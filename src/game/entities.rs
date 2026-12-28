@@ -26,10 +26,34 @@ pub enum EntityKind {
     StarlightWisp,
     /// Overworld night stalker that hunts players in the dark and burns away in daylight.
     DuskWraith,
+    /// Keeps its distance and looses thorns.
+    ThornArcher,
+    /// Fast, low creature of the caves that leaps at its prey.
+    CaveCrawler,
+    /// A mushroom beast that swells up and bursts next to the player.
+    Puffcap,
+    WildBoar,
+    MeadowHen,
+    /// Boss called at the dusk altar.
+    DuskLord,
+}
+
+/// What a creature did this frame that the frame loop has to act on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MobEvent {
+    Shoot { from: DVec3, dir: DVec3, damage: f32 },
+    /// A puffcap started to swell.
+    Hiss(DVec3),
+    Burst(DVec3),
+    Leap(DVec3),
+    BossRoar(DVec3),
+    BossSlam(DVec3),
+    /// The boss calls for help at these feet positions.
+    BossCall(DVec3),
 }
 
 impl EntityKind {
-    pub const ALL: [EntityKind; 8] = [
+    pub const ALL: [EntityKind; 14] = [
         EntityKind::MeadowSheep,
         EntityKind::WoodlandDeer,
         EntityKind::ForestFox,
@@ -38,6 +62,12 @@ impl EntityKind {
         EntityKind::EmberWisp,
         EntityKind::StarlightWisp,
         EntityKind::DuskWraith,
+        EntityKind::ThornArcher,
+        EntityKind::CaveCrawler,
+        EntityKind::Puffcap,
+        EntityKind::WildBoar,
+        EntityKind::MeadowHen,
+        EntityKind::DuskLord,
     ];
 
     pub fn id_name(self) -> &'static str {
@@ -50,6 +80,12 @@ impl EntityKind {
             EntityKind::EmberWisp => "ember_wisp",
             EntityKind::StarlightWisp => "starlight_wisp",
             EntityKind::DuskWraith => "dusk_wraith",
+            EntityKind::ThornArcher => "thorn_archer",
+            EntityKind::CaveCrawler => "cave_crawler",
+            EntityKind::Puffcap => "puffcap",
+            EntityKind::WildBoar => "boar",
+            EntityKind::MeadowHen => "hen",
+            EntityKind::DuskLord => "dusk_lord",
         }
     }
 
@@ -63,6 +99,12 @@ impl EntityKind {
             EntityKind::EmberWisp => "불꽃 위습",
             EntityKind::StarlightWisp => "별빛 위습",
             EntityKind::DuskWraith => "어스름 망령",
+            EntityKind::ThornArcher => "가시 궁수",
+            EntityKind::CaveCrawler => "동굴 기는이",
+            EntityKind::Puffcap => "부풀이",
+            EntityKind::WildBoar => "멧돼지",
+            EntityKind::MeadowHen => "들닭",
+            EntityKind::DuskLord => "어스름 군주",
         }
     }
 
@@ -78,6 +120,12 @@ impl EntityKind {
             "ember_wisp" | "wisp" | "blaze" | "불꽃위습" => Some(EntityKind::EmberWisp),
             "starlight_wisp" | "allay" | "별빛위습" => Some(EntityKind::StarlightWisp),
             "dusk_wraith" | "wraith" | "zombie" | "망령" | "어스름망령" => Some(EntityKind::DuskWraith),
+            "thorn_archer" | "archer" | "가시궁수" | "궁수" => Some(EntityKind::ThornArcher),
+            "cave_crawler" | "crawler" | "기는이" => Some(EntityKind::CaveCrawler),
+            "puffcap" | "puff" | "부풀이" => Some(EntityKind::Puffcap),
+            "boar" | "wild_boar" | "pig" | "멧돼지" => Some(EntityKind::WildBoar),
+            "hen" | "meadow_hen" | "chicken" | "들닭" | "닭" => Some(EntityKind::MeadowHen),
+            "dusk_lord" | "boss" | "군주" => Some(EntityKind::DuskLord),
             _ => None,
         }
     }
@@ -91,6 +139,12 @@ impl EntityKind {
             EntityKind::Villager => 20.0,
             EntityKind::EmberWisp | EntityKind::StarlightWisp => 14.0,
             EntityKind::DuskWraith => 20.0,
+            EntityKind::ThornArcher => 15.0,
+            EntityKind::CaveCrawler => 13.0,
+            EntityKind::Puffcap => 16.0,
+            EntityKind::WildBoar => 12.0,
+            EntityKind::MeadowHen => 5.0,
+            EntityKind::DuskLord => 260.0,
         }
     }
 
@@ -103,6 +157,12 @@ impl EntityKind {
             EntityKind::Villager => (0.42, 1.98),
             EntityKind::EmberWisp | EntityKind::StarlightWisp => (0.42, 0.78),
             EntityKind::DuskWraith => (0.36, 1.92),
+            EntityKind::ThornArcher => (0.36, 1.86),
+            EntityKind::CaveCrawler => (0.55, 0.72),
+            EntityKind::Puffcap => (0.44, 1.30),
+            EntityKind::WildBoar => (0.46, 0.95),
+            EntityKind::MeadowHen => (0.26, 0.62),
+            EntityKind::DuskLord => (0.85, 3.60),
         }
     }
 
@@ -116,13 +176,31 @@ impl EntityKind {
 
     #[inline]
     pub fn is_hostile(self) -> bool {
-        matches!(self, EntityKind::EmberWisp | EntityKind::DuskWraith)
+        matches!(self, EntityKind::EmberWisp | EntityKind::DuskLord) || self.is_night_stalker()
+    }
+
+    /// Hostile creatures of the dark: they spawn at night or in caves and hate sunlight.
+    #[inline]
+    pub fn is_night_stalker(self) -> bool {
+        matches!(self, EntityKind::DuskWraith | EntityKind::ThornArcher | EntityKind::CaveCrawler | EntityKind::Puffcap)
+    }
+
+    /// Experience for defeating one in Survival.
+    pub fn experience(self) -> u32 {
+        match self {
+            EntityKind::DuskLord => 160,
+            EntityKind::ThornArcher | EntityKind::Puffcap => 7,
+            kind if kind.is_hostile() => 5,
+            _ => 1,
+        }
     }
 
     /// Damage dealt by a hostile creature that reaches the player.
     pub fn attack_damage(self) -> f32 {
         match self {
             EntityKind::DuskWraith => 3.5,
+            EntityKind::CaveCrawler => 2.5,
+            EntityKind::DuskLord => 7.0,
             _ => 3.0,
         }
     }
@@ -136,12 +214,18 @@ impl EntityKind {
             EntityKind::SkySongbird => 5.2,
             EntityKind::EmberWisp | EntityKind::StarlightWisp => 2.0,
             EntityKind::DuskWraith => 2.7,
+            EntityKind::ThornArcher => 2.3,
+            EntityKind::CaveCrawler => 3.7,
+            EntityKind::Puffcap => 2.5,
+            EntityKind::WildBoar => 1.7,
+            EntityKind::MeadowHen => 1.5,
+            EntityKind::DuskLord => 3.1,
         }
     }
 }
 
-/// Most dusk wraiths that roam near the player at once.
-const MAX_WRAITHS: usize = 6;
+/// Most night stalkers that roam near the player at once (twice as many under a red moon).
+const MAX_STALKERS: usize = 7;
 /// Daylight level below which wraiths may appear on the surface.
 const WRAITH_NIGHT: f32 = 0.22;
 
@@ -183,13 +267,47 @@ pub struct Entity {
     pub panic_timer: f32,
     pub death_timer: f32,
     /// Villager link into the village economy: village center and citizen index.
-    pub citizen: Option<([i32; 3], u8)>,
+    pub citizen: Option<([i32; 3], u16)>,
     /// Villagers stand still near `home` (sleeping or resting).
     pub idle: bool,
     /// A fox befriended by the player: follows them and fights hostiles.
     pub tamed: bool,
     /// Seconds until a companion may bite again.
     pub attack_cd: f32,
+    /// Swelling of a puffcap (seconds); it bursts at [`PUFF_FUSE`].
+    pub fuse: f32,
+}
+
+/// Seconds a puffcap swells before it bursts.
+pub const PUFF_FUSE: f32 = 1.25;
+
+impl Entity {
+    fn new(id: u64, kind: EntityKind, pos: DVec3, yaw: f32, variant: u8) -> Self {
+        Self {
+            id,
+            kind,
+            pos,
+            yaw,
+            walk_phase: (id as f32) * 1.1,
+            wing_phase: (id as f32) * 2.3,
+            state_timer: 2.0,
+            moving: true,
+            speed: kind.base_speed(),
+            home: pos,
+            variant,
+            hp: kind.max_hp(),
+            max_hp: kind.max_hp(),
+            vel: DVec3::default(),
+            hurt_timer: 0.0,
+            panic_timer: 0.0,
+            death_timer: 0.0,
+            citizen: None,
+            idle: false,
+            tamed: false,
+            attack_cd: 1.0,
+            fuse: 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -235,6 +353,11 @@ pub struct EntityManager {
     pub daylight: f32,
     /// Whether hostile creatures chase the player (off in Creative).
     pub hostile_targeting: bool,
+    /// Whether night stalkers spawn at all (off in the city).
+    pub hostile_spawning: bool,
+    /// A red moon doubles the stalkers of the night.
+    pub red_moon: bool,
+    events: Vec<MobEvent>,
 }
 
 impl EntityManager {
@@ -249,6 +372,9 @@ impl EntityManager {
             stock: rustc_hash::FxHashMap::default(),
             daylight: 1.0,
             hostile_targeting: true,
+            hostile_spawning: true,
+            red_moon: false,
+            events: Vec::new(),
         }
     }
 
@@ -258,6 +384,23 @@ impl EntityManager {
         self.village_spawn_cooldown = 0.0;
         self.companion_recall_cooldown = 0.0;
         self.stock.clear();
+        self.events.clear();
+    }
+
+    /// Takes what creatures did since the last call.
+    pub fn drain_events(&mut self) -> Vec<MobEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The living boss, if any.
+    pub fn boss(&self) -> Option<&Entity> {
+        self.entities.iter().find(|e| e.kind == EntityKind::DuskLord && e.death_timer <= 0.0)
+    }
+
+    /// How surrounded the player is (0..1), for the music.
+    pub fn danger(&self, pos: DVec3) -> f32 {
+        if self.boss().is_some_and(|b| (b.pos - pos).length() < 70.0) { return 1.0; }
+        (self.hostiles_near(pos, 14.0) as f32 / 3.0).min(1.0)
     }
 
     pub fn count(&self) -> usize {
@@ -322,6 +465,12 @@ impl EntityManager {
                     let dx = e.pos.x - player_feet.x;
                     let dz = e.pos.z - player_feet.z;
                     dx * dx + dz * dz < 1.25 * 1.25 && (e.pos.y - player_feet.y).abs() < 1.6
+                }
+                EntityKind::CaveCrawler | EntityKind::DuskLord => {
+                    let reach = if e.kind == EntityKind::DuskLord { 2.3 } else { 1.25 };
+                    let (dx, dz) = (e.pos.x - player_feet.x, e.pos.z - player_feet.z);
+                    dx * dx + dz * dz < reach * reach && player_feet.y - e.pos.y > -1.6
+                        && player_feet.y - e.pos.y < e.kind.hitbox_half_and_height().1
                 }
                 _ => false,
             }
@@ -450,7 +599,7 @@ impl EntityManager {
                     let radius = if idx < 4 { 7.5 } else { 13.5 };
                     let sx = vc.x as f64 + ang.cos() * radius;
                     let sz = vc.z as f64 + ang.sin() * radius;
-                    let tag = Some(([vc.x, vc.y, vc.z], idx as u8));
+                    let tag = Some(([vc.x, vc.y, vc.z], idx as u16));
                     if self.entities.iter().any(|e| e.kind == EntityKind::Villager && e.citizen == tag) {
                         continue;
                     }
@@ -458,31 +607,11 @@ impl EntityManager {
                     if let Some(gy) = sy {
                         let yaw = (self.rand01(101) * std::f64::consts::TAU) as f32;
                         let variant = (idx % 3) as u8;
-                        let id = self.next_id;
-                        let max_hp = EntityKind::Villager.max_hp();
-                        self.entities.push(Entity {
-                            id,
-                            kind: EntityKind::Villager,
-                            pos: DVec3::new(sx, gy + 1.0, sz),
-                            yaw,
-                            walk_phase: 0.0,
-                            wing_phase: 0.0,
-                            state_timer: 1.5 + idx as f32 * 0.7,
-                            moving: true,
-                            speed: 1.55,
-                            home: DVec3::new(sx, gy + 1.0, sz),
-                            variant,
-                            hp: max_hp,
-                            max_hp,
-                            vel: DVec3::default(),
-                            hurt_timer: 0.0,
-                            panic_timer: 0.0,
-                            death_timer: 0.0,
-                            citizen: Some(([vc.x, vc.y, vc.z], idx as u8)),
-                            idle: false,
-                            tamed: false,
-                            attack_cd: 0.0,
-                        });
+                        let mut villager = Entity::new(self.next_id, EntityKind::Villager, DVec3::new(sx, gy + 1.0, sz), yaw, variant);
+                        villager.walk_phase = 0.0;
+                        villager.state_timer = 1.5 + idx as f32 * 0.7;
+                        villager.citizen = tag;
+                        self.entities.push(villager);
                     }
                 }
             }
@@ -525,39 +654,47 @@ impl EntityManager {
                 }
             }
             DimensionId::Overworld if self.daylight < WRAITH_NIGHT
-                && r < 0.42
+                && self.hostile_spawning
+                && r < if self.red_moon { 0.80 } else { 0.46 }
                 && dist >= 24.0
-                && self.entities.iter().filter(|e| e.kind == EntityKind::DuskWraith).count() < MAX_WRAITHS
+                && self.stalkers() < MAX_STALKERS * if self.red_moon { 2 } else { 1 }
+                && !lit_near(world, ix, gy as i32 + 1, iz)
                 && !world.nearby_village_centers(player_pos).iter().any(|vc| {
                     (vc.x as f64 - sx).powi(2) + (vc.z as f64 - sz).powi(2) < 44.0 * 44.0
                 }) =>
             {
-                EntityKind::DuskWraith
+                self.pick_stalker(false)
             }
             DimensionId::Overworld => {
                 let biome = world.generator().biome_at(ix, iz);
                 match biome {
                     Biome::Meadow | Biome::CherryHills => {
-                        if r < 0.45 {
+                        if r < 0.36 {
                             EntityKind::MeadowSheep
-                        } else if r < 0.78 {
+                        } else if r < 0.60 {
+                            EntityKind::MeadowHen
+                        } else if r < 0.84 {
                             EntityKind::SkySongbird
                         } else {
                             EntityKind::ForestFox
                         }
                     }
                     Biome::OakBirchForest | Biome::AutumnGrove | Biome::AlpineTaiga => {
-                        if r < 0.42 {
+                        if r < 0.30 {
                             EntityKind::WoodlandDeer
-                        } else if r < 0.75 {
+                        } else if r < 0.54 {
+                            EntityKind::WildBoar
+                        } else if r < 0.78 {
                             EntityKind::ForestFox
                         } else {
                             EntityKind::SkySongbird
                         }
                     }
                     Biome::Savanna | Biome::SnowyPeaks => {
-                        if r < 0.55 {
+                        if r < 0.40 {
                             EntityKind::WoodlandDeer
+                        } else if r < 0.64 {
+                            EntityKind::WildBoar
                         } else {
                             EntityKind::SkySongbird
                         }
@@ -580,39 +717,53 @@ impl EntityManager {
         };
         let yaw = (self.rand01(227) * std::f64::consts::TAU) as f32;
         let variant = (self.rand01(229) * 4.0) as u8;
-        let speed = kind.base_speed();
-        let id = self.next_id;
-        let pos = DVec3::new(sx, spawn_y, sz);
         let state_timer = 1.5 + (self.rand01(233) * 4.0) as f32;
-        let max_hp = kind.max_hp();
-        self.entities.push(Entity {
-            id,
-            kind,
-            pos,
-            yaw,
-            walk_phase: (id as f32) * 1.1,
-            wing_phase: (id as f32) * 2.3,
-            state_timer,
-            moving: true,
-            speed,
-            home: pos,
-            variant,
-            hp: max_hp,
-            max_hp,
-            vel: DVec3::default(),
-            hurt_timer: 0.0,
-            panic_timer: 0.0,
-            death_timer: 0.0,
-            citizen: None,
-            idle: false,
-            tamed: false,
-            attack_cd: 0.0,
-        });
+        let mut e = Entity::new(self.next_id, kind, DVec3::new(sx, spawn_y, sz), yaw, variant);
+        e.state_timer = state_timer;
+        self.entities.push(e);
         true
     }
 
+    fn stalkers(&self) -> usize {
+        self.entities.iter().filter(|e| e.kind.is_night_stalker() && e.hp > 0.0).count()
+    }
+
+    fn pick_stalker(&mut self, cave: bool) -> EntityKind {
+        let r = self.rand01(251);
+        match r {
+            r if r < if cave { 0.44 } else { 0.18 } => EntityKind::CaveCrawler,
+            r if r < if cave { 0.62 } else { 0.42 } => EntityKind::ThornArcher,
+            r if r < if cave { 0.76 } else { 0.60 } => EntityKind::Puffcap,
+            _ => EntityKind::DuskWraith,
+        }
+    }
+
+    /// Stalkers appear in unlit caves around a player who is underground, day or night.
+    fn try_spawn_in_cave(&mut self, player_pos: DVec3, world: &World, blocks: &BlockRegistry) {
+        let ang = self.rand01(261) * std::f64::consts::TAU;
+        let dist = 13.0 + self.rand01(263) * 17.0;
+        let (x, z) = (player_pos.x + ang.cos() * dist, player_pos.z + ang.sin() * dist);
+        let (ix, iz) = (x.floor() as i32, z.floor() as i32);
+        let hint = player_pos.y as i32 - 3 + (self.rand01(267) * 10.0) as i32 - 5;
+        let roof = world.generator().surface_height(ix, iz) - 9;
+        let open = |id: BlockId| id == block_id::AIR;
+        for y in (hint - 5..=hint + 5).rev() {
+            if y >= roof { continue; }
+            let floor = world.get_block(ix, y, iz, false);
+            if blocks.get(floor).collidable && floor != block_id::MAGMA
+                && open(world.get_block(ix, y + 1, iz, false)) && open(world.get_block(ix, y + 2, iz, false))
+            {
+                if !lit_near(world, ix, y + 1, iz) {
+                    let kind = self.pick_stalker(true);
+                    self.summon(kind, DVec3::new(f64::from(ix) + 0.5, f64::from(y) + 1.0, f64::from(iz) + 0.5));
+                }
+                return;
+            }
+        }
+    }
+
     /// Points a villager's routine at `target` (x/z); `idle` makes it stand still there.
-    pub fn set_villager_goal(&mut self, village: [i32; 3], index: u8, target: DVec3, idle: bool) {
+    pub fn set_villager_goal(&mut self, village: [i32; 3], index: u16, target: DVec3, idle: bool) {
         if let Some(e) = self.entities.iter_mut().find(|e| e.citizen == Some((village, index)) && e.hp > 0.0) {
             e.home.x = target.x;
             e.home.z = target.z;
@@ -621,7 +772,7 @@ impl EntityManager {
     }
 
     /// Spawns the city resident `tag` (city center, resident index) unless one is alive.
-    pub fn ensure_citizen(&mut self, tag: ([i32; 3], u8), pos: DVec3, variant: u8) {
+    pub fn ensure_citizen(&mut self, tag: ([i32; 3], u16), pos: DVec3, variant: u8) {
         if self.entities.iter().any(|e| e.kind == EntityKind::Villager && e.citizen == Some(tag)) {
             return;
         }
@@ -737,31 +888,7 @@ impl EntityManager {
         let yaw = (self.rand01(307) * std::f64::consts::TAU) as f32;
         let variant = (self.rand01(311) * 4.0) as u8;
         let id = self.next_id;
-        let speed = kind.base_speed();
-        let max_hp = kind.max_hp();
-        self.entities.push(Entity {
-            id,
-            kind,
-            pos,
-            yaw,
-            walk_phase: (id as f32) * 1.1,
-            wing_phase: (id as f32) * 2.3,
-            state_timer: 2.0,
-            moving: true,
-            speed,
-            home: pos,
-            variant,
-            hp: max_hp,
-            max_hp,
-            vel: DVec3::default(),
-            hurt_timer: 0.0,
-            panic_timer: 0.0,
-            death_timer: 0.0,
-            citizen: None,
-            idle: false,
-            tamed: false,
-            attack_cd: 0.0,
-        });
+        self.entities.push(Entity::new(id, kind, pos, yaw, variant));
         id
     }
 
@@ -859,6 +986,13 @@ impl EntityManager {
         } else {
             (1.0, 0.0)
         };
+        if e.kind == EntityKind::DuskLord {
+            // The boss shrugs hits off; only its armour of shadow flickers.
+            e.panic_timer = 0.0;
+            let killed = e.hp <= 0.0;
+            if killed { e.death_timer = 0.001; }
+            return Some(EntityDamageResult { applied: true, killed, kind: e.kind, remaining_hp: e.hp, max_hp: e.max_hp });
+        }
         e.vel.x = kx * 6.5;
         e.vel.z = kz * 6.5;
         e.vel.y = 4.6;
@@ -905,8 +1039,8 @@ impl EntityManager {
             let dx = e.pos.x - player_pos.x;
             let dz = e.pos.z - player_pos.z;
             let d2 = dx * dx + dz * dz;
-            let wraith_faded = e.kind == EntityKind::DuskWraith && day && d2 > 40.0 * 40.0;
-            (e.tamed || self.stock.contains_key(&e.id) || d2 < 115.0 * 115.0) && e.death_timer < 0.55 && !wraith_faded
+            let wraith_faded = e.kind.is_night_stalker() && d2 > 40.0 * 40.0 && (day || d2 > 70.0 * 70.0);
+            (e.tamed || e.kind == EntityKind::DuskLord || self.stock.contains_key(&e.id) || d2 < 115.0 * 115.0) && e.death_timer < 0.55 && !wraith_faded
         });
         self.stock.retain(|id, _| self.entities.iter().any(|e| e.id == *id && e.hp > 0.0));
 
@@ -920,6 +1054,11 @@ impl EntityManager {
             self.spawn_cooldown = 0.35;
             if self.entities.len() < 38 {
                 let _ = self.try_spawn_one(player_pos, world, blocks, (18.0, 82.0), false);
+            }
+            let underground = world.dimension() == DimensionId::Overworld
+                && player_pos.y + 11.0 < world.generator().surface_height(player_pos.x.floor() as i32, player_pos.z.floor() as i32) as f64;
+            if underground && self.hostile_spawning && self.hostile_targeting && self.stalkers() < MAX_STALKERS && self.rand01(271) < 0.22 {
+                self.try_spawn_in_cave(player_pos, world, blocks);
             }
         }
 
@@ -971,7 +1110,8 @@ impl EntityManager {
             e.state_timer -= dt_f;
             e.wing_phase += dt_f * 11.5;
 
-            if e.kind == EntityKind::DuskWraith && day {
+            e.attack_cd = if e.tamed { e.attack_cd } else { (e.attack_cd - dt_f).max(0.0) };
+            if matches!(e.kind, EntityKind::DuskWraith | EntityKind::ThornArcher) && day {
                 // Sunlight burns wraiths standing under the open sky.
                 let exposed = e.pos.y + 0.5 >= world.generator().surface_height(e.pos.x.floor() as i32, e.pos.z.floor() as i32) as f64;
                 if exposed {
@@ -1055,12 +1195,95 @@ impl EntityManager {
             let hunting = self.hostile_targeting && match e.kind {
                 EntityKind::EmberWisp => (player_pos - e.pos).length() < 14.0,
                 EntityKind::DuskWraith => (player_pos - e.pos).length() < 26.0 && e.panic_timer < 2.6,
+                EntityKind::ThornArcher => (player_pos - e.pos).length() < 24.0 && e.panic_timer < 2.9,
+                EntityKind::CaveCrawler => (player_pos - e.pos).length() < 20.0 && e.panic_timer < 2.9,
+                EntityKind::Puffcap => (player_pos - e.pos).length() < 18.0 && e.panic_timer < 2.7,
+                EntityKind::DuskLord => (player_pos - e.pos).length() < 64.0,
                 _ => false,
             };
+            let mut pace = 1.0_f32;
             if hunting {
                 e.moving = true;
                 let to_player = player_pos - e.pos;
                 e.yaw = to_player.z.atan2(to_player.x) as f32;
+                let flat = (to_player.x * to_player.x + to_player.z * to_player.z).sqrt();
+                let level = (to_player.y - 1.62).abs();
+                match e.kind {
+                    EntityKind::ThornArcher => {
+                        let eye = e.pos + DVec3::new(0.0, 1.5, 0.0);
+                        let sees = flat < 20.0 && sees_player(world, eye, player_pos);
+                        // Backs away when crowded, stands to shoot at range.
+                        pace = if flat < 5.0 { -0.9 } else if sees && flat < 13.0 { 0.0 } else { 1.0 };
+                        if sees && e.attack_cd <= 0.0 {
+                            e.attack_cd = 2.1;
+                            e.fuse = 0.35;
+                            // Aim above the target to make up for the drop.
+                            let aim = player_pos - DVec3::new(0.0, 0.4, 0.0) + DVec3::new(0.0, flat * flat * 0.011, 0.0) - eye;
+                            self.events.push(MobEvent::Shoot { from: eye, dir: aim.normalized(), damage: 3.0 });
+                        }
+                        e.fuse = (e.fuse - dt_f).max(0.0);
+                    }
+                    EntityKind::CaveCrawler => {
+                        if (2.2..5.5).contains(&flat) && level < 2.5 && e.attack_cd <= 0.0 && e.vel.y.abs() < 0.1 {
+                            e.attack_cd = 2.4;
+                            e.vel = DVec3::new(to_player.x / flat * 8.5, 5.4, to_player.z / flat * 8.5);
+                            self.events.push(MobEvent::Leap(e.pos));
+                        }
+                        if flat < 0.8 { pace = 0.0; }
+                    }
+                    EntityKind::Puffcap => {
+                        if e.fuse > 0.0 || (flat < 2.7 && level < 2.4) {
+                            if e.fuse <= 0.0 { self.events.push(MobEvent::Hiss(e.pos)); }
+                            pace = 0.12;
+                            e.fuse += if flat < 4.6 { dt_f } else { -dt_f * 1.4 };
+                            e.fuse = e.fuse.max(0.0);
+                            if e.fuse >= PUFF_FUSE {
+                                self.events.push(MobEvent::Burst(e.pos + DVec3::new(0.0, 0.6, 0.0)));
+                                e.hp = 0.0;
+                                // Gone at once: the burst replaces the death animation.
+                                e.death_timer = 1.0;
+                                i += 1;
+                                continue;
+                            }
+                        }
+                    }
+                    EntityKind::DuskLord => {
+                        if flat < 1.7 { pace = 0.0; }
+                        let fury = e.hp < e.max_hp * 0.5;
+                        if e.vel.y == 0.0 && e.fuse > 0.0 {
+                            // Landed from the leap.
+                            e.fuse = 0.0;
+                            self.events.push(MobEvent::BossSlam(e.pos));
+                        }
+                        if e.attack_cd <= 0.0 {
+                            e.attack_cd = if fury { 2.6 } else { 3.8 };
+                            e.variant = e.variant.wrapping_add(1);
+                            let eye = e.pos + DVec3::new(0.0, 2.7, 0.0);
+                            match e.variant % 4 {
+                                0 | 2 => {
+                                    let aim = (player_pos + DVec3::new(0.0, flat * flat * 0.008 - 0.3, 0.0) - eye).normalized();
+                                    let n = if fury { 4 } else { 2 };
+                                    for k in -n..=n {
+                                        let a = f64::from(k) * 0.13;
+                                        let dir = DVec3::new(aim.x * a.cos() - aim.z * a.sin(), aim.y, aim.x * a.sin() + aim.z * a.cos());
+                                        self.events.push(MobEvent::Shoot { from: eye + dir * 1.2, dir, damage: 4.0 });
+                                    }
+                                }
+                                1 => {
+                                    let reach = flat.min(16.0);
+                                    e.vel = DVec3::new(to_player.x / flat.max(0.1) * reach * 1.35, 11.0, to_player.z / flat.max(0.1) * reach * 1.35);
+                                    e.fuse = 1.0;
+                                    self.events.push(MobEvent::BossRoar(e.pos));
+                                }
+                                _ => {
+                                    self.events.push(MobEvent::BossRoar(e.pos));
+                                    self.events.push(MobEvent::BossCall(e.pos));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
             if e.moving {
                 let cur_speed = if hunting {
@@ -1077,7 +1300,7 @@ impl EntityManager {
                     let dz = player_pos.z - e.pos.z;
                     dx * dx + dz * dz < 0.9 * 0.9
                 };
-                let cur_speed = if close { 0.0 } else { cur_speed };
+                let cur_speed = if close { 0.0 } else { cur_speed * pace };
                 let dir_x = (e.yaw as f64).cos();
                 let dir_z = (e.yaw as f64).sin();
                 let nx = e.pos.x + dir_x * (cur_speed as f64) * dt;
@@ -1131,7 +1354,7 @@ impl EntityManager {
                             if e.vel.y.abs() < 0.1 {
                                 e.pos.y += (target_y - e.pos.y) * (dt_f * 12.0).min(1.0) as f64;
                             }
-                            e.walk_phase += dt_f * cur_speed * 4.2;
+                            e.walk_phase += dt_f * cur_speed.abs() * 4.2;
                         } else {
                             e.yaw += 2.2;
                         }
@@ -1183,6 +1406,25 @@ impl EntityManager {
     }
 }
 
+/// Whether a light source close by keeps stalkers from appearing at a cell.
+fn lit_near(world: &World, x: i32, y: i32, z: i32) -> bool {
+    const LIGHTS: [BlockId; 14] = [
+        block_id::TORCH, block_id::AMBER_LANTERN, block_id::GLOW_CRYSTAL, block_id::LAMP_ON, block_id::MAGMA,
+        block_id::MOONSTONE, block_id::STAR_GLASS, block_id::SUN_TILE, block_id::KILN, block_id::LIT_WINDOW,
+        block_id::NEON_SIGN, block_id::NEON_CYAN, block_id::NEON_AMBER, block_id::LIFT,
+    ];
+    (-3..=4).any(|dy| (-7..=7).any(|dz| (-7..=7).any(|dx| {
+        LIGHTS.contains(&world.get_block(x + dx, y + dy, z + dz, false))
+    })))
+}
+
+fn sees_player(world: &World, eye: DVec3, player: DVec3) -> bool {
+    let to = player - eye;
+    let dist = to.length();
+    world.raycast(eye, to, dist, crate::world::world::RaycastMode::SolidOnly)
+        .is_none_or(|hit| hit.distance > dist - 0.6 || is_flora(hit.block))
+}
+
 fn find_entity_ground(
     world: &World,
     blocks: &BlockRegistry,
@@ -1215,8 +1457,7 @@ fn find_entity_ground(
 /// Appends a rotated 3D box (local X/Y/Z extents, local X-pitch limb swing around `pivot`,
 /// rotated around entity origin by `yaw`) with outward CCW winding.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
-fn emit_part_fx(
+pub fn emit_part_fx(
     verts: &mut Vec<EntityVertex>,
     indices: &mut Vec<u32>,
     origin: [f32; 3],
@@ -1561,6 +1802,144 @@ fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Ve
             emit(verts, indices, o, yaw, [0.02, 1.86, 0.0], [0.0, 0.0, 0.0], [0.46, 0.16, 0.46], 0.0, tatter);
             emit(verts, indices, o, yaw, [0.205, 1.76, -0.09], [0.0, 0.0, 0.0], [0.02, 0.06, 0.08], 0.0, eyes);
             emit(verts, indices, o, yaw, [0.205, 1.76, 0.09], [0.0, 0.0, 0.0], [0.02, 0.06, 0.08], 0.0, eyes);
+        }
+        EntityKind::ThornArcher => {
+            // A walking bramble: bark limbs, a leafy hood and a bow of bent thorn.
+            let bark = [0.20, 0.13, 0.07, 0.0];
+            let leaf = [0.13, 0.24, 0.08, 0.0];
+            let moss = [0.22, 0.34, 0.12, 0.0];
+            let eyes = [0.72, 1.0, 0.22, 5.0];
+            let draw = (e.fuse / 0.35).clamp(0.0, 1.0);
+            emit(verts, indices, o, yaw, [0.0, 0.74, -0.11], [0.0, -0.36, 0.0], [0.15, 0.74, 0.15], swing, bark);
+            emit(verts, indices, o, yaw, [0.0, 0.74, 0.11], [0.0, -0.36, 0.0], [0.15, 0.74, 0.15], -swing, bark);
+            emit(verts, indices, o, yaw, [0.0, 1.10, 0.0], [0.0, 0.0, 0.0], [0.26, 0.72, 0.38], 0.0, bark);
+            emit(verts, indices, o, yaw, [0.0, 1.22, 0.0], [0.0, 0.0, 0.0], [0.34, 0.34, 0.52], 0.0, leaf);
+            emit(verts, indices, o, yaw, [0.0, 1.38, -0.28], [0.0, -0.30, 0.0], [0.12, 0.60, 0.12], 1.45, bark);
+            emit(verts, indices, o, yaw, [0.0, 1.38, 0.28], [0.0, -0.26, 0.0], [0.12, 0.56, 0.12], 1.25 - draw * 0.9, bark);
+            emit(verts, indices, o, yaw, [0.0, 1.66, 0.0], [0.0, 0.0, 0.0], [0.36, 0.36, 0.36], 0.0, moss);
+            emit(verts, indices, o, yaw, [-0.04, 1.86, 0.0], [0.0, 0.0, 0.0], [0.42, 0.12, 0.44], 0.0, leaf);
+            for (y, z) in [(1.98, -0.14), (2.04, 0.02), (1.96, 0.16)] {
+                emit(verts, indices, o, yaw, [-0.05, y, z], [0.0, 0.0, 0.0], [0.06, 0.18, 0.06], 0.2, moss);
+            }
+            for z in [-0.09, 0.09] {
+                emit(verts, indices, o, yaw, [0.185, 1.67, z], [0.0, 0.0, 0.0], [0.02, 0.06, 0.07], 0.0, eyes);
+            }
+            for (y, x) in [(0.50, 0.44), (0.30, 0.56), (0.0, 0.62), (-0.30, 0.56), (-0.50, 0.44)] {
+                emit(verts, indices, o, yaw, [x, 1.34 + y, -0.28], [0.0, 0.0, 0.0], [0.07, 0.24, 0.07], 0.0, [0.40, 0.30, 0.12, 0.0]);
+            }
+        }
+        EntityKind::CaveCrawler => {
+            // Low segmented shell on six quick legs, with glowing feelers.
+            let shell = [0.10, 0.12, 0.17, 0.0];
+            let plate = [0.17, 0.20, 0.28, 0.0];
+            let glow = [0.20, 0.78, 1.0, 3.6];
+            let step = e.walk_phase * 1.7;
+            for (i, x) in [0.30_f32, 0.0, -0.30].into_iter().enumerate() {
+                for side in [-1.0_f32, 1.0] {
+                    let lift = (step + i as f32 * 2.1 + if side > 0.0 { std::f32::consts::PI } else { 0.0 }).sin() * 0.5;
+                    emit(verts, indices, o, yaw, [x, 0.36, side * 0.34], [0.0, -0.17, side * 0.12], [0.08, 0.36, 0.08], lift, shell);
+                    emit(verts, indices, o, yaw, [x, 0.38, side * 0.30], [0.0, 0.0, side * 0.06], [0.09, 0.09, 0.24], lift * 0.4, plate);
+                }
+            }
+            emit(verts, indices, o, yaw, [0.0, 0.42, 0.0], [0.0, 0.0, 0.0], [1.00, 0.26, 0.52], 0.0, shell);
+            for (x, w, y) in [(-0.40, 0.44, 0.56), (-0.10, 0.56, 0.62), (0.22, 0.50, 0.57)] {
+                emit(verts, indices, o, yaw, [x, y, 0.0], [0.0, 0.0, 0.0], [0.28, 0.18, w], 0.10, plate);
+                emit(verts, indices, o, yaw, [x - 0.12, y + 0.02, 0.0], [0.0, 0.0, 0.0], [0.03, 0.10, w * 0.8], 0.10, [0.12, 0.46, 0.72, 1.6]);
+            }
+            emit(verts, indices, o, yaw, [0.56, 0.40, 0.0], [0.0, 0.0, 0.0], [0.28, 0.24, 0.36], -0.12, plate);
+            for z in [-0.11, 0.11] {
+                emit(verts, indices, o, yaw, [0.70, 0.44, z], [0.0, 0.0, 0.0], [0.04, 0.07, 0.09], 0.0, glow);
+                emit(verts, indices, o, yaw, [0.68, 0.52, z], [0.16, 0.10, z * 0.6], [0.34, 0.025, 0.025], 0.55 + swing * 0.2, glow);
+                emit(verts, indices, o, yaw, [0.70, 0.28, z * 1.2], [0.08, 0.0, 0.0], [0.20, 0.06, 0.05], 0.0, [0.70, 0.66, 0.56, 0.0]);
+            }
+        }
+        EntityKind::Puffcap => {
+            // A plump mushroom that swells and flashes before it bursts.
+            let k = (e.fuse / PUFF_FUSE).clamp(0.0, 1.0);
+            let blink = if k > 0.0 && (e.fuse * 14.0) as i32 % 2 == 0 { 2.6 } else { k * 0.6 };
+            let big = 1.0 + k * 0.42;
+            let cap = [0.56, 0.12, 0.50, blink];
+            let stem = [0.80, 0.72, 0.60, blink * 0.6];
+            emit(verts, indices, o, yaw, [0.0, 0.22, -0.13], [0.0, -0.11, 0.0], [0.20, 0.22, 0.16], swing, [0.52, 0.44, 0.36, 0.0]);
+            emit(verts, indices, o, yaw, [0.0, 0.22, 0.13], [0.0, -0.11, 0.0], [0.20, 0.22, 0.16], -swing, [0.52, 0.44, 0.36, 0.0]);
+            emit(verts, indices, o, yaw, [0.0, 0.52, 0.0], [0.0, 0.0, 0.0], [0.50 * big, 0.62, 0.50 * big], 0.0, stem);
+            emit(verts, indices, o, yaw, [0.0, 0.88, 0.0], [0.0, 0.0, 0.0], [0.96 * big, 0.24 * big, 0.96 * big], 0.0, cap);
+            emit(verts, indices, o, yaw, [0.0, 1.10 + k * 0.06, 0.0], [0.0, 0.0, 0.0], [0.70 * big, 0.24 * big, 0.70 * big], 0.0, cap);
+            emit(verts, indices, o, yaw, [0.0, 0.76, 0.0], [0.0, 0.0, 0.0], [0.74 * big, 0.05, 0.74 * big], 0.0, [1.0, 0.72, 0.40, 0.7 + blink]);
+            for (x, z, y) in [(0.30, 0.22, 1.02), (-0.24, 0.32, 1.02), (-0.10, -0.30, 1.03), (0.12, 0.06, 1.24), (-0.18, -0.02, 1.24)] {
+                emit(verts, indices, o, yaw, [x * big, y + k * 0.10, z * big], [0.0, 0.0, 0.0], [0.15, 0.05, 0.15], 0.0, [0.98, 0.86, 0.62, 0.5 + blink]);
+            }
+            for z in [-0.12, 0.12] {
+                emit(verts, indices, o, yaw, [0.255 * big, 0.60, z], [0.0, 0.0, 0.0], [0.02, 0.11, 0.07], 0.0, [0.04, 0.02, 0.05, 0.0]);
+            }
+        }
+        EntityKind::WildBoar => {
+            let hide = if e.variant % 2 == 0 { [0.26, 0.17, 0.11, 0.0] } else { [0.34, 0.24, 0.16, 0.0] };
+            let mane = [0.12, 0.08, 0.06, 0.0];
+            for &(lx, lz, s) in &[(0.28, -0.16, swing), (0.28, 0.16, -swing), (-0.28, -0.16, -swing), (-0.28, 0.16, swing)] {
+                emit(verts, indices, o, yaw, [lx, 0.36, lz], [0.0, -0.18, 0.0], [0.15, 0.36, 0.15], s, mane);
+            }
+            emit(verts, indices, o, yaw, [0.0, 0.60, 0.0], [0.0, 0.0, 0.0], [0.92, 0.50, 0.54], 0.0, hide);
+            emit(verts, indices, o, yaw, [0.02, 0.88, 0.0], [0.0, 0.0, 0.0], [0.80, 0.10, 0.14], 0.0, mane);
+            emit(verts, indices, o, yaw, [0.56, 0.62, 0.0], [0.0, 0.0, 0.0], [0.34, 0.38, 0.40], -0.08, hide);
+            emit(verts, indices, o, yaw, [0.78, 0.54, 0.0], [0.0, 0.0, 0.0], [0.16, 0.18, 0.22], 0.0, [0.62, 0.40, 0.34, 0.0]);
+            for z in [-0.15, 0.15] {
+                emit(verts, indices, o, yaw, [0.76, 0.52, z], [0.04, 0.05, 0.0], [0.06, 0.16, 0.05], -0.4, [0.92, 0.88, 0.76, 0.0]);
+                emit(verts, indices, o, yaw, [0.46, 0.86, z], [0.0, 0.0, 0.0], [0.10, 0.14, 0.09], 0.3, hide);
+                emit(verts, indices, o, yaw, [0.735, 0.70, z * 0.9], [0.0, 0.0, 0.0], [0.02, 0.05, 0.05], 0.0, [0.02, 0.02, 0.02, 0.0]);
+            }
+            emit(verts, indices, o, yaw, [-0.48, 0.70, 0.0], [-0.07, -0.05, 0.0], [0.16, 0.05, 0.05], 0.7, mane);
+        }
+        EntityKind::MeadowHen => {
+            let plume = match e.variant { 0 => [0.92, 0.89, 0.82, 0.0], 1 => [0.52, 0.27, 0.12, 0.0], 2 => [0.86, 0.66, 0.34, 0.0], _ => [0.16, 0.15, 0.17, 0.0] };
+            let gold = [0.95, 0.62, 0.12, 0.0];
+            let peck = if e.moving { 0.0 } else { ((e.wing_phase * 0.4).sin() * 0.5 + 0.3).max(0.0) };
+            for (z, s) in [(-0.08, swing), (0.08, -swing)] {
+                emit(verts, indices, o, yaw, [0.0, 0.20, z], [0.0, -0.10, 0.0], [0.05, 0.20, 0.05], s, gold);
+            }
+            emit(verts, indices, o, yaw, [0.0, 0.33, 0.0], [0.0, 0.0, 0.0], [0.40, 0.28, 0.30], 0.0, plume);
+            emit(verts, indices, o, yaw, [-0.22, 0.46, 0.0], [0.0, 0.0, 0.0], [0.14, 0.24, 0.18], 0.4, plume);
+            for z in [-0.17, 0.17] {
+                emit(verts, indices, o, yaw, [0.02, 0.38, z], [-0.02, -0.06, 0.0], [0.28, 0.20, 0.05], 0.0, plume);
+            }
+            emit(verts, indices, o, yaw, [0.18, 0.44, 0.0], [0.04, 0.10, 0.0], [0.17, 0.26, 0.17], -peck, plume);
+            emit(verts, indices, o, yaw, [0.18, 0.44, 0.0], [0.16, 0.13, 0.0], [0.09, 0.05, 0.07], -peck, gold);
+            emit(verts, indices, o, yaw, [0.18, 0.44, 0.0], [0.05, 0.26, 0.0], [0.13, 0.08, 0.05], -peck, [0.84, 0.10, 0.08, 0.0]);
+        }
+        EntityKind::DuskLord => {
+            // Towering crowned shade; cracks of light widen as it weakens.
+            let rage = 1.0 - (e.hp / e.max_hp).clamp(0.0, 1.0);
+            let robe = [0.035, 0.030, 0.060, 0.0];
+            let plate = [0.10, 0.08, 0.16, 0.0];
+            let crack = [0.86, 0.22, 1.0, 2.0 + rage * 5.0 + (e.wing_phase * 0.35).sin() * 0.8];
+            let gold = [0.86, 0.60, 0.22, 0.5];
+            let raise = if e.attack_cd > 2.2 { 1.6 } else { 0.0 };
+            for (z, s) in [(-0.34, swing * 0.7), (0.34, -swing * 0.7)] {
+                emit(verts, indices, o, yaw, [0.0, 1.35, z], [0.0, -0.66, 0.0], [0.42, 1.36, 0.42], s, robe);
+                emit(verts, indices, o, yaw, [0.0, 1.35, z], [0.06, -1.10, 0.0], [0.50, 0.40, 0.50], s, plate);
+            }
+            emit(verts, indices, o, yaw, [0.0, 1.95, 0.0], [0.0, 0.0, 0.0], [0.76, 1.36, 1.20], 0.0, robe);
+            emit(verts, indices, o, yaw, [-0.30, 1.30, 0.0], [-0.10, -0.30, 0.0], [0.16, 1.90, 1.40], -0.12 - swing * 0.1, [0.07, 0.04, 0.12, 0.0]);
+            emit(verts, indices, o, yaw, [0.36, 2.10, 0.0], [0.0, 0.0, 0.0], [0.10, 0.80, 0.86], 0.0, plate);
+            for (y, z, h) in [(2.10, 0.0, 0.66), (2.30, 0.20, 0.26), (1.92, -0.22, 0.30)] {
+                emit(verts, indices, o, yaw, [0.415, y, z], [0.0, 0.0, 0.0], [0.03, h, 0.07], 0.0, crack);
+            }
+            for side in [-1.0_f32, 1.0] {
+                emit(verts, indices, o, yaw, [0.0, 2.56, side * 0.82], [0.0, 0.0, 0.0], [0.62, 0.40, 0.56], 0.0, plate);
+                emit(verts, indices, o, yaw, [0.0, 2.84, side * 0.86], [0.0, 0.0, 0.0], [0.12, 0.44, 0.12], -0.2, gold);
+                let arm = if side > 0.0 { swing * 0.6 + raise } else { -swing * 0.6 + raise * 0.6 };
+                emit(verts, indices, o, yaw, [0.0, 2.46, side * 0.86], [0.0, -0.66, 0.0], [0.34, 1.34, 0.34], arm, robe);
+                emit(verts, indices, o, yaw, [0.0, 2.46, side * 0.86], [0.04, -1.40, 0.0], [0.40, 0.30, 0.40], arm, plate);
+                emit(verts, indices, o, yaw, [0.0, 2.46, side * 0.86], [0.10, -1.60, 0.0], [0.30, 0.16, 0.30], arm, crack);
+            }
+            emit(verts, indices, o, yaw, [0.06, 3.02, 0.0], [0.0, 0.0, 0.0], [0.60, 0.62, 0.60], 0.0, robe);
+            for z in [-0.15, 0.15] {
+                emit(verts, indices, o, yaw, [0.375, 3.04, z], [0.0, 0.0, 0.0], [0.03, 0.08, 0.15], 0.0, [1.0, 0.32, 0.42, 7.0]);
+            }
+            emit(verts, indices, o, yaw, [0.06, 3.36, 0.0], [0.0, 0.0, 0.0], [0.68, 0.10, 0.68], 0.0, gold);
+            for (x, z) in [(0.36, -0.28), (0.36, 0.0), (0.36, 0.28), (-0.24, -0.28), (-0.24, 0.28)] {
+                emit(verts, indices, o, yaw, [x, 3.52, z], [0.0, 0.0, 0.0], [0.09, if z == 0.0 { 0.40 } else { 0.28 }, 0.09], 0.0, gold);
+            }
         }
     }
 }

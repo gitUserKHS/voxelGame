@@ -32,6 +32,8 @@ pub struct WorldStreamer {
     wanted: FxHashSet<SectionCoord>,
     keep_wanted: FxHashSet<SectionCoord>,
     col_y_cache: FxHashMap<(i32, i32), (i32, i32)>,
+    /// Highest world block built or edited per column beyond what generation expects.
+    raised: FxHashMap<(i32, i32), i32>,
     continuous_loaded_radius: f32,
     last_prune: Instant,
     /// Inputs of the last full wanted-set scan, used to skip redundant per-frame rescans.
@@ -107,6 +109,7 @@ impl WorldStreamer {
             wanted: FxHashSet::default(),
             keep_wanted: FxHashSet::default(),
             col_y_cache: FxHashMap::default(),
+            raised: FxHashMap::default(),
             continuous_loaded_radius: 64.0,
             last_prune: Instant::now(),
             last_scan: None,
@@ -187,6 +190,7 @@ impl WorldStreamer {
                         // Workers generate the column metadata. Use a provisional band until then.
                         (WORLD_MIN_Y, SEA_LEVEL + 36)
                     };
+                    let y_hi = self.raised.get(&(sx, sz)).map_or(y_hi, |&y| y.max(y_hi));
                     let s_lo = floor_div(y_lo, SECTION_SIZE_I32).clamp(min_sy, 0);
                     let s_hi = floor_div(y_hi, SECTION_SIZE_I32).clamp(min_sy, max_sy);
                     if d2 <= 49 {
@@ -305,6 +309,16 @@ impl WorldStreamer {
 
     pub fn in_flight_count(&self) -> usize {
         self.in_flight.len()
+    }
+
+    /// Keeps the columns under a `size`×`size` lot streamed up to world height `top`.
+    pub fn raise_columns(&mut self, x: i32, z: i32, size: i32, top: i32) {
+        for cx in floor_div(x, SECTION_SIZE_I32)..=floor_div(x + size - 1, SECTION_SIZE_I32) {
+            for cz in floor_div(z, SECTION_SIZE_I32)..=floor_div(z + size - 1, SECTION_SIZE_I32) {
+                let y = self.raised.entry((cx, cz)).or_insert(top);
+                *y = (*y).max(top);
+            }
+        }
     }
 
     pub fn request_rebuild(&mut self, coord: SectionCoord) {

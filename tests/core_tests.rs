@@ -8,7 +8,7 @@ use koa_voxel::game::drops::DroppedItems;
 use koa_voxel::game::homestead::{Homestead, OFFERS};
 use koa_voxel::game::items::{self, item, Inventory, ItemStack, WorldMode, RECIPES};
 use koa_voxel::game::player::{
-    move_player_with_collisions, player_overlaps_block, CollisionCell, HotbarState, MovementMode,
+    has_ground_support, move_player_in_world_with_sneak, move_player_with_collisions, player_overlaps_block, CollisionCell, HotbarState, MovementMode,
     PlayerCollisionConfig, PlayerMovementState,
 };
 use koa_voxel::game::weather::{WeatherController, WeatherPhase};
@@ -227,8 +227,10 @@ fn structure_clearance_removes_the_whole_tree_across_section_borders() {
 fn test_block_registry_and_placeable() {
     let reg = BlockRegistry::new();
     assert_eq!(reg.all().len(), block_id::BLOCK_COUNT);
-    assert_eq!(block_id::BLOCK_COUNT, 135);
-    assert_eq!(tex_layer::TEXTURE_LAYER_COUNT, 131);
+    // Saves store these ids: the lists only ever grow at the end.
+    assert_eq!(block_id::BLOCK_COUNT, 217);
+    assert_eq!(tex_layer::TEXTURE_LAYER_COUNT, 170);
+    assert_eq!((block_id::BOOKSHELF, block_id::TORCH, block_id::SHAPED), (134, 146, 162));
     for id in block_id::TALL_GRASS..=block_id::PETAL_CARPET {
         assert!(is_flora(id));
         assert!(is_placeable(id));
@@ -302,6 +304,7 @@ fn world_metadata_preserves_full_unsigned_seed_range() {
             seed,
             preset: TerrainPreset::Balanced,
             mode: WorldMode::Survival,
+            cities: koa_voxel::world::terrain::CityRule::None,
             last_played_secs: 0,
         };
         let stored = toml::to_string(&meta).unwrap();
@@ -555,7 +558,7 @@ fn test_earth_biomes_diversity_and_slope_stratigraphy() {
             );
             if b == block_id::SNOW
                 || b == block_id::STONE
-                || b == block_id::LIMESTONE
+                || b == block_id::PALE_ROCK
                 || b == block_id::GRANITE
             {
                 found_alpine_top = true;
@@ -1058,7 +1061,7 @@ fn test_chat_commands_and_gamerules() {
     run_cmd!("/locate structure 도시");
     assert!(chat.messages.back().unwrap().text.contains("City"));
     run_cmd!("/tp city");
-    assert!(chat.messages.back().unwrap().text.contains("현수교"));
+    assert!(chat.messages.back().unwrap().text.contains("도시 입구"));
     let arrival = pos;
     assert!(pos.y > 64.0 && (yaw + std::f64::consts::FRAC_PI_2).abs() < 0.001);
 
@@ -1557,7 +1560,8 @@ fn cities_generate_on_flat_land_with_streets_and_lots() {
 #[test]
 fn city_simulation_stays_stable_for_a_month() {
     use koa_voxel::game::city::{CityState, MAX_RESIDENTS};
-    use koa_voxel::world::city::{LotKind, CITY_HALL_LOT};
+    use koa_voxel::world::city::LotKind;
+    use koa_voxel::world::metro::CITY_HALL_LOT;
     for seed in [12345_u64, 0xDEAD_BEEF, 77, u64::MAX - 3] {
         let mut city = CityState::new([0, 70, 0], seed, 0);
         assert_eq!(city.lots[CITY_HALL_LOT].state.kind, LotKind::CityHall);
@@ -1609,8 +1613,9 @@ fn city_players_can_trade_invest_and_govern() {
     let firm = city.firms.iter().position(|f| f.last_profit > 0.0).unwrap_or(0);
     assert!(city.invest(firm, 5));
     assert!(city.firms[firm].player_shares > 0);
-    // Not the mayor yet: no demolitions or policies.
-    let lot = (0..25).find(|&i| city.lots[i].state.kind == LotKind::Housing).unwrap();
+    // Voted out: no demolitions or policies.
+    city.gov.player_mayor = false;
+    let lot = (0..city.lots.len()).find(|&i| city.lots[i].state.kind == LotKind::Housing).unwrap();
     assert!(!city.order_demolition(lot));
     city.reputation = 35.0;
     assert!(city.run_for_mayor());
@@ -1835,4 +1840,83 @@ fn village_houses_have_two_high_doors() {
     }
     assert!(houses > 0);
     assert!(doors >= houses, "each cottage has a two-high door ({doors} doors, {houses} houses)");
+}
+
+/// A grounded player walks up slabs and stairs, but not up whole blocks, and stands on half height.
+#[test]
+fn half_blocks_are_climbed_by_walking() {
+    let blocks = BlockRegistry::new();
+    let world = World::new_with_dimension(7, TerrainPreset::Balanced, DimensionId::Overworld, None, None, None);
+    let cfg = PlayerCollisionConfig::default();
+    let y = 200;
+    for x in -2..8 {
+        for z in -2..3 {
+            let _ = world.get_block(x, y, z, true);
+            let _ = world.get_block(x, y + 8, z, true);
+            world.set_block(x, y, z, block_id::STONE);
+        }
+    }
+    let walk = |start_y: f64, steps: usize| {
+        let mut p = DVec3::new(0.5, start_y + cfg.eye_height + 0.002, 0.5);
+        for _ in 0..steps {
+            p = move_player_in_world_with_sneak(&world, &blocks, p, DVec3::new(0.08, -0.05, 0.0), &cfg, false).eye_position;
+        }
+        (p.x, p.y - cfg.eye_height)
+    };
+    let slab = block_id::SHAPED;
+    let stair_up_x = block_id::SHAPED + 2;
+    let fill = |x: i32, dy: i32, id| for z in -2..3 { world.set_block(x, y + dy, z, id); };
+    // Slab, then a full block: two half steps.
+    fill(2, 1, slab);
+    for x in 3..8 { fill(x, 1, block_id::STONE); }
+    let (x, h) = walk(201.0, 60);
+    assert!(x > 4.0 && (h - 202.0).abs() < 0.02, "slab ramp: {x} {h}");
+    // Without the slab the full block stops the player.
+    fill(2, 1, block_id::AIR);
+    let (x, h) = walk(201.0, 60);
+    assert!(x < 3.0 && (h - 201.0).abs() < 0.02, "wall: {x} {h}");
+    // One stair block replaces the slab.
+    fill(2, 1, stair_up_x);
+    let (x, h) = walk(201.0, 60);
+    assert!(x > 4.0 && (h - 202.0).abs() < 0.02, "stairs: {x} {h}");
+    // A low slab carries the player half a block up.
+    for x in 2..8 { fill(x, 1, slab); }
+    let (_, h) = walk(201.0, 60);
+    assert!((h - 201.5).abs() < 0.02, "on slabs: {h}");
+    assert!(has_ground_support(&world, &blocks, DVec3::new(4.5, 201.5 + cfg.eye_height, 0.5), &cfg));
+}
+
+/// Sessions written before game rules were saved still load, and new ones keep them.
+#[test]
+fn sessions_keep_gamerules_and_spawn_point() {
+    let rules = GameRules { do_mob_spawning: false, random_tick_speed: 9, ..GameRules::default() };
+    let text = toml::to_string(&rules).unwrap();
+    let back: GameRules = toml::from_str(&text).unwrap();
+    assert!(!back.do_mob_spawning && back.random_tick_speed == 9);
+    let old: GameRules = toml::from_str("").unwrap();
+    assert!(old.do_mob_spawning && old.random_tick_speed == 3);
+}
+
+/// Every symbol the interface draws has a glyph; missing ones would show up as empty boxes.
+#[cfg(windows)]
+#[test]
+fn interface_symbols_have_glyphs() {
+    if !std::path::Path::new(r"C:\Windows\Fonts\malgun.ttf").exists() { return; }
+    let ctx = egui::Context::default();
+    koa_voxel::render::ui::configure_korean_fonts(&ctx);
+    let _ = ctx.run(egui::RawInput::default(), |_| {});
+    let sources = [
+        include_str!("../src/render/ui.rs"), include_str!("../src/render/hud.rs"), include_str!("../src/main.rs"),
+        include_str!("../src/play.rs"), include_str!("../src/game/quests.rs"), include_str!("../src/game/city.rs"),
+        include_str!("../src/game/alchemy.rs"), include_str!("../src/game/economy.rs"), include_str!("../src/game/commands.rs"),
+        include_str!("../src/game/items.rs"), include_str!("../src/game/weather.rs"),
+    ];
+    let font = egui::FontId::proportional(14.0);
+    let mut missing: BTreeSet<char> = BTreeSet::new();
+    for line in sources.iter().flat_map(|s| s.lines()) {
+        let line = line.trim_start();
+        if line.starts_with("//") { continue; }
+        missing.extend(line.chars().filter(|c| !c.is_ascii() && *c != '\u{fe0f}' && !ctx.fonts(|f| f.has_glyph(&font, *c))));
+    }
+    assert!(missing.is_empty(), "no glyph for {missing:?}");
 }

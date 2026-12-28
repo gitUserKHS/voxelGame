@@ -14,7 +14,9 @@ use crate::world::adventure::JournalState;
 use crate::world::block::{block_id, BlockRegistry};
 use crate::world::dimension::DimensionId;
 use crate::world::terrain::{Biome, TerrainPreset};
-use crate::world::types::DVec3;
+use crate::world::types::{DVec3, IVec3};
+use super::hud::{draw_death, draw_play_hud, draw_title, draw_toolbox, draw_world_select};
+pub use super::hud::{DeathInfo, FloatLabel, PlayHud};
 use egui::{Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Frame, RichText, Stroke, Vec2};
 use winit::keyboard::KeyCode;
 
@@ -61,6 +63,10 @@ pub enum UiCommand {
     CityPolicy(f32, [f32; 4]),
     CityDonate(usize),
     CityRunForMayor,
+    /// Get up again after dying.
+    Respawn,
+    /// A click in the creative building toolbox.
+    Build(crate::game::build::BuildCommand),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,7 +79,9 @@ pub enum SettingsTab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InventoryFilter {
     All,
-    Blocks,
+    Building,
+    Nature,
+    Decoration,
     Tools,
     Resources,
 }
@@ -102,8 +110,12 @@ pub struct UiState {
     pub city_tab: u8,
     /// Selected lot on the city planning map.
     pub city_lot: usize,
+    /// What the planning map colors show: use, occupancy or profit.
+    pub city_map: u8,
     /// Mayor policy draft (tax, budget) while editing.
     pub city_policy: Option<(f32, [f32; 4])>,
+    /// Material picked in the building toolbox.
+    pub build_block: Option<crate::world::types::BlockId>,
 }
 
 impl Default for UiState {
@@ -114,10 +126,10 @@ impl Default for UiState {
             inv_search: String::new(),
             show_recipes: false,
             world_mode_filter: None,
-            new_world_mode: WorldMode::Creative,
+            new_world_mode: WorldMode::Survival,
             new_world_name: "새 모험 월드".into(),
             new_world_seed: String::new(),
-            new_world_preset: TerrainPreset::Balanced,
+            new_world_preset: TerrainPreset::Grand,
             rebinding_action: None,
             toast_text: None,
             toast_timer: 0.0,
@@ -129,8 +141,10 @@ impl Default for UiState {
             journal_tab: 0,
             trade_tab: 1,
             city_tab: 0,
-            city_lot: crate::world::city::CITY_HALL_LOT,
+            city_lot: crate::world::metro::CITY_HALL_LOT,
+            city_map: 0,
             city_policy: None,
+            build_block: None,
         }
     }
 }
@@ -158,6 +172,8 @@ pub struct AdventureUi<'a> {
     pub market: Option<&'a crate::game::economy::VillageEconomy>,
     /// City whose hall screen is open.
     pub city: Option<&'a crate::game::city::CityState>,
+    /// City the player runs, for the mayor HUD (City worlds only).
+    pub mayor_hud: Option<&'a crate::game::city::CityState>,
     /// Absolute in-game hour (for citizen activities).
     pub hour: i64,
     /// Contents of the storage box whose screen is open.
@@ -166,6 +182,8 @@ pub struct AdventureUi<'a> {
     pub shelves: u32,
     /// Breath left underwater (seconds, 10 = full).
     pub air: f32,
+    /// Fighting, rewards, death and building tools.
+    pub play: PlayHud<'a>,
 }
 
 impl UiState {
@@ -207,6 +225,10 @@ impl UiState {
     }
 }
 
+pub(super) fn title_family() -> FontFamily {
+    FontFamily::Name("title".into())
+}
+
 pub fn configure_korean_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let candidates = [
@@ -234,6 +256,13 @@ pub fn configure_korean_fonts(ctx: &egui::Context) {
             break;
         }
     }
+    // Bold face for big titles; falls back to the regular one.
+    let mut title = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\malgunbd.ttf") {
+        fonts.font_data.insert("korean_bold".to_owned(), FontData::from_owned(bytes).into());
+        title.insert(0, "korean_bold".to_owned());
+    }
+    fonts.families.insert(title_family(), title);
     ctx.set_fonts(fonts);
 
     ctx.set_theme(egui::Theme::Dark);
@@ -249,7 +278,7 @@ pub fn configure_korean_fonts(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-fn glass_frame() -> Frame {
+pub(super) fn glass_frame() -> Frame {
     Frame::new()
         .fill(Color32::from_rgba_unmultiplied(14, 18, 26, 236))
         .stroke(Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(245, 206, 132, 130)))
@@ -257,7 +286,7 @@ fn glass_frame() -> Frame {
         .inner_margin(egui::Margin::same(20))
 }
 
-fn pill_frame() -> Frame {
+pub(super) fn pill_frame() -> Frame {
     Frame::new()
         .fill(Color32::from_rgba_unmultiplied(16, 20, 28, 185))
         .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42)))
@@ -307,6 +336,10 @@ pub fn build_ui(
     last_pressed_key: Option<KeyCode>,
 ) -> UiCommand {
     let mut cmd = UiCommand::None;
+    let zoom = settings.ui_scale.clamp(0.75, 2.0);
+    if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+        ctx.set_zoom_factor(zoom);
+    }
 
     // Handle active key rebinding capture
     if let (Some(action), Some(kc)) = (ui_state.rebinding_action, last_pressed_key) {
@@ -320,133 +353,18 @@ pub fn build_ui(
     }
 
     match screen {
-        ScreenState::Title => {
-            egui::Window::new("title_menu")
-                .title_bar(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .frame(glass_frame())
-                .show(ctx, |ui| {
-                    ui.set_width(360.0);
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new("KOAVOXEL")
-                                .size(34.0)
-                                .strong()
-                                .color(Color32::from_rgb(252, 224, 152)),
-                        );
-                        ui.label(
-                            RichText::new("따뜻한 빛과 바람이 머무는 순수 Rust 복셀 샌드박스")
-                                .size(13.0)
-                                .color(Color32::from_rgb(205, 214, 226)),
-                        );
-                        ui.add_space(18.0);
+        ScreenState::Title => draw_title(ctx, worlds, active_world_id, gpu_name, &mut cmd),
 
-                        let btn_size = Vec2::new(300.0, 40.0);
-                        if ui.add_sized(btn_size, egui::Button::new(RichText::new("▶  계속 탐험하기").size(16.0))).clicked() {
-                            cmd = UiCommand::EnterWorld;
-                        }
-                        ui.add_space(8.0);
-                        if ui.add_sized(btn_size, egui::Button::new(RichText::new("🌍  월드 목록 / 새 월드").size(15.0))).clicked() {
-                            cmd = UiCommand::OpenScreen(ScreenState::WorldSelect);
-                        }
-                        ui.add_space(8.0);
-                        if ui.add_sized(btn_size, egui::Button::new(RichText::new("✨  셰이더 & 설정 (F10)").size(15.0))).clicked() {
-                            cmd = UiCommand::OpenScreen(ScreenState::Settings);
-                        }
-                        ui.add_space(8.0);
-                        if ui.add_sized(btn_size, egui::Button::new(RichText::new("종료").size(15.0))).clicked() {
-                            cmd = UiCommand::SaveAndQuit;
-                        }
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(format!("GPU: {gpu_name} ({backend_name}) · Made for Dayun"))
-                                .size(11.0)
-                                .color(Color32::from_rgb(150, 160, 175)),
-                        );
-                    });
-                });
-        }
+        ScreenState::WorldSelect => draw_world_select(ctx, ui_state, worlds, active_world_id, &mut cmd),
 
-        ScreenState::WorldSelect => {
-            egui::Window::new("world_select")
-                .title_bar(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .frame(glass_frame())
-                .show(ctx, |ui| {
-                    ui.set_width(520.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("월드 목록").size(22.0).strong().color(Color32::from_rgb(252, 224, 152)));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("← 뒤로 (Esc)").clicked() {
-                                cmd = UiCommand::OpenScreen(ScreenState::Title);
-                            }
-                        });
-                    });
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut ui_state.world_mode_filter, None, "전체");
-                        for mode in WorldMode::ALL {
-                            ui.selectable_value(&mut ui_state.world_mode_filter, Some(mode), mode.label());
-                        }
-                    });
+        ScreenState::Death => match adventure.play.death {
+            Some(info) => draw_death(ctx, info, &mut cmd),
+            None => cmd = UiCommand::Resume,
+        },
 
-                    egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                        for w in worlds.iter().filter(|w| ui_state.world_mode_filter.is_none_or(|m| m == w.mode)) {
-                            let active = w.id == active_world_id;
-                            ui.horizontal(|ui| {
-                                let label = if active {
-                                    format!("★ {}  ·  {}  ·  {}", w.name, w.mode.label(), w.preset.label_ko())
-                                } else {
-                                    format!("{}  ·  {}  ·  {}", w.name, w.mode.label(), w.preset.label_ko())
-                                };
-                                if ui.selectable_label(active, label).clicked() {
-                                    cmd = UiCommand::SwitchWorld(w.id.clone());
-                                }
-                            });
-                        }
-                    });
-
-                    ui.separator();
-                    ui.label(RichText::new("새 월드 만들기").size(16.0).strong());
-                    ui.horizontal(|ui| {
-                        ui.label("이름:");
-                        ui.text_edit_singleline(&mut ui_state.new_world_name);
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("시드:");
-                        ui.text_edit_singleline(&mut ui_state.new_world_seed);
-                        ui.label("(비우면 랜덤)");
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("지형:");
-                        for preset in [TerrainPreset::Balanced, TerrainPreset::Highlands, TerrainPreset::Archipelago] {
-                            ui.selectable_value(&mut ui_state.new_world_preset, preset, preset.label_ko());
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("게임 모드");
-                        for mode in WorldMode::ALL {
-                            ui.selectable_value(&mut ui_state.new_world_mode, mode, mode.label());
-                        }
-                    });
-                    ui.label(if ui_state.new_world_mode.creative() {
-                        "자유 비행과 전체 아이템 목록을 사용할 수 있어."
-                    } else {
-                        "빈손으로 시작해. 자원을 직접 모으며 체력과 기력을 관리해."
-                    });
-                    ui.add_space(6.0);
-                    if ui.button("✨ 새 월드 생성 및 입장").clicked() {
-                        cmd = UiCommand::CreateWorld {
-                            name: ui_state.new_world_name.clone(),
-                            seed: ui_state.new_world_seed.clone(),
-                            preset: ui_state.new_world_preset,
-                            mode: ui_state.new_world_mode,
-                        };
-                    }
-                });
+        ScreenState::Toolbox => {
+            draw_toolbox(ctx, ui_state, adventure.play.tools, hotbar, blocks, block_icons, &mut cmd);
+            draw_hotbar(ctx, hotbar, blocks, block_icons, adventure.mode);
         }
 
         ScreenState::Playing | ScreenState::Chat => {
@@ -528,6 +446,11 @@ pub fn build_ui(
                         });
                     });
 
+                if let Some(city) = adventure.mayor_hud {
+                    let key = controls.bindings.get(&Action::OpenCityHall).map_or("", |k| k.trim_start_matches("Key"));
+                    draw_mayor_hud(ctx, city, key);
+                }
+
                 // Top-center minimalist frosted-glass compass strip + sun/moon marker
                 draw_compass_strip(ctx, yaw, sun_azimuth, is_day, adventure.compass);
 
@@ -565,10 +488,11 @@ pub fn build_ui(
                 egui::Area::new("hud_hint".into())
                     .anchor(Align2::RIGHT_TOP, Vec2::new(-14.0, 14.0))
                     .show(ctx, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         pill_frame().show(ui, |ui| {
                             ui.label(
                                 RichText::new(format!("{}  ·  🎥 {} (F5)", if adventure.mode.creative() {
-                                    "Space×2 비행 · E 가방 · J 일지"
+                                    "Space×2 비행 · V 설계 도구 · E 가방"
                                 } else {
                                     "Ctrl 달리기 · E 가방 · J 일지"
                                 }, adventure.camera_label))
@@ -794,7 +718,7 @@ pub fn build_ui(
                                 .text(format!("{done} / {}", Challenge::ALL.len())));
                             ui.add_space(4.0);
                             ui.label(RichText::new("다음 도전").small().color(Color32::from_gray(170)));
-                            for c in Challenge::ALL.iter().filter(|c| !adventure.challenges.has(**c)).take(4) {
+                            for c in Challenge::PATH.iter().chain(Challenge::ALL.iter().filter(|c| !Challenge::PATH.contains(c))).filter(|c| !adventure.challenges.has(**c)).take(4) {
                                 ui.label(RichText::new(format!("{}  {} — {}", c.icon(), c.title(), c.goal())).size(12.0)
                                     .color(Color32::from_gray(215)));
                             }
@@ -819,7 +743,7 @@ pub fn build_ui(
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("셰이더 & 환경 설정").size(22.0).strong().color(Color32::from_rgb(252, 224, 152)));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("✕ 닫기 (Esc)").clicked() {
+                            if ui.button("× 닫기 (Esc)").clicked() {
                                 cmd = UiCommand::Resume;
                             }
                         });
@@ -891,6 +815,14 @@ pub fn build_ui(
                                     }
                                     ui.checkbox(&mut settings.vsync, "수직 동기화 (VSync)");
                                 });
+                                ui.horizontal(|ui| {
+                                    ui.label("화면 글자 크기:");
+                                    for (scale, label) in [(0.85, "작게"), (1.0, "보통"), (1.2, "크게"), (1.45, "아주 크게")] {
+                                        if ui.selectable_label((settings.ui_scale - scale).abs() < 0.01, label).clicked() {
+                                            settings.ui_scale = scale;
+                                        }
+                                    }
+                                });
                                 ui.add(egui::Slider::new(&mut settings.fov_degrees, 55.0..=100.0).text("시야각 (FOV)"));
                                 ui.add(egui::Slider::new(&mut settings.mouse_sensitivity, 0.0003..=0.005).text("마우스 감도"));
                                 ui.checkbox(&mut settings.invert_y, "마우스 상하 반전");
@@ -947,7 +879,8 @@ pub fn build_ui(
                     });
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                        for (filter, label) in [(InventoryFilter::All, "전체"), (InventoryFilter::Blocks, "블록"),
+                        for (filter, label) in [(InventoryFilter::All, "전체"), (InventoryFilter::Building, "건축"),
+                            (InventoryFilter::Nature, "자연"), (InventoryFilter::Decoration, "꾸미기"),
                             (InventoryFilter::Tools, "도구"), (InventoryFilter::Resources, "재료")]
                         {
                             ui.selectable_value(&mut ui_state.inv_filter, filter, label);
@@ -993,7 +926,9 @@ pub fn build_ui(
                     let visible: Vec<_> = items.into_iter().filter(|def| {
                         let category = match ui_state.inv_filter {
                             InventoryFilter::All => true,
-                            InventoryFilter::Blocks => matches!(def.category, ItemCategory::Nature | ItemCategory::Building | ItemCategory::Decoration),
+                            InventoryFilter::Building => def.category == ItemCategory::Building,
+                            InventoryFilter::Nature => def.category == ItemCategory::Nature,
+                            InventoryFilter::Decoration => def.category == ItemCategory::Decoration,
                             InventoryFilter::Tools => def.category == ItemCategory::Tool,
                             InventoryFilter::Resources => def.category == ItemCategory::Resource,
                         };
@@ -1213,7 +1148,7 @@ pub fn build_ui(
 
         ScreenState::City => {
             if let Some(city) = adventure.city {
-                draw_city_hall(ctx, city, hotbar, blocks, block_icons, &adventure, ui_state, &mut cmd);
+                draw_city_hall(ctx, city, hotbar, blocks, block_icons, &adventure, ui_state, player_pos, &mut cmd);
             } else {
                 cmd = UiCommand::Resume;
             }
@@ -1328,6 +1263,7 @@ pub fn build_ui(
 
     if !hide_hud && matches!(screen, ScreenState::Playing | ScreenState::Chat) {
         draw_adventure_hud(ctx, &adventure);
+        draw_play_hud(ctx, &adventure.play, adventure.mode, adventure.homestead.health, adventure.challenges, blocks, block_icons);
     }
     if !matches!(screen, ScreenState::Title | ScreenState::WorldSelect) {
         draw_achievement(ctx, ui_state);
@@ -1421,7 +1357,7 @@ fn draw_adventure_hud(ctx: &egui::Context, state: &AdventureUi<'_>) {
     }
     if !state.homestead.effects.active.is_empty() {
         egui::Area::new("potion_effects".into())
-            .anchor(Align2::RIGHT_TOP, Vec2::new(-14.0, 150.0))
+            .anchor(Align2::RIGHT_TOP, Vec2::new(-14.0, 190.0))
             .interactable(false)
             .show(ctx, |ui| {
                 pill_frame().show(ui, |ui| {
@@ -1498,7 +1434,7 @@ fn draw_achievement(ctx: &egui::Context, ui_state: &UiState) {
     let t = ui_state.achievement_timer;
     let slide = ((4.5 - t) / 0.35).clamp(0.0, 1.0).min((t / 0.35).clamp(0.0, 1.0));
     egui::Area::new("achievement_card".into())
-        .anchor(Align2::RIGHT_TOP, Vec2::new(-14.0 + (1.0 - slide) * 320.0, 64.0))
+        .anchor(Align2::RIGHT_TOP, Vec2::new(-14.0 + (1.0 - slide) * 320.0, 112.0))
         .interactable(false)
         .show(ctx, |ui| {
             Frame::new()
@@ -1557,7 +1493,7 @@ fn draw_challenge_grid(ui: &mut egui::Ui, book: crate::game::quests::ChallengeBo
     });
 }
 
-fn paint_item_icon(painter: &egui::Painter, rect: egui::Rect, def: ItemDefinition, icons: &[egui::TextureHandle]) {
+pub(super) fn paint_item_icon(painter: &egui::Painter, rect: egui::Rect, def: ItemDefinition, icons: &[egui::TextureHandle]) {
     if let Some(tex) = crate::render::icons::icon_index(def.id).and_then(|i| icons.get(i)) {
         painter.image(tex.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
     } else {
@@ -1710,7 +1646,7 @@ fn draw_compass_strip(ctx: &egui::Context, yaw: f64, sun_azimuth: f64, is_day: b
                 let (glyph, col) = if is_day {
                     ("☀", Color32::from_rgb(255, 212, 92))
                 } else {
-                    ("☽", Color32::from_rgb(176, 205, 255))
+                    ("🌙", Color32::from_rgb(176, 205, 255))
                 };
                 p.text(
                     egui::Pos2::new(sx, cy),
@@ -1754,6 +1690,42 @@ fn chat_tone_color(tone: ChatTone, alpha: u8) -> Color32 {
     }
 }
 
+/// `1234567` as `1,234,567`.
+fn grouped(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(','); }
+        out.push(c);
+    }
+    out
+}
+
+/// Mayor's strip under the status pill: key figures and the current milestone.
+fn draw_mayor_hud(ctx: &egui::Context, city: &crate::game::city::CityState, key: &str) {
+    egui::Area::new("mayor_hud".into()).anchor(Align2::LEFT_TOP, Vec2::new(14.0, 58.0)).show(ctx, |ui| {
+        pill_frame().show(ui, |ui| {
+            ui.set_max_width(300.0);
+            ui.label(RichText::new(format!("🏤 {}  ·  [{key}] 시청", city.name)).size(14.0).strong().color(Color32::from_rgb(190, 220, 255)));
+            ui.horizontal(|ui| {
+                city_stat(ui, "인구", grouped(city.population()), Color32::WHITE);
+                city_stat(ui, "시 금고", format!("{:.0}", city.gov.treasury), Color32::from_rgb(255, 214, 120));
+                city_stat(ui, "행복도", format!("{:.0}%", city.mood() * 100.0), Color32::from_rgb(170, 226, 170));
+                city_stat(ui, "지지율", format!("{:.0}%", city.gov.approval * 100.0), Color32::from_rgb(244, 176, 214));
+            });
+            if let Some(m) = city.milestone() {
+                ui.add_space(3.0);
+                ui.label(RichText::new(format!("🏆 {}", m.title)).size(13.0).color(Color32::from_rgb(255, 226, 150)));
+                ui.add(egui::ProgressBar::new((m.progress / m.goal).clamp(0.0, 1.0)).desired_width(270.0).desired_height(14.0)
+                    .text(RichText::new(format!("{} / {}", grouped(m.progress.max(0.0) as u32), grouped(m.goal as u32))).size(10.0)));
+                ui.label(RichText::new(m.hint).size(11.0).color(Color32::from_gray(190)));
+            } else {
+                ui.label(RichText::new("🏆 모든 시장 목표를 이뤘어!").size(12.0).color(Color32::from_rgb(255, 226, 150)));
+            }
+        });
+    });
+}
+
 fn city_stat(ui: &mut egui::Ui, label: &str, value: String, color: Color32) {
     ui.vertical(|ui| {
         ui.label(RichText::new(label).small().color(Color32::from_gray(165)));
@@ -1790,10 +1762,12 @@ fn draw_city_hall(
     block_icons: &[egui::TextureHandle],
     adventure: &AdventureUi,
     ui_state: &mut UiState,
+    player_pos: DVec3,
     cmd: &mut UiCommand,
 ) {
     use crate::game::city::{CityGood, CityState, BUDGET_LABELS, PARTIES, PARTY_COUNT};
-    use crate::world::city::{LotKind, LOTS_PER_SIDE, LOT_COUNT};
+    use crate::world::city::{LotKind, LotState};
+    use crate::world::metro::{self, LOT_COUNT};
     let creative = adventure.mode.creative();
     let tokens = hotbar.count(item::TOKEN);
     let gold = Color32::from_rgb(255, 214, 120);
@@ -1801,7 +1775,7 @@ fn draw_city_hall(
         .title_bar(false).resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
         .show(ctx, |ui| {
-            ui.set_width(640.0_f32.min(ctx.screen_rect().width() - 35.0));
+            ui.set_width(760.0_f32.min(ctx.screen_rect().width() - 35.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("🏤 {} 시청", city.name)).size(22.0).strong().color(Color32::from_rgb(190, 220, 255)));
                 ui.label(RichText::new(format!("보유 주화 {tokens}개")).color(gold));
@@ -2002,62 +1976,91 @@ fn draw_city_hall(
                         }
                     });
                     ui.separator();
-                    ui.small("시청 남쪽 네온 지붕 아래 계단으로 내려가 봐. 지하 화물로 양 끝에 보물이 있어.");
+                    ui.small("모노레일 역이나 시청의 서버 랙에서도 물류 의뢰를 열 수 있어.");
                 }
                 4 => {
                     ui.horizontal(|ui| {
-                        let cell = 34.0;
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(cell * LOTS_PER_SIDE as f32 + 8.0), egui::Sense::click());
-                        let painter = ui.painter();
-                        painter.rect_filled(rect, 4.0, Color32::from_rgb(52, 52, 58));
+                        ui.label("지도 색:");
+                        for (i, name) in ["용도", "입주율", "회사 이익"].into_iter().enumerate() {
+                            ui.selectable_value(&mut ui_state.city_map, i as u8, name);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let side = (metro::SPAN as f32).min(ctx.screen_rect().height() - 300.0).max(260.0);
+                        let scale = side / metro::SPAN as f32;
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::click());
+                        let painter = ui.painter_at(rect);
+                        let map = |x: f32, z: f32| rect.center() + Vec2::new(x, z) * scale;
+                        painter.rect_filled(rect, 4.0, Color32::from_rgb(46, 48, 56));
+                        // Boulevards, the river and the monorail ring lie under the lots.
+                        let half = metro::HALF as f32;
+                        for g in metro::WIDE_GAPS {
+                            let at = metro::gap_center(g) as f32;
+                            let road = Stroke::new(metro::BOULEVARD as f32 * scale, Color32::from_rgb(86, 90, 100));
+                            painter.line_segment([map(at, -half), map(at, half)], road);
+                            painter.line_segment([map(-half, at), map(half, at)], road);
+                        }
+                        for x in (-metro::HALF..metro::HALF).step_by(6) {
+                            let (mid, wide) = metro::river(city.seed, f64::from(x));
+                            painter.rect_filled(egui::Rect::from_min_max(map(x as f32, (mid - wide) as f32), map(x as f32 + 6.5, (mid + wide) as f32)),
+                                0.0, Color32::from_rgb(52, 140, 196));
+                        }
+                        for g in metro::WIDE_GAPS {
+                            let at = metro::gap_center(g) as f32;
+                            painter.line_segment([map(at, -146.0), map(at, -66.0)], Stroke::new(4.0_f32, Color32::from_rgb(214, 220, 230)));
+                        }
+                        let mut tenants = vec![0usize; LOT_COUNT];
+                        for r in &city.residents { tenants[usize::from(r.home)] += 1; }
+                        let heat = |t: f32| {
+                            let t = t.clamp(0.0, 1.0);
+                            Color32::from_rgb((224.0 - 150.0 * t) as u8, (84.0 + 124.0 * t) as u8, (76.0 + 40.0 * t) as u8)
+                        };
                         for i in 0..LOT_COUNT {
-                            let (col, row) = crate::world::city::lot_grid(i);
-                            let r = egui::Rect::from_min_size(rect.min + Vec2::new(4.0 + col as f32 * cell, 4.0 + row as f32 * cell), Vec2::splat(cell - 4.0));
                             let lot = &city.lots[i];
-                            let [cr, cg, cb] = lot.state.kind.map_color();
-                            if lot.state.kind == LotKind::Wild { continue; }
-                            painter.rect_filled(r, 3.0, Color32::from_rgb(cr, cg, cb));
+                            let kind = lot.state.kind;
+                            if kind == LotKind::Wild || kind == LotKind::Landmark { continue; }
+                            let o = metro::lot_origin(IVec3::new(0, 0, 0), i);
+                            let r = egui::Rect::from_min_max(map(o.x as f32 + 0.5, o.z as f32 + 0.5), map(o.x as f32 + 15.5, o.z as f32 + 15.5));
+                            let [cr, cg, cb] = kind.map_color();
+                            let gray = Color32::from_rgb(74, 78, 88);
+                            let color = match ui_state.city_map {
+                                1 if lot.housing_capacity() > 0 => heat(tenants[i] as f32 / lot.housing_capacity() as f32),
+                                2 => city.firm_at(i).map_or(gray, |f| heat(0.5 + city.firms[f].last_profit * 0.06)),
+                                1 => gray,
+                                _ => Color32::from_rgb(cr, cg, cb),
+                            };
+                            painter.rect_filled(r, 2.0, color);
+                            if ui_state.city_map == 0 && kind.buildable() && lot.state.level > 1 {
+                                painter.text(r.center(), Align2::CENTER_CENTER, lot.state.level.to_string(), egui::FontId::proportional(9.0), Color32::from_black_alpha(190));
+                            } else if !kind.buildable() && kind != LotKind::Vacant && !kind.corridor() {
+                                painter.text(r.center(), Align2::CENTER_CENTER, kind.icon(), egui::FontId::proportional(11.0), Color32::WHITE);
+                            }
                             if lot.construction.is_some() {
-                                painter.rect_stroke(r, 3.0, egui::Stroke::new(2.0_f32, Color32::from_rgb(250, 200, 60)), egui::StrokeKind::Inside);
+                                painter.rect_stroke(r, 2.0, Stroke::new(2.0_f32, Color32::from_rgb(250, 200, 60)), egui::StrokeKind::Inside);
                             }
                             if i == ui_state.city_lot {
-                                painter.rect_stroke(r.expand(1.5), 3.0, egui::Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Outside);
+                                painter.rect_stroke(r.expand(1.5), 2.0, Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Outside);
                             }
-                            if !lot.state.kind.corridor() {
-                                painter.text(r.center(), Align2::CENTER_CENTER, lot.state.kind.icon(), egui::FontId::proportional(16.0), Color32::WHITE);
-                            }
-                            if lot.state.level > 1 {
-                                painter.text(r.right_bottom() - Vec2::new(2.0, 1.0), Align2::RIGHT_BOTTOM, lot.state.level.to_string(),
-                                    egui::FontId::proportional(10.0), Color32::WHITE);
-                            }
-                            if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| r.contains(p)) {
+                            if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| r.expand(scale * 2.0).contains(p)) {
                                 ui_state.city_lot = i;
                                 ui_state.city_policy = None;
                             }
                         }
-                        let map = |x: i32, z: i32| rect.center() + Vec2::new(x as f32, z as f32) * (cell / 20.0);
-                        for x in (-88..88).step_by(2) {
-                            let (n,s) = crate::world::city::banks(city.seed,x);
-                            painter.line_segment([map(x,n),map(x,s)],egui::Stroke::new(4.0_f32,Color32::from_rgb(55,163,207)));
-                            let z = crate::world::city::avenue_z(city.seed,x);
-                            let col = (x+90)/20;
-                            let row = (z+90)/20;
-                            if city.lots[crate::world::city::lot_index(col,row)].state.kind != LotKind::Wild {
-                                painter.line_segment([map(x,z),map(x+2,crate::world::city::avenue_z(city.seed,x+2))],egui::Stroke::new(5.0_f32,gold));
-                            }
+                        let (near, far) = (metro::gap_center(3) as f32, metro::gap_center(18) as f32);
+                        painter.rect_stroke(egui::Rect::from_min_max(map(near, near), map(far, far)), 4.0,
+                            Stroke::new(1.5_f32, Color32::from_rgb(110, 236, 255)), egui::StrokeKind::Middle);
+                        for site in metro::Site::ALL {
+                            let (x, z) = site.center();
+                            painter.text(map(x as f32, z as f32), Align2::CENTER_CENTER, site.label(), egui::FontId::proportional(11.0), Color32::from_rgb(255, 236, 170));
                         }
-                        for x in crate::world::city::BRIDGES {
-                            painter.line_segment([map(x,-51),map(x,-29)],egui::Stroke::new(if x==10 { 8.0_f32 } else { 5.0_f32 },Color32::WHITE));
-                        }
+                        let me = map(player_pos.x as f32 - metro::CENTER.x as f32, player_pos.z as f32 - metro::CENTER.z as f32);
+                        painter.circle(me, 4.0, Color32::from_rgb(255, 92, 92), Stroke::new(1.5_f32, Color32::WHITE));
                         ui.vertical(|ui| {
                             let i = ui_state.city_lot.min(LOT_COUNT - 1);
                             let lot = &city.lots[i];
-                            let district = crate::world::city::district(city.seed, i);
-                            let (col, row) = crate::world::city::lot_grid(i);
-                            let x = city.center[0] + (col - 4) * crate::world::city::PERIOD;
-                            let z = city.center[2] + (row - 4) * crate::world::city::PERIOD;
-                            ui.colored_label(gold, district.label());
-                            ui.small(format!("X {x}   Z {z}"));
+                            let o = metro::lot_origin(metro::CENTER, i);
+                            ui.colored_label(gold, metro::district(i));
+                            ui.small(format!("X {}   Z {}", o.x + 8, o.z + 8));
                             if lot.state.kind.corridor() {
                                 ui.strong(lot.state.kind.label());
                                 ui.label("공공 구역은 공사로 바꿀 수 없어.");
@@ -2105,13 +2108,15 @@ fn draw_city_hall(
                                     }
                                     if kind.buildable() && lot.state.level < kind.max_level() {
                                         let k = LotKind::ALL.iter().position(|&x| x == kind).unwrap_or(0);
-                                        if ui.button(format!("⬆ 재건축 Lv.{}", lot.state.level + 1)).clicked() {
+                                        let cost = CityState::public_cost(LotState::new(kind, lot.state.level + 1, 0));
+                                        if ui.add_enabled(city.gov.treasury >= cost, egui::Button::new(format!("⬆ 재건축 Lv.{} ({cost:.0})", lot.state.level + 1))).clicked() {
                                             *cmd = UiCommand::CityBuild(i, k);
                                         }
                                     }
                                     if kind == LotKind::Vacant {
                                         for (k, kind) in LotKind::ALL.into_iter().enumerate() {
-                                            if kind.buildable() && ui.small_button(format!("{} 시 예산", kind.icon())).clicked() {
+                                            let cost = CityState::public_cost(LotState::new(kind, 1, 0));
+                                            if kind.buildable() && ui.add_enabled(city.gov.treasury >= cost, egui::Button::new(format!("{}{} {cost:.0}", kind.icon(), kind.label()))).clicked() {
                                                 *cmd = UiCommand::CityBuild(i, k);
                                             }
                                         }
@@ -2120,11 +2125,11 @@ fn draw_city_hall(
                             }
                         });
                     });
-                    ui.small("북쪽 ↑   흰 선은 다리, 금빛 선은 사선 대로, 별은 전망대, 노란 테두리는 공사 중인 구획이야.");
+                    ui.small("북쪽 ↑   푸른 띠는 강, 하늘색 선은 모노레일, 빨간 점은 나, 노란 테두리는 공사 중인 구획이야.");
                 }
                 _ => {
                     ui.horizontal_wrapped(|ui| {
-                        city_stat(ui, "인구", format!("{}명", city.population()), Color32::WHITE);
+                        city_stat(ui, "인구", format!("{}명", grouped(city.population())), Color32::WHITE);
                         city_stat(ui, "도시 총생산", format!("{:.0}", city.gdp()), gold);
                         city_stat(ui, "실업률", format!("{:.0}%", city.unemployment() * 100.0),
                             if city.unemployment() > 0.25 { Color32::from_rgb(230, 120, 100) } else { Color32::from_rgb(150, 215, 150) });

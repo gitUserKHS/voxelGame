@@ -74,22 +74,41 @@ fn hash12(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-fn wave_height(p: vec2<f32>, t: f32) -> f32 {
-    let w1 = sin(p.x * 1.45 + p.y * 0.65 + t * 2.2) * 0.38;
-    let w2 = sin(p.x * 0.72 - p.y * 1.25 - t * 1.7 + 1.4) * 0.28;
-    let w3 = sin((p.x + p.y) * 2.6 - t * 3.1) * 0.14;
-    let w4 = cos((p.x * 1.9 - p.y * 2.1) + t * 2.5) * 0.10;
-    return w1 + w2 + w3 + w4;
+fn value_noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    var f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    let a = hash12(i);
+    let b = hash12(i + vec2<f32>(1.0, 0.0));
+    let c = hash12(i + vec2<f32>(0.0, 1.0));
+    let d = hash12(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+/// Slope of the open water: six wave trains bent by drifting currents so crests never line up in a grid.
+/// Short waves calm down with distance, where they would only shimmer.
+fn wave_slope(p: vec2<f32>, t: f32, dist: f32) -> vec2<f32> {
+    let bend = value_noise2(p * 0.11 + vec2<f32>(t * 0.05, -t * 0.03)) * 6.0;
+    let stir = value_noise2(p * 0.34 + vec2<f32>(-t * 0.09, t * 0.07)) * 4.5;
+    let calm = mix(0.45, 1.25, value_noise2(p * 0.023 + vec2<f32>(t * 0.02, 4.0)));
+    var waves = array<vec4<f32>, 6>(
+        vec4<f32>(0.91, 0.41, 0.42, 0.34), vec4<f32>(-0.34, 0.94, 0.71, 0.32), vec4<f32>(0.62, -0.78, 1.17, 0.30),
+        vec4<f32>(-0.86, -0.51, 1.93, 0.27), vec4<f32>(0.17, 0.98, 3.13, 0.24), vec4<f32>(0.98, -0.20, 4.90, 0.20),
+    );
+    var s = vec2<f32>(0.0);
+    for (var i = 0; i < 6; i++) {
+        let w = waves[i];
+        let phase = dot(w.xy, p) * w.z + t * (0.7 + sqrt(w.z) * 1.25) + bend * (0.5 + 0.12 * f32(i)) + stir * 0.22 * f32(i);
+        s += w.xy * cos(phase) * w.w * (1.0 - smoothstep(70.0 / w.z, 190.0 / w.z, dist));
+    }
+    return s * calm;
 }
 
 fn water_normal(wp: vec3<f32>, geom_n: vec3<f32>, t: f32, precip: f32, amp: f32) -> vec3<f32> {
     let p = wp.xz;
-    let e = 0.08;
-    let h0 = wave_height(p, t);
-    let hx = wave_height(p + vec2<f32>(e, 0.0), t);
-    let hz = wave_height(p + vec2<f32>(0.0, e), t);
-    var dx = (h0 - hx) / e;
-    var dz = (h0 - hz) / e;
+    let slope = wave_slope(p, t, distance(wp, frame.cam_pos_and_day.xyz));
+    var dx = -slope.x;
+    var dz = -slope.y;
 
     // Rain ripples
     if precip > 0.01 {
@@ -106,6 +125,27 @@ fn water_normal(wp: vec3<f32>, geom_n: vec3<f32>, t: f32, precip: f32, amp: f32)
         return normalize(vec3<f32>(dx * 0.11 * amp, geom_n.y, dz * 0.11 * amp));
     }
     return normalize(geom_n + vec3<f32>(dx, 0.0, dz) * 0.06 * amp);
+}
+
+/// Distance to the nearest seam between irregular plates (0 on the seam).
+fn plate_seams(p: vec2<f32>) -> f32 {
+    let base = floor(p);
+    var near = 9.0;
+    var second = 9.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let cell = base + vec2<f32>(f32(x), f32(y));
+            let point = cell + vec2<f32>(hash12(cell), hash12(cell + 31.7)) * 0.9;
+            let d = distance(p, point);
+            if d < near {
+                second = near;
+                near = d;
+            } else if d < second {
+                second = d;
+            }
+        }
+    }
+    return second - near;
 }
 
 fn caustic_pattern(p: vec2<f32>, t: f32) -> f32 {
@@ -172,11 +212,8 @@ fn vs_water(in: VertexIn) -> VertexOut {
     let blk_id = (in.packed >> 13u) & 0xFFu;
     let tex_layer = (in.packed >> 21u) & 0x1FFu;
 
-    var wp = in.pos;
-    if blk_id == 5u && n_idx == 2u {
-        let t = frame.sun_dir_and_time.w;
-        wp.y += wave_height(wp.xz, t) * 0.035 * atmo.water.z;
-    }
+    // Waves live in the normals alone: moving the corners of merged quads would tear slits between them.
+    let wp = in.pos;
 
     var out: VertexOut;
     out.clip_pos = frame.view_proj * vec4<f32>(wp, 1.0);
@@ -235,16 +272,22 @@ fn fs_water(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
 
     // Molten Lava path (72..=80)
     if is_lava_block(in.block_id) {
-        let fall_flow = select(vec2<f32>(t * 0.04, -t * 0.03), vec2<f32>(0.0, -t * 0.18), abs(geom_n.y) < 0.5);
-        let p = in.world_pos.xz * 0.55 + vec2<f32>(in.world_pos.y * 0.42, in.world_pos.y * 0.25);
-        let flow = sin(p.x * 2.5 + t * 1.1) * cos(p.y * 2.3 - t * 0.9) * 0.5 + 0.5;
-        let pulse = sin(p.x * 5.2 - t * 2.0 + sin(p.y * 4.5 + t * 1.4)) * 0.5 + 0.5;
-        let tex_col = textureSampleLevel(albedo_tex, block_sampler, in.uv + fall_flow, i32(in.tex_layer), 0.0);
-        let lum = dot(tex_col.rgb, vec3<f32>(0.3, 0.59, 0.11));
-        let heat = clamp(flow * 0.42 + pulse * 0.28 + lum * 0.45, 0.0, 1.0);
-        let core_col = mix(vec3<f32>(0.92, 0.18, 0.015), vec3<f32>(1.0, 0.78, 0.20), pow(heat, 1.45));
-        let crust = smoothstep(0.45, 0.75, 1.0 - lum);
-        var col = mix(core_col * 2.15, tex_col.rgb * 0.65 + vec3<f32>(0.18, 0.025, 0.01), crust * 0.82);
+        // Dark plates drift apart over bright melt; on falls everything pours downward instead.
+        let falls = abs(geom_n.y) < 0.5;
+        var p = in.world_pos.xz * 0.36 + vec2<f32>(t * 0.020, -t * 0.014);
+        if falls {
+            p = vec2<f32>((in.world_pos.x + in.world_pos.z) * 0.62, in.world_pos.y * 0.26 + t * 0.34);
+        }
+        let stir = vec2<f32>(value_noise2(p * 1.7 + vec2<f32>(t * 0.05, 3.0)), value_noise2(p * 1.7 + vec2<f32>(9.0, -t * 0.04))) - 0.5;
+        let seams = plate_seams(p + stir * 0.55);
+        let surge = value_noise2(p * 0.45 + vec2<f32>(-t * 0.06, t * 0.045));
+        let tex_col = textureSampleLevel(albedo_tex, block_sampler, in.uv, i32(in.tex_layer), 0.0);
+        let grain = dot(tex_col.rgb, vec3<f32>(0.3, 0.59, 0.11));
+        let width = mix(0.10, 0.42, smoothstep(0.30, 0.80, surge)) + select(0.0, 0.12, falls);
+        let heat = clamp(1.0 - smoothstep(width * 0.25, width, seams) + (surge - 0.45) * 0.35 + (grain - 0.5) * 0.18, 0.0, 1.0);
+        let melt = mix(vec3<f32>(0.95, 0.12, 0.008), vec3<f32>(1.0, 0.62, 0.12), heat * heat);
+        let plate = vec3<f32>(0.075, 0.032, 0.026) * (0.6 + grain * 0.9) + vec3<f32>(0.34, 0.035, 0.004) * (0.35 + surge * 0.65);
+        var col = mix(plate, melt * (1.0 + heat * 1.1), smoothstep(0.12, 0.55, heat));
         let horiz_dist = length(in.world_pos.xz - frame.cam_pos_and_day.xz);
         let render_dist = max(atmo.post.y, 96.0);
         let edge_fade = smoothstep(render_dist * 0.68, render_dist * 0.96, horiz_dist);

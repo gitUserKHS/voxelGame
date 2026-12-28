@@ -16,6 +16,10 @@ pub enum ScreenState {
     Journal,
     PhotoMode,
     Settings,
+    /// The player died; the world waits for them to rise again.
+    Death,
+    /// Creative building tools.
+    Toolbox,
 }
 
 impl ScreenState {

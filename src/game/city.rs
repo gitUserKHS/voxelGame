@@ -1,6 +1,6 @@
 //! City simulation: industry, companies, residents, government and defense.
 //!
-//! A city is a 9×9 grid of lots (see `world::city`). Companies occupy factory, power,
+//! The city is the 21×21 metropolis of a City world (see `world::metro`). Companies occupy factory, power,
 //! lab, shop and office lots; residents live in apartments, take jobs, eat, shop, pay
 //! rent and taxes, and move in or out depending on jobs, housing and mood. Prices follow
 //! stock levels on the city exchange. Profitable companies expand (the building is torn
@@ -14,13 +14,16 @@
 use crate::game::economy::{hour_of_day, PLAYER_SELL_RATE};
 use crate::game::items::{item, Inventory, ItemId, ItemStack};
 use crate::world::block::block_id;
-use crate::world::city::{city_name, initial_lots, LotKind, LotState, CITY_HALL_LOT, LOT_COUNT};
+use crate::world::city::{city_name, LotKind, LotState};
+use crate::world::metro::{height, initial_lots, lot_grid, CITY_HALL_LOT, LOT_COUNT, MAX_BUILDING_HEIGHT};
 use crate::world::terrain::hash64;
 use serde::{Deserialize, Serialize};
 
 pub const CITY_GOODS: usize = 6;
-pub const MAX_RESIDENTS: usize = 192;
-pub const PEOPLE_PER_RESIDENT: u32 = 25;
+pub const MAX_RESIDENTS: usize = 1100;
+pub const PEOPLE_PER_RESIDENT: u32 = 200;
+/// Households an economy of scale 1 serves; flows and budgets grow in proportion.
+const BASE_HOUSEHOLDS: f32 = 130.0;
 pub const PARTY_COUNT: usize = 4;
 const HISTORY_DAYS: usize = 14;
 /// Days between elections.
@@ -175,7 +178,7 @@ impl FirmKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Firm {
     pub name: String,
-    pub lot: u8,
+    pub lot: u16,
     pub kind: FirmKind,
     pub capital: f32,
     pub wage: f32,
@@ -191,8 +194,8 @@ pub struct Firm {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Resident {
     pub name: String,
-    pub home: u8,
-    pub employer: Option<u8>,
+    pub home: u16,
+    pub employer: Option<u16>,
     pub coins: f32,
     pub satiety: f32,
     pub happiness: f32,
@@ -299,7 +302,7 @@ pub struct CityLot {
 
 impl CityLot {
     fn generated(s: LotState) -> Self {
-        Self { state: s, construction: None, visual: s, visual_height: s.height(), scaffold: 0, low_occupancy_days: 0, reserved_until: i64::MIN }
+        Self { state: s, construction: None, visual: s, visual_height: height(s), scaffold: 0, low_occupancy_days: 0, reserved_until: i64::MIN }
     }
 
     /// What the builder should show: the target under construction (partly built) or
@@ -308,9 +311,9 @@ impl CityLot {
         match &self.construction {
             Some(c) => {
                 let done = 1.0 - (c.hours_left / c.total_hours.max(1.0)).clamp(0.0, 1.0);
-                (c.target, (done * c.target.height() as f32).floor() as i32)
+                (c.target, (done * height(c.target) as f32).floor() as i32)
             }
-            None => (self.state, self.state.height()),
+            None => (self.state, height(self.state)),
         }
     }
 
@@ -405,6 +408,22 @@ pub struct CityState {
     pub news: Vec<String>,
     #[serde(default)]
     pub freight: Freight,
+    /// Mayor milestones already reached.
+    #[serde(default)]
+    pub milestones: u8,
+    /// Buildings the player ordered as mayor or patron.
+    #[serde(default)]
+    pub orders_placed: u32,
+}
+
+/// One step of the mayor's career: progress toward a goal and its grant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Milestone {
+    pub title: &'static str,
+    pub hint: &'static str,
+    pub progress: f32,
+    pub goal: f32,
+    pub reward: f32,
 }
 
 const GIVEN_NAMES: [&str; 48] = [
@@ -446,11 +465,36 @@ pub fn job_title(kind: LotKind) -> &'static str {
 }
 
 impl CityState {
+    /// The goal the mayor is working on, or `None` once every milestone is done.
+    pub fn milestone(&self) -> Option<Milestone> {
+        let towers = self.lots.iter().filter(|l| l.state.kind == LotKind::Office && l.state.level >= 4).count() as f32;
+        let people = self.population() as f32;
+        let (title, hint, progress, goal, reward) = match self.milestones {
+            0 => ("첫 삽 뜨기", "도시계획 탭에서 빈 땅에 건물을 지어 봐", self.orders_placed as f32, 1.0, 400.0),
+            1 => ("살기 좋은 도시", "공원과 복지 예산으로 행복도를 올려 봐", self.mood() * 100.0, 82.0, 500.0),
+            2 => ("물류의 심장", "물류 의뢰 탭에서 납품을 마쳐 봐", self.freight.delivered as f32, 3.0, 600.0),
+            3 => ("건설 붐", "시 예산으로 건물을 더 지어 봐", self.orders_placed as f32, 8.0, 800.0),
+            4 => ("16만 도시", "주택을 늘리고 일자리를 지켜 봐", people, 160_000.0, 1_000.0),
+            5 => ("다시 한 번, 시장님", "매주 열리는 선거에서 이겨 봐", if self.gov.player_mayor { self.gov.terms as f32 } else { 0.0 }, 2.0, 1_200.0),
+            6 => ("마천루 숲", "사무 지구를 4단계까지 재건축해 봐", towers, 24.0, 1_500.0),
+            7 => ("20만 메트로폴리스", "모든 걸 균형 있게 키워 봐", people, 200_000.0, 3_000.0),
+            _ => return None,
+        };
+        Some(Milestone { title, hint, progress, goal, reward })
+    }
+
+    /// Grants the current milestone if its goal is met.
+    pub fn claim_milestone(&mut self) -> Option<Milestone> {
+        let m = self.milestone().filter(|m| m.progress >= m.goal)?;
+        self.milestones += 1;
+        self.gov.treasury += m.reward;
+        self.reputation = (self.reputation + 5.0).min(100.0);
+        self.log_news(&[ev(CityTone::Good, format!("🏆 시장 목표 달성: {}", m.title))]);
+        Some(m)
+    }
+
     pub fn new(center: [i32; 3], seed: u64, abs_hour: i64) -> Self {
-        let lots: Vec<CityLot> = initial_lots(seed)
-            .into_iter()
-            .map(CityLot::generated)
-            .collect();
+        let lots: Vec<CityLot> = initial_lots(seed).iter().copied().map(CityLot::generated).collect();
         let mut city = Self {
             center,
             seed,
@@ -488,11 +532,17 @@ impl CityState {
             founded_names: 0,
             news: Vec::new(),
             freight: Freight::default(),
+            milestones: 0,
+            orders_placed: 0,
         };
         let p = &PARTIES[usize::from(city.gov.party)];
         city.gov.tax_rate = p.tax;
         city.gov.budget = p.budget;
-        city.gov.mayor = city.fresh_name(900);
+        city.gov.mayor = "플레이어".into();
+        city.gov.player_mayor = true;
+        city.gov.player_candidate = true;
+        city.gov.party = PARTY_COUNT as u8;
+        city.reputation = 40.0;
         for i in 0..LOT_COUNT {
             if let Some(kind) = FirmKind::for_lot(city.lots[i].state) {
                 city.found_firm(i, kind, 18.0 + 6.0 * f32::from(city.lots[i].state.level), abs_hour);
@@ -500,9 +550,18 @@ impl CityState {
         }
         let capacity: usize = city.lots.iter().map(CityLot::housing_capacity).sum();
         let start = (capacity * 4 / 5).clamp(10, MAX_RESIDENTS);
+        let mut room: Vec<usize> = city.lots.iter().map(CityLot::housing_capacity).collect();
+        let homes: Vec<usize> = (0..LOT_COUNT).filter(|&i| room[i] > 0).collect();
         for i in 0..start {
-            city.add_resident(i as u64, 10.0);
+            // Deal households out evenly, filling one flat per building and round.
+            let Some(&home) = homes.iter().cycle().skip(i % homes.len()).take(homes.len()).find(|&&h| room[h] > 0) else { break };
+            room[home] -= 1;
+            city.settle(home, i as u64, 10.0);
         }
+        let scale = city.scale();
+        city.exchange *= scale;
+        city.gov.treasury *= scale;
+        city.private_capital *= scale;
         for g in CityGood::ALL {
             city.stock[g as usize] = city.reserve(g) * 0.8;
         }
@@ -528,7 +587,7 @@ impl CityState {
         let prefix = FIRM_PREFIX[(hash64(self.seed ^ u64::from(self.founded_names) * 31 ^ lot as u64) % FIRM_PREFIX.len() as u64) as usize];
         self.firms.push(Firm {
             name: format!("{prefix} {}", kind.name_suffix()),
-            lot: lot as u8,
+            lot: lot as u16,
             kind,
             capital,
             wage: 0.42 + 0.05 * f32::from(self.lots[lot].state.level),
@@ -546,32 +605,63 @@ impl CityState {
             return false;
         }
         let Some(home) = self.home_with_room() else { return false };
+        self.settle(home, salt, coins);
+        true
+    }
+
+    /// Daily cost of running public services.
+    pub fn upkeep(&self) -> f32 {
+        let built = self.lots.iter().filter(|l| matches!(l.state.kind, LotKind::Park | LotKind::Barracks | LotKind::Housing)).map(|l| f32::from(l.state.level)).sum::<f32>();
+        self.residents.len() as f32 * 1.15 + built * 1.2
+    }
+
+    /// Size of the economy relative to a small town.
+    pub fn scale(&self) -> f32 {
+        (self.residents.len() as f32 / BASE_HOUSEHOLDS).max(1.0)
+    }
+
+    fn settle(&mut self, home: usize, salt: u64, coins: f32) {
         let n = (self.residents.len() as u64 + salt * 7).wrapping_add(self.last_hour as u64);
         let mut name = self.fresh_name(n);
         let mut bump = 0;
-        while self.residents.iter().any(|r| r.name == name) && bump < 40 {
+        while bump < 6 && self.residents.iter().any(|r| r.name == name) {
             bump += 1;
             name = self.fresh_name(n.wrapping_add(bump * 131));
         }
         self.residents.push(Resident {
             name,
-            home: home as u8,
+            home: home as u16,
             employer: None,
             coins,
             satiety: 0.8,
             happiness: 0.6,
             skill: 0.25 + 0.4 * unit(self.seed, n),
         });
-        true
     }
 
     fn home_with_room(&self) -> Option<usize> {
+        let taken = self.tenants();
         (0..LOT_COUNT)
-            .filter(|&i| self.lots[i].housing_capacity() > 0)
-            .map(|i| (i, self.lots[i].housing_capacity() as i32 - self.residents.iter().filter(|r| usize::from(r.home) == i).count() as i32))
+            .map(|i| (i, self.lots[i].housing_capacity() as i32 - i32::from(taken[i])))
             .filter(|&(_, free)| free > 0)
             .max_by_key(|&(i, free)| (free, i))
             .map(|(i, _)| i)
+    }
+
+    /// Households living on each lot.
+    fn tenants(&self) -> Vec<u16> {
+        let mut out = vec![0; LOT_COUNT];
+        for r in &self.residents { out[usize::from(r.home)] += 1; }
+        out
+    }
+
+    /// Workers employed on each lot.
+    fn staff(&self) -> Vec<u16> {
+        let mut out = vec![0; LOT_COUNT];
+        for r in &self.residents {
+            if let Some(e) = r.employer { out[usize::from(e)] += 1; }
+        }
+        out
     }
 
     pub fn population(&self) -> u32 {
@@ -636,7 +726,7 @@ impl CityState {
     }
 
     pub fn employees(&self, lot: usize) -> usize {
-        self.residents.iter().filter(|r| r.employer == Some(lot as u8)).count()
+        self.residents.iter().filter(|r| r.employer == Some(lot as u16)).count()
     }
 
     pub fn price(&self, g: CityGood) -> f32 {
@@ -665,7 +755,7 @@ impl CityState {
     }
 
     pub fn project_goal(&self) -> f32 {
-        [36., 48., 15., 28., 8., 3.][self.project().1 as usize]
+        ([36., 48., 15., 28., 8., 3.][self.project().1 as usize] * self.scale()).round()
     }
 
     fn open_orders(&mut self) {
@@ -736,7 +826,7 @@ impl CityState {
     /// Productivity multiplier shared by all firms.
     fn city_productivity(&self) -> f32 {
         let power_ok = if self.stock[CityGood::Power as usize] < 2.0 { 0.55 } else { 1.0 };
-        (1.0 + self.gov.research * 0.04).min(1.6) * power_ok
+        (1.0 + self.gov.research * 0.04 / self.scale()).min(1.6) * power_ok
     }
 
     /// Advances the simulation to `abs_hour` (catching up at most two days).
@@ -816,6 +906,7 @@ impl CityState {
 
     fn work_hour(&mut self, i: usize, productivity: f32) {
         let Some(lot) = self.residents[i].employer.map(usize::from) else { return };
+        let credit = self.scale();
         let kind = self.lots[lot].state.kind;
         let skill = self.residents[i].skill;
         let effort = (0.6 + 0.4 * self.residents[i].happiness) * (0.7 + 0.6 * skill) * productivity;
@@ -870,10 +961,12 @@ impl CityState {
                         self.firms[f].profit_today -= wholesale;
                     }
                     // The exchange runs on credit; deep in debt it pays producers less.
-                    let paid = revenue * (1.0 + self.exchange / 400.0).clamp(0.5, 1.0);
+                    let paid = revenue * (1.0 + self.exchange / (400.0 * credit)).clamp(0.5, 1.0);
                     self.exchange -= paid;
                     // Services sell consulting and software to clients outside the city.
-                    let exports = if firm_kind == FirmKind::Services { 0.62 * scale } else { 0.0 };
+                    // Taller headquarters win bigger contracts.
+                    let level = f32::from(self.lots[lot].state.level);
+                    let exports = if firm_kind == FirmKind::Services { (0.68 + 0.07 * level) * scale } else { 0.0 };
                     self.firms[f].capital += paid + exports;
                     self.firms[f].profit_today += paid + exports;
                     self.gdp_today += paid + exports;
@@ -944,7 +1037,7 @@ impl CityState {
 
     fn update_happiness(&mut self) {
         let parks = self.lots.iter().filter(|l| l.state.kind == LotKind::Park && l.construction.is_none()).count() as f32;
-        let park_bonus = (parks * 0.04).min(0.12);
+        let park_bonus = (parks * 0.04 / self.scale() + 0.03).min(0.12);
         let safety = if self.defense.lost > 0 && self.defense.last_raid_day.is_some_and(|d| self.last_hour.div_euclid(24) - d < 3) { -0.1 } else { 0.05 };
         let tax_pain = self.gov.tax_rate * 0.4;
         for r in &mut self.residents {
@@ -997,6 +1090,12 @@ impl CityState {
                 self.private_capital += invest;
             }
         }
+        // Transit, schools and street cleaning cost money every day.
+        let upkeep = self.upkeep().min(self.gov.treasury.max(0.0) * 0.6);
+        self.gov.treasury -= upkeep;
+        // Idle fortunes drift abroad instead of piling up.
+        let idle = 40.0 * BASE_HOUSEHOLDS;
+        if self.private_capital > idle { self.private_capital -= (self.private_capital - idle) * 0.25; }
         self.government_spending(events);
         self.bankruptcies(hour, events);
         self.automation(events);
@@ -1006,7 +1105,7 @@ impl CityState {
         // Threat grows with wealth and time; equipment wears out.
         self.defense.equipment *= 0.97;
         let age = (hour - self.history.first().map_or(hour, |d| d.day * 24)) as f32 / 24.0;
-        self.defense.threat = 1.5 + self.prosperity() / 120.0 + (age * 0.15).min(6.0);
+        self.defense.threat = 1.5 + self.prosperity() / (120.0 * self.scale()) + (age * 0.15).min(6.0);
         // Approval follows how people feel.
         let target = 0.25 + self.mood() * 0.6 - self.unemployment() * 0.3 + if self.defense.lost > 0 { -0.05 } else { 0.05 };
         self.gov.approval += (target.clamp(0.0, 1.0) - self.gov.approval) * 0.4;
@@ -1028,13 +1127,13 @@ impl CityState {
     }
 
     fn government_spending(&mut self, _events: &mut Vec<CityEvent>) {
-        let spend = (self.gov.treasury * 0.35).clamp(0.0, 150.0);
+        let spend = (self.gov.treasury * 0.35).clamp(0.0, 220.0 * self.scale());
         if spend <= 0.0 {
             return;
         }
         self.gov.treasury -= spend;
         let b = self.gov.budget;
-        self.defense.equipment = (self.defense.equipment + spend * b[0] / 12.0).min(4.0);
+        self.defense.equipment = (self.defense.equipment + spend * b[0] / (12.0 * self.scale())).min(4.0);
         // Welfare: unemployment benefits first, then the poorest households.
         let mut welfare = spend * b[1];
         let needy: Vec<usize> = (0..self.residents.len())
@@ -1051,7 +1150,7 @@ impl CityState {
         self.gov.infrastructure += spend * b[2];
         let research = spend * b[3];
         self.gov.research += research / 20.0;
-        let skill_gain = research / 600.0;
+        let skill_gain = research / (600.0 * self.scale());
         for r in &mut self.residents {
             r.skill = (r.skill + skill_gain).min(1.0);
         }
@@ -1128,13 +1227,13 @@ impl CityState {
         self.assemble_robots();
         let building_now = self.lots.iter().filter(|l| l.construction.as_ref().is_some_and(|c| !c.stalled)).count();
         let mut started = 0;
-        let crews = 5 + (self.gov.infrastructure / 60.0).min(5.0) as usize;
+        let crews = 6 + (self.gov.infrastructure / (60.0 * self.scale())).min(8.0) as usize;
         // Expansion of profitable companies (the old building is replaced by a taller one),
-        // at most one per day so the city is never mostly scaffolding.
+        // at most two per day so the city is never mostly scaffolding.
         let mut order: Vec<usize> = (0..self.firms.len()).collect();
         order.sort_by(|&a, &b| self.firms[b].capital.total_cmp(&self.firms[a].capital));
         for f in order {
-            if building_now + started >= crews || started >= 1 {
+            if building_now + started >= crews || started >= 2 {
                 break;
             }
             let lot = usize::from(self.firms[f].lot);
@@ -1179,8 +1278,9 @@ impl CityState {
                 }
             }
         }
+        let tenants = self.tenants();
         for i in 0..LOT_COUNT {
-            let here = self.residents.iter().filter(|r| usize::from(r.home) == i).count();
+            let here = usize::from(tenants[i]);
             let lot = &mut self.lots[i];
             if lot.state.kind != LotKind::Housing || lot.construction.is_some() {
                 lot.low_occupancy_days = 0;
@@ -1197,7 +1297,7 @@ impl CityState {
                 // Move the few tenants elsewhere first.
                 for r in &mut self.residents {
                     if usize::from(r.home) == i {
-                        r.home = CITY_HALL_LOT as u8;
+                        r.home = CITY_HALL_LOT as u16;
                     }
                 }
                 self.start_construction(i, target, 10.0, 6.0, false);
@@ -1206,7 +1306,7 @@ impl CityState {
             }
         }
         // A rich city hall builds parks and public housing on its own.
-        if self.gov.treasury > 180.0 && building_now + started < crews {
+        if self.gov.treasury > 180.0 * self.scale() && building_now + started < crews {
             if let Some(i) = (0..LOT_COUNT).find(|&i| self.lots[i].state.kind == LotKind::Vacant && self.lots[i].construction.is_none() && self.lots[i].reserved_until <= hour) {
                 let kind = if self.mood() < 0.6 { LotKind::Park } else { LotKind::Housing };
                 self.gov.treasury -= 30.0;
@@ -1243,14 +1343,16 @@ impl CityState {
 
     /// The lot kind the city lacks most right now.
     pub fn most_needed(&self) -> LotKind {
-        let count = |k: LotKind| self.lots.iter().filter(|l| l.state.kind == k || l.construction.as_ref().is_some_and(|c| c.target.kind == k)).count() as f32;
+        // Counts are per small-town share so the balance holds at any size.
+        let share = self.scale();
+        let count = |k: LotKind| self.lots.iter().filter(|l| l.state.kind == k || l.construction.as_ref().is_some_and(|c| c.target.kind == k)).count() as f32 / share;
         let price_ratio = |g: CityGood| (self.prices[g as usize] / g.base_price()).min(4.0);
         let mut scores = [
             (LotKind::PowerPlant, price_ratio(CityGood::Power).min(2.5) * 1.2 - count(LotKind::PowerPlant) * 0.9),
             (LotKind::Factory, (price_ratio(CityGood::Steel) + price_ratio(CityGood::Concrete)) * 0.6 - count(LotKind::Factory) * 0.15),
             (LotKind::TechLab, price_ratio(CityGood::Chips) * 0.9 - count(LotKind::TechLab) * 0.2),
             (LotKind::Shop, price_ratio(CityGood::Food) * 1.1 - count(LotKind::Shop) * 0.2),
-            (LotKind::Office, 0.6 + self.unemployment() * 2.0 - count(LotKind::Office) * 0.15),
+            (LotKind::Office, 0.6 + self.unemployment() * 4.0 - count(LotKind::Office) * 0.15),
             (LotKind::Park, 0.9 - self.mood() - count(LotKind::Park) * 0.3),
             (LotKind::Housing, (self.residents.len() as f32 / self.housing_capacity().max(1) as f32) * 1.2 - 0.1),
         ];
@@ -1261,7 +1363,7 @@ impl CityState {
     fn start_construction(&mut self, lot: usize, target: LotState, hours: f32, budget: f32, by_player: bool) {
         // Stop business while the site is rebuilt; workers look for other jobs.
         for r in &mut self.residents {
-            if r.employer == Some(lot as u8) {
+            if r.employer == Some(lot as u16) {
                 r.employer = None;
             }
         }
@@ -1280,7 +1382,7 @@ impl CityState {
         for i in 0..LOT_COUNT {
             let Some(c) = self.lots[i].construction.as_ref() else { continue };
             let demolition = c.target.kind == LotKind::Vacant;
-            let per_hour = c.target.height() as f32 * speed.min(c.hours_left) / c.total_hours.max(1.0);
+            let per_hour = height(c.target) as f32 * speed.min(c.hours_left) / c.total_hours.max(1.0);
             let steel_need = if demolition { 0.0 } else { 0.12 * per_hour };
             let concrete_need = if demolition { 0.0 } else { 0.3 * per_hour };
             let (steel, concrete) = (CityGood::Steel as usize, CityGood::Concrete as usize);
@@ -1301,7 +1403,7 @@ impl CityState {
             c.budget -= paid;
             self.exchange += paid;
             // Builders' wages go to the unemployed.
-            let labor = (c.budget * 0.08).min(0.6);
+            let labor = (c.budget * 0.08).min(3.0);
             c.budget -= labor;
             c.hours_left -= speed;
             let done = c.hours_left <= 0.0;
@@ -1344,9 +1446,10 @@ impl CityState {
         let unemployment = self.unemployment();
         let mood = self.mood();
         let room = self.housing_capacity() > self.residents.len();
-        let open_jobs: usize = (0..LOT_COUNT).map(|l| self.jobs_at(l).saturating_sub(self.employees(l))).sum();
-        if room && mood > 0.42 && (unemployment < 0.12 || open_jobs > 0) {
-            let arrivals = 1 + usize::from(open_jobs > 3 && mood > 0.6);
+        let staff = self.staff();
+        let open_jobs: usize = (0..LOT_COUNT).map(|l| self.jobs_at(l).saturating_sub(usize::from(staff[l]))).sum();
+        if room && mood > 0.42 && (unemployment < 0.12 || open_jobs > 0 && unemployment < 0.25) {
+            let arrivals = (1.0 + self.scale() * if open_jobs > 3 && mood > 0.6 { 2.0 } else { 0.8 }) as usize;
             let mut n = 0;
             for k in 0..arrivals {
                 if self.add_resident(k as u64 + 17, 6.0) {
@@ -1364,13 +1467,14 @@ impl CityState {
     }
 
     fn rehome(&mut self) {
+        let mut taken = self.tenants();
         for i in 0..self.residents.len() {
             let home = usize::from(self.residents[i].home);
-            let crowded = self.lots[home].housing_capacity() == 0
-                || self.residents.iter().filter(|r| r.home == self.residents[i].home).count() > self.lots[home].housing_capacity();
-            if crowded {
+            if usize::from(taken[home]) > self.lots[home].housing_capacity() {
                 if let Some(h) = self.home_with_room() {
-                    self.residents[i].home = h as u8;
+                    taken[home] -= 1;
+                    taken[h] += 1;
+                    self.residents[i].home = h as u16;
                 }
             }
         }
@@ -1379,24 +1483,22 @@ impl CityState {
     /// Unemployed residents fill open jobs; overstaffed employers let people go.
     pub fn match_jobs(&mut self) {
         self.rehome();
-        for lot in 0..LOT_COUNT {
-            let jobs = self.jobs_at(lot);
-            let mut employed: Vec<usize> = (0..self.residents.len()).filter(|&i| self.residents[i].employer == Some(lot as u8)).collect();
-            while employed.len() > jobs {
-                let i = employed.pop().unwrap();
-                self.residents[i].employer = None;
-            }
+        let jobs: Vec<usize> = (0..LOT_COUNT).map(|l| self.jobs_at(l)).collect();
+        let mut staff = vec![0; LOT_COUNT];
+        for r in &mut self.residents {
+            let Some(e) = r.employer.map(usize::from) else { continue };
+            if staff[e] < jobs[e] { staff[e] += 1; } else { r.employer = None; }
         }
         // Prioritize essential utilities, then fill the best-paying openings.
         let mut openings: Vec<(usize, f32)> = (0..LOT_COUNT)
-            .filter(|&l| self.jobs_at(l) > self.employees(l))
+            .filter(|&l| jobs[l] > staff[l])
             .map(|l| (l, self.firm_at(l).map_or(1.0, |f| self.firms[f].wage)))
             .collect();
         openings.sort_by(|a, b| b.1.total_cmp(&a.1));
         // Reserve a small shift per essential industry before specialized
         // employers can hire the entire population away from food and power.
         for kind in [FirmKind::Utility, FirmKind::Retail, FirmKind::Steelworks, FirmKind::CementWorks] {
-            let mut need = if matches!(kind, FirmKind::Utility | FirmKind::Retail) { self.residents.len().div_ceil(12) } else { 2 };
+            let mut need = if matches!(kind, FirmKind::Utility | FirmKind::Retail) { self.residents.len().div_ceil(12) } else { 2 * self.scale() as usize };
             for f in self.firms.iter().filter(|f| f.kind == kind) {
                 need = need.saturating_sub(self.employees(usize::from(f.lot)));
             }
@@ -1405,7 +1507,7 @@ impl CityState {
                 if self.firm_at(lot).is_none_or(|i| self.firms[i].kind != kind) { continue; }
                 let free = self.jobs_at(lot).saturating_sub(self.employees(lot));
                 for r in self.residents.iter_mut().filter(|r| r.employer.is_none()).take(free.min(need)) {
-                    r.employer = Some(lot as u8);
+                    r.employer = Some(lot as u16);
                     need -= 1;
                 }
             }
@@ -1422,7 +1524,7 @@ impl CityState {
                 if free == 0 {
                     break;
                 }
-                self.residents[i].employer = Some(lot as u8);
+                self.residents[i].employer = Some(lot as u16);
                 free -= 1;
             }
         }
@@ -1445,7 +1547,7 @@ impl CityState {
                 u[usize::from(self.gov.party)] += (self.gov.approval - 0.5) * 0.8;
             }
             if self.gov.player_candidate {
-                u[PARTY_COUNT] = 0.15 + self.reputation / 70.0 + unit(self.seed ^ hour as u64, (i * 5 + 4) as u64) * 0.5
+                u[PARTY_COUNT] = 0.38 + self.reputation / 70.0 + unit(self.seed ^ hour as u64, (i * 5 + 4) as u64) * 0.5
                     + if self.gov.player_mayor { (self.gov.approval - 0.5) * 0.8 } else { 0.0 };
             } else {
                 u[PARTY_COUNT] = f32::MIN;
@@ -1538,10 +1640,10 @@ impl CityState {
             CityActivity::Working => r.employer.map_or(usize::from(r.home), usize::from),
             CityActivity::Sleeping => usize::from(r.home),
             CityActivity::Shopping => {
-                let (x,z) = crate::world::city::lot_grid(usize::from(r.home));
+                let (x,z) = lot_grid(usize::from(r.home));
                 (0..LOT_COUNT).filter(|&i| self.lots[i].state.kind == LotKind::Shop && self.lots[i].construction.is_none())
                     .min_by_key(|&i| {
-                        let (sx,sz) = crate::world::city::lot_grid(i);
+                        let (sx,sz) = lot_grid(i);
                         (sx-x).abs() + (sz-z).abs()
                     }).unwrap_or(CITY_HALL_LOT)
             }
@@ -1629,6 +1731,7 @@ impl CityState {
         }
         let target = LotState::new(kind, 1, hash64(self.seed ^ hour as u64 ^ lot as u64 ^ 0xB0) as u32);
         self.start_construction(lot, target, 12.0, f32::from(tokens) * 1.5, true);
+        self.orders_placed += 1;
         self.reputation = (self.reputation + f32::from(tokens) * 0.4).min(100.0);
         true
     }
@@ -1649,6 +1752,13 @@ impl CityState {
         true
     }
 
+    /// What the city pays to put up or enlarge a building.
+    pub fn public_cost(target: LotState) -> f32 {
+        let level = f32::from(target.level);
+        let rate = match target.kind { LotKind::Park => 60.0, LotKind::Housing | LotKind::Shop => 90.0, LotKind::Office | LotKind::TechLab => 130.0, _ => 110.0 };
+        rate * level * (0.6 + 0.4 * level)
+    }
+
     /// Mayor orders: publicly funded upgrade or new building.
     pub fn order_build(&mut self, lot: usize, kind: LotKind, hour: i64) -> bool {
         if !self.gov.player_mayor || lot >= LOT_COUNT || self.lots[lot].construction.is_some() {
@@ -1662,10 +1772,11 @@ impl CityState {
         } else {
             return false;
         };
-        let cost = 14.0 + 8.0 * f32::from(target.level);
+        let cost = Self::public_cost(target);
         if self.gov.treasury < cost {
             return false;
         }
+        self.orders_placed += 1;
         self.gov.treasury -= cost;
         self.start_construction(lot, target, 10.0 + 5.0 * f32::from(target.level), cost, true);
         true
@@ -1701,46 +1812,11 @@ impl CityState {
         let fix = |v: &mut f32, lo: f32, hi: f32, default: f32| {
             *v = if v.is_finite() { v.clamp(lo, hi) } else { default };
         };
-        // Preserve the old core. Move lots displaced by public works, including
-        // investments, employees and pending orders, to available outer parcels.
-        let core = crate::world::city::CORE_LOTS;
-        if self.lots.len() == core {
-            let plan = initial_lots(self.seed);
-            self.lots.extend(plan[core..].iter().copied().map(CityLot::generated));
-            let mut moved = [false; LOT_COUNT];
-            for i in 0..core {
-                if !plan[i].kind.corridor() { continue; }
-                let Some(dst) = (core..LOT_COUNT)
-                    .filter(|&j| !moved[j] && !plan[j].kind.corridor() && !matches!(plan[j].kind, LotKind::Observatory | LotKind::Barracks | LotKind::PowerPlant | LotKind::Factory))
-                    .min_by_key(|&j| (plan[j].kind != self.lots[i].state.kind, plan[j].kind != LotKind::Vacant))
-                    else { continue };
-                moved[dst] = true;
-                let mut old = std::mem::replace(&mut self.lots[i], CityLot::generated(plan[i]));
-                old.visual = plan[dst];
-                old.visual_height = old.visual.height();
-                old.scaffold = 0;
-                self.lots[dst] = old;
-                for f in &mut self.firms {
-                    if f.lot == i as u8 { f.lot = dst as u8; }
-                }
-                for r in &mut self.residents {
-                    if r.home == i as u8 { r.home = dst as u8; }
-                    if r.employer == Some(i as u8) { r.employer = Some(dst as u8); }
-                }
-            }
-            for index in core..LOT_COUNT {
-                if !moved[index] {
-                    if let Some(kind) = FirmKind::for_lot(plan[index]) {
-                        self.found_firm(index, kind, 24.0, self.last_hour);
-                    }
-                }
-            }
-        }
         self.lots.resize(LOT_COUNT, CityLot {
             state: LotState::VACANT,
             construction: None,
             visual: LotState::VACANT,
-            visual_height: LotState::VACANT.height(),
+            visual_height: height(LotState::VACANT),
             scaffold: 0,
             low_occupancy_days: 0,
             reserved_until: i64::MIN,
@@ -1748,7 +1824,7 @@ impl CityState {
         self.lots.truncate(LOT_COUNT);
         for g in CityGood::ALL {
             let i = g as usize;
-            fix(&mut self.stock[i], 0.0, 5_000.0, g.target_stock());
+            fix(&mut self.stock[i], 0.0, 50_000.0, g.target_stock());
             fix(&mut self.prices[i], 0.01, 100.0, g.base_price());
             fix(&mut self.prev_prices[i], 0.01, 100.0, g.base_price());
         }
@@ -1772,7 +1848,7 @@ impl CityState {
             fix(&mut r.happiness, 0.0, 1.0, 0.5);
             fix(&mut r.skill, 0.0, 1.0, 0.3);
             if usize::from(r.home) >= LOT_COUNT {
-                r.home = 0;
+                r.home = CITY_HALL_LOT as u16;
             }
             if r.employer.is_some_and(|e| usize::from(e) >= LOT_COUNT) {
                 r.employer = None;
@@ -1786,8 +1862,8 @@ impl CityState {
         for l in &mut self.lots {
             l.state.level = l.state.level.clamp(1, l.state.kind.max_level());
             l.visual.level = l.visual.level.clamp(1, l.visual.kind.max_level());
-            l.visual_height = l.visual_height.clamp(0, crate::world::city::MAX_BUILDING_HEIGHT);
-            l.scaffold = l.scaffold.clamp(0, crate::world::city::MAX_BUILDING_HEIGHT + 3);
+            l.visual_height = l.visual_height.clamp(0, MAX_BUILDING_HEIGHT);
+            l.scaffold = l.scaffold.clamp(0, MAX_BUILDING_HEIGHT + 3);
             if let Some(c) = &mut l.construction {
                 fix(&mut c.hours_left, 0.0, 500.0, 1.0);
                 fix(&mut c.total_hours, 1.0, 500.0, 10.0);

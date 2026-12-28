@@ -79,6 +79,8 @@ pub struct RenderStats {
 }
 
 pub struct Renderer {
+    /// Strength of the red moon tint on the night sky (0..1).
+    pub red_moon: f32,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -1211,6 +1213,7 @@ impl Renderer {
         let egui_renderer = egui_wgpu::Renderer::new(&device, surface_format, None, 1, false);
 
         Ok(Self {
+            red_moon: 0.0,
             surface,
             device,
             queue,
@@ -1582,9 +1585,9 @@ impl Renderer {
             DimensionId::EmberDepths => {
                 daylight = 0.34;
                 sun_col = Vec3::new(1.0, 0.42, 0.14);
-                sun_intensity = 0.68;
-                zenith_col = Vec3::new(0.14, 0.03, 0.015);
-                horizon_col = Vec3::new(0.48, 0.14, 0.04);
+                sun_intensity = 1.05;
+                zenith_col = Vec3::new(0.24, 0.06, 0.04);
+                horizon_col = Vec3::new(0.74, 0.25, 0.09);
                 effective_fog = settings.fog_density * 1.45;
                 effective_clouds = 0.0;
             }
@@ -1681,7 +1684,12 @@ impl Renderer {
             ],
             cloud: [effective_clouds, 0.60, 215.0, 295.0],
             lighting: [
-                settings.color_mood as u8 as f32,
+                // Red moon strength; -1 marks the Ember Depths, whose caverns glow without skylight.
+                match dimension {
+                    DimensionId::Overworld => self.red_moon,
+                    DimensionId::EmberDepths => -1.0,
+                    DimensionId::AetherIsles => 0.0,
+                },
                 settings.bloom_strength,
                 if settings.godrays_quality >= 2 { 1.0 } else if settings.godrays_quality == 1 { 0.65 } else { 0.0 },
                 if settings.gtao_enabled { 1.0 } else { 0.0 },

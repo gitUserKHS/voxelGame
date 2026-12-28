@@ -29,6 +29,11 @@ pub struct HeldView {
     pub guard: bool,
 }
 
+/// Texture layer value telling `held_item.wgsl` that a part gives off its own light.
+const GLOW_LAYER: u32 = u32::MAX - 1;
+/// Blade and tip of the dawn blade.
+const DAWN_GLOW: [[u8; 3]; 2] = [[255, 186, 82], [255, 242, 184]];
+
 #[derive(Clone, Copy)]
 struct Part {
     center: Vec3,
@@ -51,7 +56,7 @@ fn parts(id: ItemId, blocks: &BlockRegistry, mut add: impl FnMut(Part, Option<&B
     let steel = [169, 189, 192];
     let edge = [211, 227, 223];
     match id {
-        item::HOE | item::PICKAXE | item::AXE | item::STONE_PICKAXE | item::IRON_PICKAXE | item::DIAMOND_PICKAXE => {
+        item::HOE | item::PICKAXE | item::AXE | item::IRON_AXE | item::DIAMOND_AXE | item::STONE_PICKAXE | item::IRON_PICKAXE | item::DIAMOND_PICKAXE => {
             piece([0.0, -0.12, 0.0], [0.07, 0.43, 0.07], wood);
             piece([0.0, -0.39, 0.0], [0.088, 0.13, 0.085], [94, 61, 47]);
             match id {
@@ -59,9 +64,14 @@ fn parts(id: ItemId, blocks: &BlockRegistry, mut add: impl FnMut(Part, Option<&B
                     piece([0.12, 0.28, 0.0], [0.23, 0.065, 0.092], steel);
                     piece([0.34, 0.18, 0.0], [0.075, 0.16, 0.077], edge);
                 }
-                item::AXE => {
-                    piece([0.15, 0.22, 0.0], [0.14, 0.14, 0.084], steel);
-                    piece([0.30, 0.25, 0.0], [0.082, 0.21, 0.071], edge);
+                item::AXE | item::IRON_AXE | item::DIAMOND_AXE => {
+                    let (head, tip) = match id {
+                        item::IRON_AXE => ([196, 192, 186], [240, 238, 234]),
+                        item::DIAMOND_AXE => ([76, 196, 206], [160, 246, 250]),
+                        _ => (steel, edge),
+                    };
+                    piece([0.15, 0.22, 0.0], [0.14, 0.14, 0.084], head);
+                    piece([0.30, 0.25, 0.0], [0.082, 0.21, 0.071], tip);
                 }
                 _ => {
                     let (head, tip) = match id {
@@ -76,10 +86,11 @@ fn parts(id: ItemId, blocks: &BlockRegistry, mut add: impl FnMut(Part, Option<&B
                 }
             }
         }
-        item::SWORD | item::IRON_SWORD | item::DIAMOND_SWORD => {
+        item::SWORD | item::IRON_SWORD | item::DIAMOND_SWORD | item::DAWN_BLADE => {
             let (blade, tip) = match id {
                 item::IRON_SWORD => ([214, 212, 208], [242, 240, 236]),
                 item::DIAMOND_SWORD => ([84, 204, 214], [160, 246, 250]),
+                item::DAWN_BLADE => (DAWN_GLOW[0], DAWN_GLOW[1]),
                 _ => (steel, edge),
             };
             piece([0.0, -0.45, 0.0], [0.065, 0.19, 0.063], wood);
@@ -172,6 +183,46 @@ fn parts(id: ItemId, blocks: &BlockRegistry, mut add: impl FnMut(Part, Option<&B
             piece([0.0, 0.19, 0.0], [0.30, 0.02, 0.14], [236, 232, 214]);
             piece([0.0, -0.08, 0.0], [0.03, 0.24, 0.03], [130, 78, 45]);
             piece([0.0, -0.30, 0.0], [0.20, 0.03, 0.03], [130, 78, 45]);
+        }
+        item::THORN => {
+            piece([0.0, -0.18, 0.0], [0.09, 0.14, 0.09], [120, 146, 76]);
+            piece([0.02, 0.06, 0.0], [0.06, 0.14, 0.06], [172, 196, 120]);
+            piece([0.05, 0.26, 0.0], [0.03, 0.10, 0.03], [226, 236, 190]);
+        }
+        item::SPORE_DUST => {
+            for (x, y, z, r) in [(0.0, -0.10, 0.0, 0.20), (0.16, 0.04, 0.05, 0.11), (-0.15, 0.03, -0.04, 0.12), (0.02, 0.16, 0.03, 0.09)] {
+                piece([x, y, z], [r, r * 0.8, r], [196, 120, 210]);
+            }
+            piece([0.05, 0.02, 0.20], [0.05, 0.05, 0.03], [250, 214, 120]);
+        }
+        item::CAVE_SILK => {
+            piece([0.0, 0.0, 0.0], [0.20, 0.20, 0.10], [214, 222, 232]);
+            piece([0.0, 0.0, 0.0], [0.24, 0.05, 0.13], [246, 250, 255]);
+            piece([0.0, 0.0, 0.0], [0.05, 0.24, 0.13], [234, 240, 248]);
+        }
+        item::FEATHER => {
+            piece([0.0, 0.0, 0.0], [0.018, 0.42, 0.018], [206, 190, 158]);
+            piece([0.05, 0.10, 0.0], [0.07, 0.26, 0.012], [246, 242, 232]);
+            piece([-0.05, 0.14, 0.0], [0.05, 0.22, 0.012], [226, 220, 206]);
+        }
+        item::DUSK_HEART => {
+            piece([-0.10, 0.08, 0.0], [0.12, 0.12, 0.10], [168, 46, 190]);
+            piece([0.10, 0.08, 0.0], [0.12, 0.12, 0.10], [206, 70, 220]);
+            piece([0.0, -0.06, 0.0], [0.17, 0.09, 0.10], [186, 56, 204]);
+            piece([0.0, -0.19, 0.0], [0.08, 0.06, 0.08], [140, 36, 164]);
+            piece([-0.06, 0.12, 0.10], [0.05, 0.05, 0.02], [255, 190, 250]);
+        }
+        item::FIREWORK => {
+            piece([0.0, -0.22, 0.0], [0.02, 0.28, 0.02], [150, 110, 70]);
+            piece([0.0, 0.10, 0.0], [0.10, 0.20, 0.10], [226, 60, 72]);
+            piece([0.0, 0.10, 0.0], [0.105, 0.04, 0.105], [255, 226, 140]);
+            piece([0.0, 0.34, 0.0], [0.06, 0.06, 0.06], [255, 206, 90]);
+        }
+        item::BUILD_ROD => {
+            piece([0.0, -0.10, 0.0], [0.04, 0.40, 0.04], [54, 66, 84]);
+            piece([0.0, 0.34, 0.0], [0.13, 0.13, 0.13], [70, 190, 240]);
+            piece([0.0, 0.34, 0.0], [0.16, 0.03, 0.16], [226, 246, 255]);
+            piece([0.0, 0.34, 0.0], [0.03, 0.17, 0.17], [226, 246, 255]);
         }
         item::BOW => {
             // Curved limbs as stacked segments, a grip and a taut string.
@@ -332,7 +383,8 @@ fn faces(part: Part, texture: Option<&BlockDefinition>, mut output: impl FnMut([
         (Vec3::NEG_Z, Vec3::NEG_X, Vec3::Y),
     ];
     for (face, (normal, u, v)) in axes.into_iter().enumerate() {
-        let layer = texture.map_or(u32::MAX, |def| u32::from(def.layer_for_face(face as u32)));
+        let plain = if part.color == DAWN_GLOW[0] || part.color == DAWN_GLOW[1] { GLOW_LAYER } else { u32::MAX };
+        let layer = texture.map_or(plain, |def| u32::from(def.layer_for_face(face as u32)));
         let color = part.color.map(|c| f32::from(c) / 255.0);
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
         output(corners.map(|(x, y)| ItemVertex {

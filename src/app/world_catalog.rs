@@ -5,7 +5,7 @@ use crate::game::homestead::Homestead;
 use crate::game::weather::WeatherState;
 use crate::world::adventure::JournalState;
 use crate::world::dimension::DimensionId;
-use crate::world::terrain::TerrainPreset;
+use crate::world::terrain::{CityRule, TerrainPreset};
 use crate::world::types::DVec3;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -20,6 +20,9 @@ pub struct WorldMeta {
     pub preset: TerrainPreset,
     #[serde(default)]
     pub mode: WorldMode,
+    /// Which cities the terrain holds. Worlds saved before City mode keep their old ones.
+    #[serde(default)]
+    pub cities: CityRule,
     pub last_played_secs: u64,
 }
 
@@ -58,6 +61,18 @@ pub struct SessionSave {
     pub homestead: Homestead,
     #[serde(default)]
     pub dropped_items: DroppedItems,
+    #[serde(default)]
+    pub gamerules: crate::game::commands::GameRules,
+    /// Respawn point set with `/spawnpoint`.
+    #[serde(default)]
+    pub custom_spawn: Option<[f64; 3]>,
+}
+
+impl WorldMeta {
+    /// City rule for a world created now in `mode`.
+    pub fn cities_for(mode: WorldMode) -> CityRule {
+        if mode.city() { CityRule::Metropolis } else { CityRule::None }
+    }
 }
 
 impl SessionSave {
@@ -128,6 +143,7 @@ pub fn list_worlds(app_root: &Path) -> Vec<WorldMeta> {
             seed: 424242,
             preset: TerrainPreset::Balanced,
             mode: WorldMode::Creative,
+            cities: CityRule::Scattered,
             last_played_secs: 0,
         });
     }
@@ -176,4 +192,16 @@ pub fn save_journal(world_dir: &Path, journal: &JournalState) -> std::io::Result
     fs::write(&tmp, text)?;
     fs::rename(tmp, path)?;
     Ok(())
+}
+
+/// Copies the saved session aside once, before an upgrade drops part of it.
+pub fn backup_session(world_dir: &Path, tag: &str) -> bool {
+    let (from, to) = (world_dir.join("session.toml"), world_dir.join(format!("session.{tag}.toml")));
+    if from.exists() && !to.exists() {
+        if let Err(err) = fs::copy(&from, &to) {
+            log::warn!("Could not back up {}: {err}", from.display());
+            return false;
+        }
+    }
+    true
 }

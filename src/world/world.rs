@@ -104,6 +104,12 @@ impl World {
         }
     }
 
+    /// Sets which cities generate. Call right after construction.
+    pub fn with_cities(mut self, cities: crate::world::terrain::CityRule) -> Self {
+        self.generator = self.generator.with_cities(cities);
+        self
+    }
+
     pub fn dimension(&self) -> DimensionId {
         self.generator.dimension()
     }

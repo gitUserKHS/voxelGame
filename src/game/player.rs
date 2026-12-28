@@ -1,5 +1,5 @@
-use crate::world::block::BlockRegistry;
-use crate::world::types::{DVec3, IVec3, SectionCoord, WORLD_MAX_Y, WORLD_MIN_Y};
+use crate::world::block::{half_solid, shape_of, BlockRegistry};
+use crate::world::types::{DVec3, IVec3, BlockId, SectionCoord, WORLD_MAX_Y, WORLD_MIN_Y};
 use crate::world::world::World;
 use serde::{Deserialize, Serialize};
 
@@ -291,6 +291,8 @@ pub fn camera_basis(yaw: f64, pitch: f64) -> CameraBasis {
 pub enum CollisionCell {
     Empty,
     Solid,
+    /// Slab or stair state: only some of its half-block cells are solid.
+    Partial(BlockId),
     Unloaded,
 }
 
@@ -347,14 +349,18 @@ fn player_aabb(eye: DVec3, cfg: &PlayerCollisionConfig) -> Aabb {
     }
 }
 
+/// Highest ledge a grounded player walks up without jumping.
+const STEP_HEIGHT: f64 = 0.5;
+
+// Collision works on a grid of half blocks, the resolution of slabs and stairs.
 #[inline]
 fn lower_cell(v: f64) -> i32 {
-    (v + EPS).floor() as i32
+    (v * 2.0 + EPS).floor() as i32
 }
 
 #[inline]
 fn upper_cell(v: f64) -> i32 {
-    (v - EPS).floor() as i32
+    (v * 2.0 - EPS).floor() as i32
 }
 
 fn cell_blocks<F>(
@@ -368,7 +374,8 @@ fn cell_blocks<F>(
 where
     F: Fn(i32, i32, i32) -> CollisionCell,
 {
-    match query(x, y, z) {
+    match query(x >> 1, y >> 1, z >> 1) {
+        CollisionCell::Partial(id) => half_solid(id, x & 1, y & 1, z & 1),
         CollisionCell::Unloaded => {
             res.touched_unloaded = true;
             cfg.solid_unloaded
@@ -455,7 +462,7 @@ where
         let last = upper_cell(leading + amount);
         for cell in first..=last {
             if plane_blocks(box_, axis, cell, query, cfg, res) {
-                allowed = (cell as f64 - cfg.skin_width - leading).clamp(0.0, amount);
+                allowed = (cell as f64 * 0.5 - cfg.skin_width - leading).clamp(0.0, amount);
                 blocked = true;
                 break;
             }
@@ -465,7 +472,7 @@ where
         let last = lower_cell(leading + amount);
         for cell in (last..=first).rev() {
             if plane_blocks(box_, axis, cell, query, cfg, res) {
-                allowed = ((cell + 1) as f64 + cfg.skin_width - leading).clamp(amount, 0.0);
+                allowed = ((cell + 1) as f64 * 0.5 + cfg.skin_width - leading).clamp(amount, 0.0);
                 blocked = true;
                 break;
             }
@@ -541,22 +548,19 @@ pub fn move_player_in_world(
     move_player_in_world_with_sneak(world, blocks, eye_position, displacement, cfg, false)
 }
 
-fn has_ground_support(
+pub fn has_ground_support(
     world: &World,
     blocks: &BlockRegistry,
     eye: DVec3,
     cfg: &PlayerCollisionConfig,
 ) -> bool {
     let b = player_aabb(eye, cfg);
-    let check_y = (b.min.y - 0.12).floor() as i32;
-    let x0 = (b.min.x + 0.04).floor() as i32;
-    let x1 = (b.max.x - 0.04).floor() as i32;
-    let z0 = (b.min.z + 0.04).floor() as i32;
-    let z1 = (b.max.z - 0.04).floor() as i32;
-    for z in z0..=z1 {
-        for x in x0..=x1 {
-            let id = world.get_block(x, check_y, z, false);
-            if blocks.get(id).collidable {
+    let half = |v: f64| (v * 2.0).floor() as i32;
+    let check_y = half(b.min.y - 0.12);
+    for z in half(b.min.z + 0.04)..=half(b.max.z - 0.04) {
+        for x in half(b.min.x + 0.04)..=half(b.max.x - 0.04) {
+            let id = world.get_block(x >> 1, check_y >> 1, z >> 1, false);
+            if blocks.get(id).collidable && half_solid(id, x & 1, check_y & 1, z & 1) {
                 return true;
             }
         }
@@ -582,10 +586,7 @@ pub fn move_player_in_world_with_sneak(
             displacement.z = 0.0;
         }
     }
-    move_player_with_collisions(
-        eye_position,
-        displacement,
-        |x, y, z| {
+    let query = |x: i32, y: i32, z: i32| {
             if !(WORLD_MIN_Y..=WORLD_MAX_Y).contains(&y) {
                 return CollisionCell::Empty;
             }
@@ -594,14 +595,33 @@ pub fn move_player_in_world_with_sneak(
                 return CollisionCell::Unloaded;
             }
             let id = world.get_block(x, y, z, false);
-            if blocks.get(id).collidable {
-                CollisionCell::Solid
-            } else {
+            if !blocks.get(id).collidable {
                 CollisionCell::Empty
+            } else if shape_of(id).is_some() {
+                CollisionCell::Partial(id)
+            } else {
+                CollisionCell::Solid
             }
-        },
-        cfg,
-    )
+    };
+    let flat = move_player_with_collisions(eye_position, displacement, query, cfg);
+    let walking = displacement.y <= 0.0 && (flat.hit_x || flat.hit_z)
+        && has_ground_support(world, blocks, eye_position, cfg);
+    if !walking {
+        return flat;
+    }
+    // Blocked while standing: try again from half a block higher, then settle back down.
+    let up = move_player_with_collisions(eye_position, DVec3::new(0.0, STEP_HEIGHT + 0.01, 0.0), query, cfg);
+    let across = move_player_with_collisions(up.eye_position, DVec3::new(displacement.x, 0.0, displacement.z), query, cfg);
+    let down = move_player_with_collisions(across.eye_position,
+        DVec3::new(0.0, eye_position.y - across.eye_position.y - 0.01, 0.0), query, cfg);
+    let gain = |p: DVec3| (p.x - eye_position.x).powi(2) + (p.z - eye_position.z).powi(2);
+    if down.hit_y && !up.touched_unloaded && !across.touched_unloaded
+        && gain(down.eye_position) > gain(flat.eye_position) + 1.0e-6
+    {
+        PlayerCollisionResult { eye_position: down.eye_position, hit_x: across.hit_x, hit_y: true, hit_z: across.hit_z, touched_unloaded: false }
+    } else {
+        flat
+    }
 }
 
 pub fn player_overlaps_block(

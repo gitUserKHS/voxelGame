@@ -1,7 +1,7 @@
 use crate::world::block::block_id;
 use crate::world::terrain::{hash64, Biome, TerrainGenerator, TerrainPreset};
 use crate::world::types::{
-    BlockId, IVec3, Section, SECTION_SIZE_I32, SEA_LEVEL, WORLD_MAX_Y, WORLD_MIN_Y,
+    BlockId, IVec3, Section, SECTION_SIZE_I32, WORLD_MAX_Y, WORLD_MIN_Y,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -65,7 +65,7 @@ impl LandmarkManifest {
                 let dist = 90.0 + (((h >> 16) & 0xffff) as f64 / 65535.0) * 260.0;
                 let x = spawn.x + (angle.cos() * dist).round() as i32;
                 let z = spawn.z + (angle.sin() * dist).round() as i32;
-                let y = gen.surface_height(x, z).max(SEA_LEVEL + 1);
+                let y = gen.dry_height(x, z);
                 landmarks.push(LandmarkPlacement {
                     kind,
                     anchor: IVec3::new(x, y, z),

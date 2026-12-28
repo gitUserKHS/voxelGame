@@ -53,6 +53,17 @@ Do not use screen-space sun UVs, `stableSunScreen`, or pitch-stabilized sun coor
 
 - **Overworld Sky Enhancements (`sky.wgsl`)**: Includes a world-space subtle emerald/violet nighttime aurora ribbon and camera-altitude cave below-horizon darkening (`cam_pos.y < 52.0`) while keeping all sky scattering, sun/moon corona, and twilight gradients purely dependent on world-space `ray_dir` and `dot(ray_dir, sun_dir)`.
 
+## Below the Horizon
+
+- `haze_below_horizon(ray_dir, sun_dir, day)` in `sky.wgsl` colors rays below the horizon with the same world-space haze that distant terrain and water fade to. Keep it in step with `compute_sky_fog_color` in `voxel.wgsl` and `water.wgsl`, or the edge of the loaded world shows against the sky.
+- Underground cameras still see dark earth there.
+
+## Stars and Red Moon
+
+- Stars come from `star_layer(ray_dir, ...)` in `sky.wgsl`: round points on the sky sphere, chosen per cell of a direction-space grid. They never depend on screen coordinates.
+- `atmo.lighting.x` carries the red moon strength (0–1) in the Overworld. It tints the moon disk and halo, the night horizon and zenith, and the moonlight in `voxel.wgsl` and `entity.wgsl`. The moon stays at `dot(ray_dir, moon_dir)`.
+- The value `-1` marks the Ember Depths, where `voxel.wgsl` raises the ambient floor. Clamp with `max(atmo.lighting.x, 0.0)` when using it as a tint.
+
 ## Clouds (World-Space 3D Volumetric & Optional Voxel)
 
 1. **Volumetric 3D Clouds (`src/render/shaders/clouds.wgsl`, default)**:

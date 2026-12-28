@@ -28,10 +28,12 @@ pub enum Action {
     CycleWeather,
     ToggleDebugF3,
     ToggleCameraView,
+    OpenCityHall,
+    OpenToolbox,
 }
 
 impl Action {
-    pub const ALL: [Action; 22] = [
+    pub const ALL: [Action; 24] = [
         Action::MoveForward,
         Action::MoveBackward,
         Action::MoveLeft,
@@ -54,6 +56,8 @@ impl Action {
         Action::CycleWeather,
         Action::ToggleDebugF3,
         Action::ToggleCameraView,
+        Action::OpenCityHall,
+        Action::OpenToolbox,
     ];
 
     pub fn label_ko(self) -> &'static str {
@@ -80,6 +84,8 @@ impl Action {
             Action::CycleWeather => "날씨 전환",
             Action::ToggleDebugF3 => "성능/디버그 표시",
             Action::ToggleCameraView => "1인칭 / 3인칭 시점 전환",
+            Action::OpenCityHall => "시청 열기 (도시 시뮬)",
+            Action::OpenToolbox => "설계 도구 (크리에이티브)",
         }
     }
 }
@@ -114,6 +120,8 @@ impl Default for ControlsConfig {
         b.insert(Action::CycleWeather, "KeyY".into());
         b.insert(Action::ToggleDebugF3, "F3".into());
         b.insert(Action::ToggleCameraView, "F5".into());
+        b.insert(Action::OpenCityHall, "KeyB".into());
+        b.insert(Action::OpenToolbox, "KeyV".into());
         Self { bindings: b }
     }
 }
@@ -286,6 +294,14 @@ impl Default for InputState {
 }
 
 impl InputState {
+    /// Forgets every held key and button, for when the window loses focus.
+    pub fn release_all(&mut self) {
+        self.held_keys.clear();
+        self.left_held = false;
+        self.right_held = false;
+        self.end_frame();
+    }
+
     pub fn end_frame(&mut self) {
         self.pressed_keys.clear();
         self.mouse_delta = (0.0, 0.0);

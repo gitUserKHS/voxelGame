@@ -50,6 +50,11 @@ fn vs_held(v: In) -> Out {
 @fragment
 fn fs_held(v: Out) -> @location(0) vec4<f32> {
     var color = pow(v.color, vec3<f32>(2.2));
+    if v.layer == 0xfffffffeu {
+        // Glowing part: keeps its own light at any hour.
+        let rim = 0.82 + 0.18 * max(normalize(v.normal).y, 0.0);
+        return vec4<f32>(clamp(v.color * rim, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
     if v.layer != 0xffffffffu {
         let tex = textureSampleLevel(albedo_tex, block_sampler, v.uv, i32(v.layer), 0.0);
         if tex.a < 0.18 { discard; }

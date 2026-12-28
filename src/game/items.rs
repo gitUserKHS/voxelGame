@@ -58,8 +58,18 @@ pub mod item {
     pub const POTION_MIGHT: ItemId = 302;
     pub const POTION_FEATHER: ItemId = 303;
     pub const POTION_STONESKIN: ItemId = 304;
+    pub const THORN: ItemId = 305;
+    pub const SPORE_DUST: ItemId = 306;
+    pub const CAVE_SILK: ItemId = 307;
+    pub const FEATHER: ItemId = 308;
+    pub const DUSK_HEART: ItemId = 309;
+    pub const DAWN_BLADE: ItemId = 310;
+    pub const IRON_AXE: ItemId = 311;
+    pub const DIAMOND_AXE: ItemId = 312;
+    pub const FIREWORK: ItemId = 313;
+    pub const BUILD_ROD: ItemId = 314;
     /// Last appended equipment/resource id. Item ids are append-only for save compatibility.
-    pub const LAST: ItemId = POTION_STONESKIN;
+    pub const LAST: ItemId = BUILD_ROD;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,17 +78,32 @@ pub enum WorldMode {
     #[default]
     Creative,
     Survival,
+    /// A metropolis to run as mayor. Builds freely like Creative.
+    City,
 }
 
 impl WorldMode {
-    pub const ALL: [Self; 2] = [Self::Creative, Self::Survival];
+    pub const ALL: [Self; 3] = [Self::Survival, Self::Creative, Self::City];
+    /// Free flight, endless blocks and no damage.
     pub const fn creative(self) -> bool {
-        matches!(self, Self::Creative)
+        matches!(self, Self::Creative | Self::City)
+    }
+    /// The city simulation only runs in City worlds.
+    pub const fn city(self) -> bool {
+        matches!(self, Self::City)
     }
     pub const fn label(self) -> &'static str {
         match self {
             Self::Creative => "크리에이티브",
             Self::Survival => "서바이벌",
+            Self::City => "도시 시뮬",
+        }
+    }
+    pub const fn pitch(self) -> &'static str {
+        match self {
+            Self::Creative => "모든 블록과 건축 도구로 마음껏 짓기",
+            Self::Survival => "채집하고 버티고, 어스름 군주를 물리치기",
+            Self::City => "십만 명이 넘게 사는 대도시의 시장 되기",
         }
     }
 }
@@ -103,7 +128,7 @@ pub struct ItemDefinition {
 }
 
 use item::*;
-pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 49] = [
+pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 59] = [
     ItemDefinition {
         id: SEED,
         name: "sungrain_seeds",
@@ -496,6 +521,86 @@ pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 49] = [
         color: [150, 156, 170],
         hint: "마시면 3분 동안 받는 피해가 40% 줄어.",
     },
+    ItemDefinition {
+        id: THORN,
+        name: "thorn",
+        label: "가시",
+        category: ItemCategory::Resource,
+        color: [172, 196, 120],
+        hint: "가시 궁수가 떨어뜨려. 깃털과 엮으면 화살이 많이 나와.",
+    },
+    ItemDefinition {
+        id: SPORE_DUST,
+        name: "spore_dust",
+        label: "포자 가루",
+        category: ItemCategory::Resource,
+        color: [196, 120, 210],
+        hint: "부풀이가 남긴 폭발성 가루. 폭죽과 폭약 통의 재료야.",
+    },
+    ItemDefinition {
+        id: CAVE_SILK,
+        name: "cave_silk",
+        label: "동굴 실",
+        category: ItemCategory::Resource,
+        color: [222, 228, 236],
+        hint: "동굴 기는이의 질긴 실. 활과 낚싯대를 만들 수 있어.",
+    },
+    ItemDefinition {
+        id: FEATHER,
+        name: "feather",
+        label: "깃털",
+        category: ItemCategory::Resource,
+        color: [244, 240, 230],
+        hint: "들닭의 깃털. 화살 재료야.",
+    },
+    ItemDefinition {
+        id: DUSK_HEART,
+        name: "dusk_heart",
+        label: "어스름 심장",
+        category: ItemCategory::Resource,
+        color: [206, 70, 220],
+        hint: "어스름 군주의 심장. 여명검을 벼릴 수 있어.",
+    },
+    ItemDefinition {
+        id: DAWN_BLADE,
+        name: "dawn_blade",
+        label: "여명검",
+        category: ItemCategory::Tool,
+        color: [255, 196, 92],
+        hint: "빛을 머금은 최강의 검. 좌클릭 공격 · 우클릭 길게 눌러 방어",
+    },
+    ItemDefinition {
+        id: IRON_AXE,
+        name: "iron_axe",
+        label: "철도끼",
+        category: ItemCategory::Tool,
+        color: [214, 212, 208],
+        hint: "나무를 아주 빠르게 베고, 묵직하게 때려.",
+    },
+    ItemDefinition {
+        id: DIAMOND_AXE,
+        name: "diamond_axe",
+        label: "금강석 도끼",
+        category: ItemCategory::Tool,
+        color: [120, 230, 236],
+        hint: "한 번에 나무를 베는 도끼. 공격도 강해.",
+    },
+    ItemDefinition {
+        id: FIREWORK,
+        name: "firework",
+        label: "폭죽",
+        category: ItemCategory::Tool,
+        color: [240, 84, 96],
+        hint: "우클릭으로 하늘에 쏘아 올려. 활공 중에 쏘면 앞으로 날아가!",
+    },
+    ItemDefinition {
+        id: BUILD_ROD,
+        name: "build_rod",
+        label: "설계 봉",
+        category: ItemCategory::Tool,
+        color: [96, 214, 255],
+        hint: "좌클릭으로 첫 모서리, 우클릭으로 둘째 모서리를 찍어. V로 설계 도구를 열어.",
+    },
 ];
 
 pub fn definition(id: ItemId, blocks: &BlockRegistry) -> Option<ItemDefinition> {
@@ -561,7 +666,7 @@ pub const fn is_armor(id: ItemId) -> bool {
 }
 
 pub const fn is_sword(id: ItemId) -> bool {
-    matches!(id, SWORD | IRON_SWORD | DIAMOND_SWORD)
+    matches!(id, SWORD | IRON_SWORD | DIAMOND_SWORD | DAWN_BLADE)
 }
 
 /// Melee damage dealt with the held item.
@@ -570,7 +675,10 @@ pub const fn attack_damage(id: ItemId) -> f32 {
         SWORD => 7.0,
         IRON_SWORD => 9.5,
         DIAMOND_SWORD => 12.5,
+        DAWN_BLADE => 17.0,
         AXE => 5.0,
+        IRON_AXE => 8.0,
+        DIAMOND_AXE => 11.0,
         PICKAXE | STONE_PICKAXE | IRON_PICKAXE | DIAMOND_PICKAXE => 4.0,
         _ => 3.0,
     }
@@ -587,10 +695,18 @@ pub const fn pickaxe_tier(id: ItemId) -> u8 {
     }
 }
 
+/// The full block a slab or stair is cut from; any other block is its own material.
+pub const fn material_of(block: BlockId) -> BlockId {
+    match crate::world::block::shape_of(block) {
+        Some((material, _)) => crate::world::block::SHAPE_MATERIALS[material].0,
+        None => block,
+    }
+}
+
 /// Pickaxe tier needed for a block to drop anything, with its relative hardness.
 pub const fn masonry_requirement(block: BlockId) -> Option<(u8, f32)> {
-    Some(match block {
-        b::STONE | b::COBBLESTONE | b::GRANITE | b::LIMESTONE | b::KILN | b::MOSS_BRICK | b::BRICKS => (1, 1.0),
+    Some(match material_of(block) {
+        b::STONE | b::COBBLESTONE | b::GRANITE | b::LIMESTONE | b::PALE_ROCK | b::MOSSY_ROCK | b::SLATE | b::KILN | b::MOSS_BRICK | b::BRICKS => (1, 1.0),
         b::CONCRETE | b::ASPHALT | b::ROAD_MARKING => (1, 1.2),
         b::STEEL_FRAME | b::MACHINE_BLOCK | b::SERVER_RACK => (2, 1.4),
         b::BASALT => (1, 1.15),
@@ -599,6 +715,7 @@ pub const fn masonry_requirement(block: BlockId) -> Option<(u8, f32)> {
         b::IRON_ORE | b::COPPER_ORE => (2, 1.35),
         b::GOLD_ORE | b::DIAMOND_ORE => (3, 1.45),
         b::OBSIDIAN => (4, 6.5),
+        b::DUSK_CORE | b::DUSK_ALTAR => (2, 2.4),
         _ => return None,
     })
 }
@@ -950,7 +1067,7 @@ const fn brew(inputs: &'static [(ItemId, u16)], item: ItemId) -> Recipe {
     Recipe { inputs, result: ItemStack::new(item, 1), station: Station::Cauldron }
 }
 
-pub const RECIPES: [Recipe; 87] = [
+pub const RECIPES: [Recipe; 134] = [
     hand(&[(b::LOG, 1)], b::OAK_PLANKS, 4),
     hand(&[(b::PINE_LOG, 1)], b::OAK_PLANKS, 4),
     hand(&[(b::BIRCH_LOG, 1)], b::OAK_PLANKS, 4),
@@ -1040,6 +1157,57 @@ pub const RECIPES: [Recipe; 87] = [
     brew(&[(GLASS_VIAL, 1), (COOKED_MEAT, 1), (DUSK_SHARD, 1)], POTION_MIGHT),
     brew(&[(GLASS_VIAL, 1), (FLEECE, 2), (b::PETAL_CARPET, 1)], POTION_FEATHER),
     brew(&[(GLASS_VIAL, 1), (IRON_INGOT, 1), (b::MUSHROOM, 1)], POTION_STONESKIN),
+    // Lights, fences and tools.
+    hand(&[(COAL, 1), (b::OAK_PLANKS, 1)], b::TORCH, 4),
+    bench(&[(b::OAK_PLANKS, 4)], b::FENCE, 3),
+    bench(&[(b::OAK_PLANKS, 2), (IRON_INGOT, 3)], IRON_AXE, 1),
+    bench(&[(b::OAK_PLANKS, 2), (DIAMOND, 3)], DIAMOND_AXE, 1),
+    bench(&[(THORN, 1), (FEATHER, 1), (b::OAK_PLANKS, 1)], ARROW, 10),
+    bench(&[(b::OAK_PLANKS, 3), (CAVE_SILK, 2)], BOW, 1),
+    bench(&[(b::OAK_PLANKS, 3), (CAVE_SILK, 1)], FISHING_ROD, 1),
+    bench(&[(SPORE_DUST, 1), (COAL, 1)], FIREWORK, 3),
+    bench(&[(SPORE_DUST, 2), (b::OAK_PLANKS, 2)], b::BLAST_BARREL, 2),
+    bench(&[(DUSK_SHARD, 6), (b::DEEPSLATE, 8), (GOLD_INGOT, 2)], b::DUSK_ALTAR, 1),
+    bench(&[(DUSK_HEART, 1), (DIAMOND, 3), (GOLD_INGOT, 3)], DAWN_BLADE, 1),
+    // Modern building materials.
+    bench(&[(STEEL_PLATE, 1), (BATTERY, 1)], b::LIFT, 6),
+    bench(&[(b::CLEAR_GLASS, 2), (COPPER_INGOT, 1), (b::GLOW_CRYSTAL, 1)], b::NEON_CYAN, 4),
+    bench(&[(b::CLEAR_GLASS, 2), (COPPER_INGOT, 1), (COAL, 1)], b::NEON_AMBER, 4),
+    bench(&[(b::CLEAR_GLASS, 4), (COAL, 1)], b::GLASS_DARK, 4),
+    bench(&[(b::CLEAR_GLASS, 4), (COPPER_INGOT, 1)], b::GLASS_BRONZE, 4),
+    bench(&[(b::CLEAR_GLASS, 4), (b::KELP, 1)], b::GLASS_TEAL, 4),
+    bench(&[(b::CONCRETE, 4), (IRON_INGOT, 1)], b::PANEL_WHITE, 6),
+    bench(&[(b::CONCRETE, 4), (COAL, 1)], b::PANEL_DARK, 6),
+    // Coloured blocks.
+    bench(&[(b::LIMESTONE, 4), (FLEECE, 1)], b::PAINT + 0, 4),
+    bench(&[(b::LIMESTONE, 4), (b::COBBLESTONE, 1)], b::PAINT + 1, 4),
+    bench(&[(b::LIMESTONE, 4), (COAL, 1)], b::PAINT + 2, 4),
+    bench(&[(b::LIMESTONE, 4), (APPLE, 1)], b::PAINT + 3, 4),
+    bench(&[(b::LIMESTONE, 4), (b::TERRACOTTA_OCHRE, 1)], b::PAINT + 4, 4),
+    bench(&[(b::LIMESTONE, 4), (b::WILDFLOWER_GOLD, 1)], b::PAINT + 5, 4),
+    bench(&[(b::LIMESTONE, 4), (b::REED, 1)], b::PAINT + 6, 4),
+    bench(&[(b::LIMESTONE, 4), (b::MOSS_BLOCK, 1)], b::PAINT + 7, 4),
+    bench(&[(b::LIMESTONE, 4), (b::KELP, 1)], b::PAINT + 8, 4),
+    bench(&[(b::LIMESTONE, 4), (b::WILDFLOWER_BLUE, 1)], b::PAINT + 9, 4),
+    bench(&[(b::LIMESTONE, 4), (DUSK_SHARD, 1)], b::PAINT + 10, 4),
+    bench(&[(b::LIMESTONE, 4), (b::WILDFLOWER_CORAL, 1)], b::PAINT + 11, 4),
+    // Slabs and stairs.
+    bench(&[(b::OAK_PLANKS, 3)], b::SHAPED + 0, 6),
+    bench(&[(b::OAK_PLANKS, 4)], b::SHAPED + 2, 4),
+    bench(&[(b::COBBLESTONE, 3)], b::SHAPED + 6, 6),
+    bench(&[(b::COBBLESTONE, 4)], b::SHAPED + 8, 4),
+    bench(&[(b::BRICKS, 3)], b::SHAPED + 12, 6),
+    bench(&[(b::BRICKS, 4)], b::SHAPED + 14, 4),
+    bench(&[(b::LIMESTONE, 3)], b::SHAPED + 18, 6),
+    bench(&[(b::LIMESTONE, 4)], b::SHAPED + 20, 4),
+    bench(&[(b::CONCRETE, 3)], b::SHAPED + 24, 6),
+    bench(&[(b::CONCRETE, 4)], b::SHAPED + 26, 4),
+    bench(&[(b::SANDSTONE, 3)], b::SHAPED + 30, 6),
+    bench(&[(b::SANDSTONE, 4)], b::SHAPED + 32, 4),
+    bench(&[(b::MOSS_BRICK, 3)], b::SHAPED + 36, 6),
+    bench(&[(b::MOSS_BRICK, 4)], b::SHAPED + 38, 4),
+    bench(&[(b::DEEPSLATE, 3)], b::SHAPED + 42, 6),
+    bench(&[(b::DEEPSLATE, 4)], b::SHAPED + 44, 4),
 ];
 
 /// Scans the cells around `feet` for crafting stations.
@@ -1084,7 +1252,12 @@ pub fn mining_seconds(block: BlockId, held: ItemId, blocks: &BlockRegistry) -> f
         return 0.72 * hardness * speed;
     }
     if is_wood(block) {
-        return if held == AXE { 0.42 } else { 1.65 };
+        return match held {
+            AXE => 0.42,
+            IRON_AXE => 0.28,
+            DIAMOND_AXE => 0.18,
+            _ => 1.65,
+        };
     }
     if is_leaves(block) {
         return 0.30;
@@ -1094,7 +1267,7 @@ pub fn mining_seconds(block: BlockId, held: ItemId, blocks: &BlockRegistry) -> f
 
 fn is_wood(block: BlockId) -> bool {
     matches!(
-        block,
+        material_of(block),
         b::LOG
             | b::PINE_LOG
             | b::BIRCH_LOG
@@ -1108,6 +1281,9 @@ fn is_wood(block: BlockId) -> bool {
             | b::CRATE
             | b::SPRING_PAD
             | b::BLAST_BARREL
+            | b::FENCE
+            | b::STORAGE_BOX
+            | b::BOOKSHELF
     )
 }
 
@@ -1132,12 +1308,15 @@ pub fn bonus_drop(block: BlockId, pos: [i32; 3], seed: u64) -> Option<ItemStack>
 pub fn block_drops(block: BlockId, held: ItemId) -> [ItemStack; 2] {
     let item = match block {
         b::TREASURE_CHEST => b::CRATE,
-        b::GRASS | b::SAVANNA_GRASS | b::GARDEN_SOIL => b::DIRT,
+        b::GRASS | b::SAVANNA_GRASS | b::GARDEN_SOIL | b::SNOWY_GRASS | b::FOREST_FLOOR => b::DIRT,
+        b::PALE_ROCK => b::LIMESTONE,
+        b::MOSSY_ROCK => b::COBBLESTONE,
         b::TALL_GRASS | b::SAVANNA_TALL_GRASS | b::SUNGRAIN_SEEDLING | b::SUNGRAIN_GREEN => SEED,
         b::SUNGRAIN_RIPE => return [ItemStack::new(GRAIN, 3), ItemStack::new(SEED, 1)],
         b::STONE => b::COBBLESTONE,
         b::COAL_ORE => COAL,
         b::DIAMOND_ORE => DIAMOND,
+        b::DUSK_CORE => DUSK_SHARD,
         _ => crate::world::block::base_state(block),
     };
     let harvestable = masonry_requirement(block).is_none_or(|(tier, _)| pickaxe_tier(held) >= tier);

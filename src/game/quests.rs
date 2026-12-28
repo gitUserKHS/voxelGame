@@ -47,10 +47,27 @@ pub enum Challenge {
     Skyline = 33,
     Gardener = 34,
     Reaper = 35,
+    Torchbearer = 36,
+    DuskLord = 37,
+    RedMoon = 38,
+    DungeonBreaker = 39,
+    Celebration = 40,
+    Architect = 41,
+    Commuter = 42,
+    GreatMayor = 43,
 }
 
 impl Challenge {
-    pub const ALL: [Challenge; 36] = [
+    /// Suggested order of the survival adventure, shown as the next goal.
+    pub const PATH: [Challenge; 22] = [
+        Challenge::FirstLog, Challenge::Workbench, Challenge::Torchbearer, Challenge::Kiln, Challenge::CozyNight,
+        Challenge::WraithHunter, Challenge::IronAge, Challenge::Trader, Challenge::Armored, Challenge::Pathfinder,
+        Challenge::TreasureHunter, Challenge::Diamond, Challenge::Delver, Challenge::DungeonBreaker, Challenge::Brewer,
+        Challenge::Inscriber, Challenge::Daredevil, Challenge::EmberVisitor, Challenge::SkyVisitor, Challenge::RedMoon,
+        Challenge::DuskLord, Challenge::Celebration,
+    ];
+
+    pub const ALL: [Challenge; 44] = [
         Challenge::FirstLog,
         Challenge::Workbench,
         Challenge::Kiln,
@@ -87,6 +104,14 @@ impl Challenge {
         Challenge::Skyline,
         Challenge::Gardener,
         Challenge::Reaper,
+        Challenge::Torchbearer,
+        Challenge::DuskLord,
+        Challenge::RedMoon,
+        Challenge::DungeonBreaker,
+        Challenge::Celebration,
+        Challenge::Architect,
+        Challenge::Commuter,
+        Challenge::GreatMayor,
     ];
 
     pub const fn bit(self) -> u64 {
@@ -131,6 +156,14 @@ impl Challenge {
             Challenge::Skyline => "⭐",
             Challenge::Gardener => "🌸",
             Challenge::Reaper => "🌾",
+            Challenge::Torchbearer => "🕯",
+            Challenge::DuskLord => "👑",
+            Challenge::RedMoon => "🌕",
+            Challenge::DungeonBreaker => "💜",
+            Challenge::Celebration => "🎆",
+            Challenge::Architect => "📐",
+            Challenge::Commuter => "🚝",
+            Challenge::GreatMayor => "⭐",
         }
     }
 
@@ -172,6 +205,14 @@ impl Challenge {
             Challenge::Skyline => "별과 가장 가까운 곳",
             Challenge::Gardener => "나무 위의 비밀",
             Challenge::Reaper => "황금 들녘",
+            Challenge::Torchbearer => "어둠을 밝히는 자",
+            Challenge::DuskLord => "어스름을 걷어 낸 자",
+            Challenge::RedMoon => "붉은 달의 생존자",
+            Challenge::DungeonBreaker => "봉인 해제",
+            Challenge::Celebration => "축제의 밤",
+            Challenge::Architect => "도면대로",
+            Challenge::Commuter => "출퇴근",
+            Challenge::GreatMayor => "위대한 시장",
         }
     }
 
@@ -213,6 +254,14 @@ impl Challenge {
             Challenge::Skyline => "별빛 전망대 위쪽 전망층의 보물 상자 열기",
             Challenge::Gardener => "햇살 온실의 나무 위 보물 상자 열기",
             Challenge::Reaper => "괭이로 익은 햇곡을 한 번에 6포기 이상 수확하기",
+            Challenge::Torchbearer => "횃불 만들기",
+            Challenge::DuskLord => "어스름 제단에서 군주를 불러내 물리치기",
+            Challenge::RedMoon => "붉은 달이 뜬 밤을 살아서 넘기기",
+            Challenge::DungeonBreaker => "지하 보관소의 어스름 핵 부수기",
+            Challenge::Celebration => "폭죽 쏘아 올리기",
+            Challenge::Architect => "설계 도구로 한 번에 200블록 넘게 짓기",
+            Challenge::Commuter => "도시에서 모노레일 타기",
+            Challenge::GreatMayor => "시장 업무 목표를 모두 달성하기",
         }
     }
 }
@@ -316,6 +365,8 @@ pub struct Arrow {
     pub damage: f32,
     /// Lodged in a block: no longer moves and can be picked up.
     pub stuck: bool,
+    /// Loosed by a creature: hurts the player instead of creatures.
+    pub hostile: bool,
     pub dimension: DimensionId,
 }
 
@@ -329,6 +380,7 @@ impl Arrow {
             age: 0.0,
             damage: 2.0 + 8.0 * power,
             stuck: false,
+            hostile: false,
             dimension,
         }
     }

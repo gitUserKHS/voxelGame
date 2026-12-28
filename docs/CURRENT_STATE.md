@@ -1,6 +1,6 @@
 # KoaVoxel Current State
 
-Last updated: 2026-12-17
+Last updated: 2026-12-29
 
 ## Project Goal
 
@@ -29,6 +29,19 @@ cargo build --release
 .\target\release\koa_voxel.exe --verify-screenshots verify_shots
 ```
 
+2026-12-29 · Textures and grand terrain
+
+- The release build has no warnings. 92 integration tests (68 core, 7 garden, 8 metropolis, 9 terrain) and 10 unit tests passed. The verification run on an RTX 4060 captured 67 images at 1600×900.
+- The terrain suite checks that single columns match whole chunks, lakes and craters do not leak, plants never float, spawns are dry, structures stay out of lakes, ground textures tile, and the three older presets keep the heights and biomes of commit `d7d5e5e`.
+- Generating a chunk column takes about 3.0–3.4 ms on one thread with the grand editions and 2.5–2.8 ms with the older generator. Frame rate during long flights was not measured.
+- Fixed: slits between merged water surfaces (waves now live in the normals only), a visible edge of the loaded world against the sky when looking down, a grid pattern on open water, and inverted relief on the top faces of blocks.
+
+2026-12-29 · Game feel, City world mode, creative tools and sound
+
+- The release build has no warnings. 83 integration tests (68 core, 7 garden, 8 metropolis) and 10 unit tests passed. The verification run on an RTX 4060 captured 53 images at 1600×900 and exited with code 0; the log has only the driver present-mode warning.
+- New tests cover walking up half blocks, gamerule and spawn persistence, glyph coverage of every symbol in the interface, effect limits, building tools, traffic and the 21×21 metropolis.
+- Combat balance, long play sessions and the sound itself were not judged by ear or by hand; the automated runs only show that they work without errors.
+
 2026-12-17 · Sun Garden and farm repairs
 
 - The release build, 78 integration tests and one audio mixer test passed. The garden suite covers all sixteen village field sizes and orientations, fluid streaming boundaries and resumption, Moon Well floors, heated crop growth, area harvesting, generated tree houses and fox landings.
@@ -55,7 +68,13 @@ Earlier runs on 2026-12-09
 
 ### 플레이 가이드
 
-- **월드 모드**는 생성 화면에서 골라. 크리에이티브에서는 `Space`를 두 번 눌러 비행하고 `E`에서 전체 아이템을 골라 무제한으로 설치할 수 있어. 기존 월드는 크리에이티브로 열려. 서바이벌에서는 빈손으로 시작하고 비행이 잠겨. 좌클릭을 길게 눌러 자원을 캐고, 떨어진 아이템에 다가가면 주워. `Q`로 손에 든 아이템을 하나 버릴 수 있어.
+- **월드 모드**는 생성 화면에서 서바이벌·크리에이티브·**도시 시뮬** 중에 골라. 도시 시뮬은 십만 명이 넘게 사는 대도시(21×21 구획)에서 시장이 되는 전용 모드야. 도시 경제·선거·공사는 이 모드에서만 돌아가. 크리에이티브처럼 날고 지을 수도 있어. 예전 월드의 도시는 풍경으로 남고, 그 월드에서 하던 시뮬 기록은 세션 백업(`before-city-mode`)으로 따로 보관돼.
+- **대도시 둘러보기** — 자동차는 신호를 지키고, 모노레일은 네 역을 돌아. 열차가 역에 멈췄을 때나 대관람차 곤돌라 앞에서 `F`를 누르면 탈 수 있어. 건물의 승강기 블록에서는 `Space`로 올라가고 `Shift`로 내려가.
+- **밤과 붉은 달** — 밤에는 망령과 함께 가시 궁수, 동굴 기는 것, 부풀어 터지는 버섯 괴물이 나와. 횃불 둘레에는 나타나지 못해. 셋째 날부터 다섯 밤에 한 번꼴로 **붉은 달**이 떠서 무리가 두 배로 늘고, 그 밤에는 잠들 수 없어.
+- **어스름 군주** — 어스름 조각 6개, 심층암 8개, 금 주괴 2개로 어스름 제단을 만들고, 지상의 밤에 조각 3개를 바치면 깨어나. 내리칠 때는 뛰어서 피해. 쓰러뜨리면 얻는 심장으로 **여명검**을 만들 수 있어.
+- **쓰러졌을 때** — 원인과 버틴 날이 나오는 화면에서 다시 일어나거나 타이틀로 갈 수 있어. 오른쪽 위 ‘다음 목표’가 할 일을 순서대로 알려 줘.
+- **설계 도구(크리에이티브·도시 시뮬)** — `V`로 열어. 설계 봉으로 왼쪽·오른쪽 클릭해 두 모서리를 고르고 채우기 10종, 복사·붙여넣기(`R`로 회전), 건물 도장 10종, 대칭 짓기를 쓸 수 있어. `Ctrl+Z`/`Ctrl+Y`로 되돌리고 다시 해.
+- **크리에이티브 기본** — `Space`를 두 번 눌러 비행하고 `E`에서 전체 아이템을 골라 무제한으로 설치할 수 있어. 기존 월드는 크리에이티브로 열려. 서바이벌에서는 빈손으로 시작하고 비행이 잠겨. 좌클릭을 길게 눌러 자원을 캐고, 떨어진 아이템에 다가가면 주워. `Q`로 손에 든 아이템을 하나 버릴 수 있어.
 - **제작**은 서바이벌의 `E` → 제작에서 해. 통나무로 판자를, 판자 4개로 **작업대**를 손으로 만들 수 있어. 도구·화덕·잠자리·등불은 작업대 근처(4칸)에서, 제련과 요리는 **화덕** 근처에서만 만들 수 있어. 작업대나 화덕을 우클릭해도 제작 창이 열려. 핫바 슬롯을 고른 뒤 아이템 목록에서 아이템을 누르면 손에 들어.
 - **광물과 도구 단계**: 나무 곡괭이는 돌과 석탄, 돌 곡괭이는 철·구리 광석, 철 곡괭이는 금·금강석 광석, 금강석 곡괭이는 흑요석까지 캐. 약한 곡괭이로도 부술 수는 있지만 아주 느리고 아무것도 떨어지지 않아. 석탄·금강석 광석은 바로 보석을 주고, 철·구리·금 광석은 화덕에서 석탄과 함께 주괴로 제련해. 석탄이 없으면 통나무 2개를 화덕에서 구워 석탄을 만들 수 있어. 구리 주괴 3개로 양동이를, 석탄+판자로 호박 등불 2개를 만들어.
 - **허기**: 서바이벌에는 체력·허기·기력 막대가 있어. 움직이고 달리고 싸우고 캘수록 허기가 줄고, 허기가 15 이상이면 체력이 천천히 차올라. 허기가 6 이하이면 달릴 수 없고, 0이면 체력이 1까지 줄어들어. 곡물빵·구운 고기·생고기를 들고 우클릭해 먹어. 양·사슴·여우를 잡으면 생고기를 얻어.
@@ -79,7 +98,7 @@ Earlier runs on 2026-12-09
 - **마을 습격**: 서바이벌에서 부유한 마을(금고+재고 가치 40 이상) 근처에 저녁(21~01시)에 있으면 밤마다 한 번 확률로 어스름 망령 2~4마리가 마을로 몰려와. 모두 물리치면 주화 4개와 평판, 주민 행복도를 얻고 '마을 수호자' 도전과제가 열려.
 - **탄성 발판·폭약 통·글라이더**: 작업대에서 양털·판자·구리로 **탄성 발판**(밟으면 약 8칸 튀어 오르고 낙하 피해 없음)을, 석탄·어스름 조각·판자로 **폭약 통**을 만들어. 폭약 통을 우클릭하면 3초 뒤 반경 약 3칸을 날리고, 근처 생물과 플레이어에게 피해를 주며 다른 통으로 연쇄 폭발해(보물 상자·차원문·기반암은 안전). 양털 4·판자 3·구리 1로 만든 **글라이더**를 가방에 넣고 떨어지는 중에 `Space`를 누르고 있으면 천천히 앞으로 활공해.
 - **지하 보관소**: 지상 구조물 칸의 2/3에 이끼 벽돌로 된 비밀 방이 땅속 약 22칸 아래 숨어 있어. 입구가 없으니 파고 들어가야 하고, 탐험 나침반이 위치를 알려 줘(`/locate vault`). 보물 상자 2개와 나무 상자, 폭약 통이 있어. 관련 도전과제도 있어(마을 수호자, 큰손 상인, 하늘을 나는 꿈, 쾅!, 지하 탐험가 추가).
-- **강변 도시** — 지상에서 `/locate city`로 찾아. 크리에이티브에서는 `/tp city`나 `/tp 도시`로 현수교 입구까지 갈 수 있어. 최대 184×184블록 안에서 시가지 가장자리에는 지형을 따라 등불을 세운 산책길이 돌고, 대각선 대로가 교차로와 쐐기 모양 상가를 만들어. 시청 북쪽 수로에는 중앙 현수교와 양쪽 아치교, 산책로와 부두가 있어. 지도에서 흰 선은 다리, 금빛 선은 대로, 별은 전망대야.
+- **강변 도시(예전 월드)** — 도시 시뮬 모드 전에 만든 월드에 풍경으로 남아 있어. 새 서바이벌·크리에이티브 월드에는 생기지 않아. 지상에서 `/locate city`로 찾아. 크리에이티브에서는 `/tp city`나 `/tp 도시`로 현수교 입구까지 갈 수 있어. 최대 184×184블록 안에서 시가지 가장자리에는 지형을 따라 등불을 세운 산책길이 돌고, 대각선 대로가 교차로와 쐐기 모양 상가를 만들어. 시청 북쪽 수로에는 중앙 현수교와 양쪽 아치교, 산책로와 부두가 있어. 지도에서 흰 선은 다리, 금빛 선은 대로, 별은 전망대야.
 - **탐험** — 강 건너 별빛 전망대의 가운데 사다리를 올라가 상자를 열면 ‘별과 가장 가까운 곳’이 열려. 시청 남쪽 네온 지붕 세 곳의 계단은 지하 화물로로 이어져. 양 끝 보물 상자도 찾아봐.
 - **물류 의뢰** — 시민 또는 도시 안의 서버 랙을 우클릭해. 물류 탭에서는 매일 06시에 바뀌는 의뢰 3건을 볼 수 있어. 서바이벌에서는 재료를 주고 주화와 경험치 4를 받아. 크리에이티브는 무료로 지원해. 한 건마다 평판이 3 오르고 물자는 도시 재고에 더해져. 첫 납품에 ‘도시의 배달부’가 열려. 가구 수에 따라 목표 재고가 달라져. 매일 07~20시에 사업 품목의 목표 재고 20%를 남기고 자동 출하하고, 매출의 20%는 시 금고에 들어가. 목표 달성 시 인프라가 2 올라.
 - **재개발** — 공공 통로와 전망대는 철거할 수 없어. 시장이 철거한 부지는 완료 뒤 48시간 동안 자동 개발에서 제외돼. 보관함, 보물 상자와 잠자리는 공사 중에도 남아. 다른 건축물은 공사로 사라질 수 있어.
@@ -99,6 +118,10 @@ Earlier runs on 2026-12-09
 - **차원문**은 완성된 입구를 가까이서 바라보고 `F`를 약 1.35초 동안 눌러 열어. 문이 열린 12초 안에 통과하면 돼. 화산 심연과 하늘섬의 차원문은 지상 세계로 돌아가는 길이야. 기본 상호작용 키는 설정에서 바꿀 수 있어.
 
 ### World, Dimensions, Fluids, Random Ticks, Structures, Lighting & Streaming (`src/world/`)
+
+- `metro.rs` generates the metropolis of City worlds as pure functions of the seed: 21×21 lots, boulevards, a river, a monorail ring with four stations, a fun park and towers up to 190 blocks. Terrain generation and the runtime builder share `building_block`. `WorldMeta.cities` (`CityRule`) decides whether a world has the metropolis, the older 5×5/9×9 cities or none.
+- `landform.rs` shapes the grand editions (`Grand`, `Alps`, `Islands`), the choices offered for new worlds. Lakes and craters are sited per cell and carved by `apply_pools` with a watertight rim; `cave_ceiling` keeps caves away from them. `ground_block` picks every surface material. Worlds with the older presets keep their shape, but natural limestone in parts that were never edited now appears as pale rock.
+- 217 block IDs and 170 texture layers. IDs 210–216 are pale rock, mossy rock, slate, snowy grass, forest floor, red sand and glacier ice. IDs 135–149 are façade glass, panels, neon, road lines, lift, torch, fence, dusk altar and dusk core; 150+ are paints and slab/stair shapes. Half blocks collide on a half-cell grid and are climbed by walking (`STEP_HEIGHT` 0.5).
 
 - **Cities** (`src/world/city.rs`, `StructureKind::City = 15`) use a cached site test, the original 13 core samples for street elevation and 16 perimeter probes. The 9×9 address space includes protected river, avenue and wild cells. Use `lot_grid` and `lot_index` instead of row-major indexing. The old core keeps indices 0–24, with city hall at 12. Loading old simulation records relocates displaced firms, households, jobs and pending work into the outer districts. Persisted voxel sections retain their previous terrain, so old and newly generated sections can meet at seams. A fresh world gives a continuous new layout.
 - `stamp_city` applies cross-lot infrastructure, 26-block foundations and 70-block clearance. The 12-block verge carries a three-wide, lamp-lined walking loop and grades into terrain. Cross-river residents aim for the closest bridge approach and then the far end of its deck. The grid scan reserves the enlarged city footprint and checks neighboring sites and starter structures. `skyline_top` expands outer streaming bounds near potential towers. `building_block` supplies ordinary lot geometry for both generation and reconstruction. Up to 24 nearby residents appear at once. The city builder only works on currently valid sites.
@@ -122,6 +145,9 @@ Earlier runs on 2026-12-09
 - **World metadata** stores the Creative or Survival choice at creation. Saves that predate this field load as Creative. Seeds above the TOML signed integer range are stored as decimal strings, and existing integer seeds load directly.
 
 ### Living Voxel Entities, Combat, Chat & Authentic Controls (`src/game/`)
+
+- `src/play.rs` holds the runtime side of the game feel: hits and damage numbers, death and respawn, red moon, dusk cores, boss, building tools, traffic and rides. The rules live in `effects.rs` (particles, fireworks, shake), `build.rs` (shapes, stamps, undo) and `traffic.rs` (cars, monorail, wheel, boats, airship).
+- The session is saved every 45 seconds, with gamerules and the custom spawn point. Losing window focus releases held keys and pauses the game. Storage boxes spill their contents when an explosion breaks them.
 - **Entity Combat & AI (`src/game/entities.rs`)**: 8 articulated voxel species (`MeadowSheep`, `WoodlandDeer`, `ForestFox`, `SkySongbird`, `Villager`, `EmberWisp`, `StarlightWisp`, `DuskWraith`) with `raycast_entity`, `damage_entity` knockback/hurt-flash/panic flee/topple death animation, mini HP bar below crosshair, `/summon`, and `/kill`.
 - The spawn cycle populates villages as players approach their loaded terrain.
 - Living entities resolve body collisions with nearby entities and the local player. Ember wisps approach and strike players. Damage, stamina, guard direction, recovery food, and same-dimension respawn are part of the single-player simulation.
@@ -140,8 +166,12 @@ Earlier runs on 2026-12-09
 - **Homestead systems** (`src/game/alchemy.rs`, `src/game/circuits.rs`): blocks 120–134 (storage box, door closed/open, ladder, lever, wire, pressure plate, lamp on/off, herb cauldron, inscription table, bookshelf). Doors, ladders, levers, wire and plates are *shaped* blocks: `mesher::shaped_boxes` emits small boxes into the cutout bucket, and `voxel.wgsl`/`shadow.wgsl` alpha-test ids 121–129. `circuits::solve` walks up to 768 parts and returns state changes and barrels to ignite. `Homestead` stores `storage`, `effects`, `experience`, `inscriptions` and `companions`. Items 296–304 are the glass vial and 8 potions, brewed at `Station::Cauldron`. Challenges 28–31 are Brewer, Engineer, Inscriber and BestFriend.
 
 ### Photorealistic `wgpu`/WGSL Render Graph (`src/render/`)
+
+- Façade glass shows lit rooms at night (`room_light` in `voxel.wgsl`), neon dims in daylight, stars are round points on the sky sphere, and the red moon tints sky, terrain and entities. The Ember Depths have a raised ambient floor so caverns stay readable.
+- `src/render/nature.rs` draws the natural layers. `voxel.wgsl` blends a second, rotated sample over large areas (`variation_of`) so repeats do not show, and tints cliff beds. Turf covers the sides of one-block steps. Lava shows dark plates over bright seams.
+- `src/render/hud.rs` draws the title, world selection, combat HUD, boss bar, goals, death screen and design tools. Settings has a UI size choice applied through egui's zoom factor.
 1. **3-Cascade CSM Shadow Maps (`shadow.wgsl`, `entity_shadow.wgsl`)**: Texel-snapped cascades covering both terrain/flora cutouts and living entities.
-2. **Scene G-Buffer + HDR Radiance + Entities + Sky (`voxel.wgsl`, `entity.wgsl`, `sky.wgsl`)**: `Rgba16Float` HDR color + `Rgba16Float` world normal/roughness + Reverse-Z `Depth32Float`. Uses `64×64×91` procedural PBR arrays (7 mips, 16× anisotropy), stronger tactical normal relief, deep voxel AO, leaf SSS, golden emissive blocklight flicker, shimmering night aurora ribbon, cave below-horizon darkening (`y < 52`), rock-steady fixed `view_radius * 32.0` horizon fog, and world-space sky dome (`z = 0.0`).
+2. **Scene G-Buffer + HDR Radiance + Entities + Sky (`voxel.wgsl`, `entity.wgsl`, `sky.wgsl`)**: `Rgba16Float` HDR color + `Rgba16Float` world normal/roughness + Reverse-Z `Depth32Float`. Uses `128×128×170` procedural PBR arrays (8 mips, 16× anisotropy), stronger tactical normal relief, deep voxel AO, leaf SSS, golden emissive blocklight flicker, shimmering night aurora ribbon, cave below-horizon darkening (`y < 52`), rock-steady fixed `view_radius * 32.0` horizon fog, and world-space sky dome (`z = 0.0`).
 3. **Half-Res GTAO + Bilateral Blur (`gtao.wgsl`)**: Horizon-based AO in `R8Unorm`.
 4. **Half-Res 3D Volumetric Clouds (`clouds.wgsl`) & Volumetric God-Rays (`volumetrics.wgsl`)**: Depth-clipped 3D Perlin-Worley clouds at `Y = 215..295` with golden-hour silver lining + boosted 3D CSM-marched volumetric god-ray shafts.
 5. **Translucent Water, Flowing Lava, Portals, Particles & Block Wireframe (`water.wgsl`, `particles.wgsl`, `wireframe.wgsl`)**: Depth-guarded water caustics & ripples, animated molten lava veins & cooling basalt crusts, swirling portals, 384 world-anchored GPU particles, and targeted block wireframe highlight.
@@ -149,6 +179,8 @@ Earlier runs on 2026-12-09
 7. **Final compositing** filters geometry edges before bloom and atmospheric effects, then applies exposure, AgX grading, and submersion tint. The first-person view renders the arm and selected item after compositing and before the HUD. The searchable inventory shares tool, resource, and block icons with the hotbar. The redesigned HUD shows ten-pip health and hunger rows, a stamina bar and armor protection, a mining ring around the crosshair, bow draw and fishing bite indicators, a spyglass lens, the explorer compass target on the compass strip, and slide-in challenge cards. The pause menu has a two-column layout with challenge progress and shortcuts, and the journal has record and challenge tabs.
 
 ### Procedural audio
+
+- The mixer has layered FM and filtered-noise voices, a generated score with six moods (day, night, city, ember, sky, battle), distance and direction for world sounds (`play_at`), and new cues for creatures, critical hits, doors, fireworks, trains, thunder and the red moon.
 
 - The stereo mixer adds differentiated grass, gravel, wood, stone, snow, and water foley, plus cues for impact, defense, digging, harvesting, feeding, trade, and gateway resonance.
 - Weather, daylight, terrain shelter, depth, and dimension shape the ambience. Overworld wildlife, Ember Depths rumble, and Aether Isles wind share a smoothly changing stereo mix with an original procedural bell motif. Immersion damps the mix and nearby active gateways hum.

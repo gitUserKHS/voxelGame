@@ -145,7 +145,8 @@ fn fill_ellipsoid_canopy(
                 let edge_keep = if dist > 0.72 { jitter < density * 0.75 } else { jitter < density };
                 if edge_keep {
                     let chosen = match alt_leaf {
-                        Some(alt) if cell_rand(seed, wx + wy, wz - wy, 709) > 0.62 => alt,
+                        // The second colour turns whole boughs on the sunny upper side, not single blocks.
+                        Some(alt) if dy * 0.7 + dx * 0.5 - dz * 0.35 + (cell_rand(seed, floor_div(wx, 2), floor_div(wz, 2), 709) - 0.5) * 0.5 > 0.42 => alt,
                         _ => leaf,
                     };
                     set_leaf_or_air(section, wx, wy, wz, ox, oy, oz, chosen);
@@ -750,7 +751,7 @@ pub fn populate_section_features(
             if oy > ry + TREE_HEIGHT || oy + SECTION_SIZE_I32 <= ry - 3 || reserved(rx, ry, rz) {
                 continue;
             }
-            if ry <= SEA_LEVEL - 3 {
+            if ry <= SEA_LEVEL - 3 || (col.water_level > SEA_LEVEL && ry <= col.water_level) || col.molten {
                 continue;
             }
 
@@ -813,7 +814,7 @@ pub fn populate_section_features(
                     }
                 }
                 Biome::Beach | Biome::TropicalLagoon => {
-                    if roll < 0.12 && ry >= SEA_LEVEL + 1 && ry <= SEA_LEVEL + 5 {
+                    if roll < 0.12 && col.chill < 0.2 && ry >= SEA_LEVEL + 1 && ry <= SEA_LEVEL + 5 {
                         grow_palm(section, seed, ox, oy, oz, rx, ry, rz, cx, cz);
                     }
                 }
@@ -863,7 +864,7 @@ pub fn populate_section_features(
                 continue;
             }
 
-            if ry <= SEA_LEVEL + 1 {
+            if ry <= col.water_level + 1 || col.molten {
                 continue;
             }
 
@@ -1007,7 +1008,15 @@ pub fn populate_section_flora(
                     section.get(x, y - 1, z)
                 } else if let Some(cd) = &col_data {
                     let col = cd.get(x + 1, z + 1);
-                    if oy - 1 == col.surface && col.overhang_strength <= 0.06
+                    if gen.preset().grand() {
+                        let slope = (cd.get(x, z + 1).surface - cd.get(x + 2, z + 1).surface).abs()
+                            .max((cd.get(x + 1, z).surface - cd.get(x + 1, z + 2).surface).abs()) as f64 * 0.5;
+                        if oy - 1 == col.surface && col.overhang_strength <= 0.06 {
+                            gen.ground_block(&col, slope, true, wx, oy - 1, wz)
+                        } else {
+                            block_id::AIR
+                        }
+                    } else if oy - 1 == col.surface && col.overhang_strength <= 0.06
                         && (cd.get(x, z + 1).surface - cd.get(x + 2, z + 1).surface).abs() < 4
                         && (cd.get(x + 1, z).surface - cd.get(x + 1, z + 2).surface).abs() < 4
                     {
@@ -1097,7 +1106,7 @@ pub fn populate_section_flora(
                 if cur != block_id::AIR
                     || !matches!(
                         below,
-                        block_id::GRASS | block_id::SAVANNA_GRASS | block_id::MUD
+                        block_id::GRASS | block_id::SAVANNA_GRASS | block_id::MUD | block_id::FOREST_FLOOR | block_id::RED_SAND
                             | block_id::MOSS_BLOCK | block_id::SAND | block_id::TERRACOTTA_RED
                             | block_id::TERRACOTTA_OCHRE
                     )
@@ -1152,10 +1161,20 @@ pub fn populate_section_flora(
                     }
                 } else if matches!(
                     below,
-                    block_id::SAND | block_id::TERRACOTTA_RED | block_id::TERRACOTTA_OCHRE
+                    block_id::SAND | block_id::RED_SAND | block_id::TERRACOTTA_RED | block_id::TERRACOTTA_OCHRE
                 ) {
                     if roll < 0.024 {
                         Some(block_id::DRY_SHRUB)
+                    } else {
+                        None
+                    }
+                } else if below == block_id::FOREST_FLOOR {
+                    if under_seasonal && roll < 0.12 {
+                        Some(block_id::PETAL_CARPET)
+                    } else if roll < 0.13 {
+                        Some(block_id::FOREST_FERN)
+                    } else if roll < 0.15 {
+                        Some(block_id::MUSHROOM)
                     } else {
                         None
                     }

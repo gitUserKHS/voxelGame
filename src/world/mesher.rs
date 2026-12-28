@@ -1,5 +1,5 @@
 use crate::world::block::{
-    block_id, fluid_level, is_circuit, is_flora, is_lava, is_shaped, is_water, is_water_or_waterlogged, tex_layer,
+    block_id, fluid_level, is_circuit, is_flora, is_lava, is_shaped, is_water, shape_of, Shape, is_water_or_waterlogged, tex_layer,
     BlockRegistry,
 };
 use crate::world::lighting::{compute_chunk_light_with_gen, ChunkLight};
@@ -171,6 +171,12 @@ fn face_visible(
     }
 }
 
+/// Ground whose top cover hangs over its sides.
+#[inline]
+const fn is_turf(id: BlockId) -> bool {
+    matches!(id, block_id::GRASS | block_id::SAVANNA_GRASS | block_id::SNOWY_GRASS | block_id::FOREST_FLOOR)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MeshBucket {
     Opaque,
@@ -332,7 +338,13 @@ pub fn build_section_mesh_with_world(
                     }
 
                     let def = blocks.get(id);
-                    let layer = def.layer_for_face(dir);
+                    let mut layer = def.layer_for_face(dir);
+                    // Turf runs on over one-block steps, so hills read as slopes instead of dirt stairs.
+                    if n_vec[1] == 0 && is_turf(id) && is_turf(nb.get_local(lx + n_vec[0], ly - 1, lz + n_vec[2]))
+                        && !blocks.get(nb.get_local(lx, ly + 1, lz)).opaque
+                    {
+                        layer = def.top_layer;
+                    }
                     let compute_ao = def.opaque;
                     let top_h_q = if is_water(id) || is_lava(id) {
                         (top_h * 16.0).round().clamp(2.0, 16.0) as u8
@@ -807,7 +819,50 @@ pub fn shaped_boxes(
             }
             out
         }
-        _ => vec![([0.0; 3], [1.0; 3], layer)],
+        block_id::LIFT => {
+            // Glass posts with a glowing rail, and a landing ring at every floor slab.
+            let mut out: Vec<_> = [(0.0, 0.0), (0.93, 0.0), (0.0, 0.93), (0.93, 0.93)]
+                .into_iter()
+                .map(|(px, pz)| ([px, 0.0, pz], [px + 0.07, 1.0, pz + 0.07], layer))
+                .collect();
+            if blocks.get(at(1, 0, 0)).opaque || blocks.get(at(-1, 0, 0)).opaque {
+                out.push(([0.07, 0.94, 0.0], [0.93, 1.0, 0.07], layer));
+                out.push(([0.07, 0.94, 0.93], [0.93, 1.0, 1.0], layer));
+            }
+            out
+        }
+        block_id::TORCH => vec![
+            ([0.44, 0.0, 0.44], [0.56, 0.52, 0.56], block_id::LOG as u16),
+            ([0.41, 0.50, 0.41], [0.59, 0.70, 0.59], layer),
+        ],
+        block_id::FENCE => {
+            let joins = |dx: i32, dz: i32| {
+                let n = at(dx, 0, dz);
+                n == block_id::FENCE || blocks.get(n).opaque || matches!(n, block_id::DOOR_CLOSED | block_id::DOOR_OPEN)
+            };
+            let mut out = vec![([0.38, 0.0, 0.38], [0.62, 1.0, 0.62], layer)];
+            for y in [0.36, 0.74] {
+                if joins(1, 0) { out.push(([0.62, y, 0.44], [1.0, y + 0.16, 0.56], layer)); }
+                if joins(-1, 0) { out.push(([0.0, y, 0.44], [0.38, y + 0.16, 0.56], layer)); }
+                if joins(0, 1) { out.push(([0.44, y, 0.62], [0.56, y + 0.16, 1.0], layer)); }
+                if joins(0, -1) { out.push(([0.44, y, 0.0], [0.56, y + 0.16, 0.38], layer)); }
+            }
+            out
+        }
+        _ => match shape_of(id) {
+            Some((_, Shape::LowSlab)) => vec![([0.0; 3], [1.0, 0.5, 1.0], layer)],
+            Some((_, Shape::HighSlab)) => vec![([0.0, 0.5, 0.0], [1.0; 3], layer)],
+            Some((_, Shape::Stairs(dir))) => {
+                let back = match dir {
+                    0 => ([0.5, 0.5, 0.0], [1.0, 1.0, 1.0]),
+                    1 => ([0.0, 0.5, 0.0], [0.5, 1.0, 1.0]),
+                    2 => ([0.0, 0.5, 0.5], [1.0, 1.0, 1.0]),
+                    _ => ([0.0, 0.5, 0.0], [1.0, 1.0, 0.5]),
+                };
+                vec![([0.0; 3], [1.0, 0.5, 1.0], layer), (back.0, back.1, layer)]
+            }
+            None => vec![([0.0; 3], [1.0; 3], layer)],
+        },
     }
 }
 
