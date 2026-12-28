@@ -386,7 +386,7 @@ pub fn execute_chat_input(
     chat.history_idx = None;
 
     if !trimmed.starts_with('/') {
-        chat.push_msg(format!("<다윤> {trimmed}"), ChatTone::Normal);
+        chat.push_msg(format!("<플레이어> {trimmed}"), ChatTone::Normal);
         return outcome;
     }
 

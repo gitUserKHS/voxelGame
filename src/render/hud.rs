@@ -152,7 +152,7 @@ pub(super) fn draw_title(ctx: &egui::Context, worlds: &[WorldMeta], active: &str
             *cmd = UiCommand::SaveAndQuit;
         }
         ui.add_space(18.0);
-        ui.label(RichText::new(format!("{gpu}  ·  Made for Dayun")).size(11.0).color(Color32::from_white_alpha(110)));
+        ui.label(RichText::new(gpu).size(11.0).color(Color32::from_white_alpha(110)));
     });
 }
 
