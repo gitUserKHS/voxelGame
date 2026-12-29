@@ -23,9 +23,92 @@ impl Art<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Bag,
+    Bar(usize),
+    Worn(EquipSlot),
+    Storage,
+    StorageBag,
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    from: Place,
+    item: ItemId,
+    count: u16,
+}
+
+impl Drag {
+    fn accepts(self, to: Place) -> bool {
+        use Place::*;
+        match (self.from, to) {
+            (Bag | Bar(_) | StorageBag | Storage, Bar(_)) => self.from != to,
+            (Bag | Bar(_), Worn(s)) => items::equip_slot(self.item) == Some(s),
+            (Bar(_) | Worn(_), Bag) | (StorageBag | Bar(_), Storage) | (Storage, StorageBag) => true,
+            _ => false,
+        }
+    }
+
+    fn command(self, to: Place, hotbar: &mut HotbarState) -> UiCommand {
+        use Place::*;
+        if !self.accepts(to) { return UiCommand::None; }
+        match (self.from, to) {
+            (Bar(i), Bar(j)) => {
+                hotbar.slots.swap(i, j);
+                hotbar.select(j);
+            }
+            (Storage, Bar(i)) => return UiCommand::StorageTakeTo(self.item, i),
+            (Bag | StorageBag, Bar(i)) => { hotbar.assign_slot(i, self.item); }
+            (Bar(i), Bag) => { hotbar.assign_slot(i, items::EMPTY); }
+            (_, Worn(_)) => return UiCommand::Equip(self.item),
+            (Worn(s), Bag) => return UiCommand::Unequip(s),
+            _ => {}
+        }
+        UiCommand::None
+    }
+}
+
+fn drag_source(r: &Response, from: Place, item: ItemId, count: u16) {
+    if item == items::EMPTY { return; }
+    if r.hovered() { r.ctx.set_cursor_icon(egui::CursorIcon::Grab); }
+    if r.drag_started_by(egui::PointerButton::Primary) {
+        r.dnd_set_drag_payload(Drag { from, item, count });
+    }
+}
+
+// Keep the source intact until a compatible target receives the button release.
+fn drop_here(ui: &Ui, rect: Rect, to: Place) -> Option<Drag> {
+    let drag = *egui::DragAndDrop::payload::<Drag>(ui.ctx())?;
+    if !drag.accepts(to) { return None; }
+    let over = ui.rect_contains_pointer(rect);
+    let color = if over { Color32::from_rgb(104, 242, 195) } else { GOLD.gamma_multiply(0.65) };
+    ui.painter().rect_stroke(rect, 7.0, Stroke::new(if over { 2.5_f32 } else { 1.2 }, color), StrokeKind::Inside);
+    if over && ui.input(|i| i.pointer.primary_released()) {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        return Some(drag);
+    }
+    None
+}
+
+fn drag_preview(ctx: &egui::Context, art: Art<'_>) {
+    let Some(drag) = egui::DragAndDrop::payload::<Drag>(ctx) else { return };
+    let Some(def) = art.def(drag.item) else { return };
+    let Some(pos) = ctx.pointer_interact_pos() else { return };
+    // The preview itself is the pointer. Use the same egui coordinates as drop_here.
+    ctx.set_cursor_icon(egui::CursorIcon::None);
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, "drag_item".into()));
+    let rect = Rect::from_center_size(pos, Vec2::splat(42.0));
+    p.rect_filled(rect, 7.0, Color32::from_black_alpha(188));
+    paint_item_icon(&p, rect.shrink(3.0), def, art.icons);
+    if drag.count > 1 {
+        p.text(rect.right_bottom(), Align2::RIGHT_BOTTOM, drag.count, FontId::proportional(14.0), GOLD);
+    }
+}
+
 /// A square slot holding `def`, with an optional count in the corner.
 fn slot(ui: &mut Ui, size: f32, def: Option<ItemDefinition>, count: Option<u16>, lit: bool, art: Art<'_>) -> Response {
-    let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
     paint_slot(ui, rect, &r, lit);
     if let Some(def) = def {
         paint_item_icon(ui.painter(), rect.shrink(size * 0.11), def, art.icons);
@@ -111,11 +194,16 @@ pub(super) fn draw_inventory(
                 contents(ui, ui_state, hotbar, adventure, art, screen.height() - 430.0, cmd);
             }
         });
+    drag_preview(ctx, art);
 }
 
 fn equip_slot(ui: &mut Ui, slot_kind: EquipSlot, hotbar: &HotbarState, art: Art<'_>, cmd: &mut UiCommand) {
     let worn = art.def(hotbar.worn(slot_kind));
     let r = slot(ui, 50.0, worn, None, false, art);
+    drag_source(&r, Place::Worn(slot_kind), hotbar.worn(slot_kind), 1);
+    if let Some(drag) = drop_here(ui, r.rect, Place::Worn(slot_kind)) {
+        *cmd = UiCommand::Equip(drag.item);
+    }
     match worn {
         Some(def) => {
             if r.on_hover_ui(|ui| item_tip(ui, &def, "클릭하면 벗어서 가방에 넣어.")).clicked() {
@@ -186,7 +274,9 @@ fn equipment(ui: &mut Ui, hotbar: &HotbarState, adventure: &AdventureUi<'_>, art
         ui.spacing_mut().item_spacing = Vec2::splat(5.0);
         for def in wearable {
             let count = (!adventure.mode.creative()).then(|| hotbar.count(def.id)).filter(|&n| n > 1);
-            if slot(ui, 42.0, Some(def), count, false, art).on_hover_ui(|ui| item_tip(ui, &def, "클릭하면 바로 입어.")).clicked() {
+            let r = slot(ui, 42.0, Some(def), count, false, art);
+            drag_source(&r, Place::Bag, def.id, count.unwrap_or(1));
+            if r.on_hover_ui(|ui| item_tip(ui, &def, "클릭하면 바로 입어.")).clicked() {
                 *cmd = UiCommand::Equip(def.id);
             }
         }
@@ -279,7 +369,10 @@ fn contents(ui: &mut Ui, ui_state: &mut UiState, hotbar: &mut HotbarState, adven
         {
             ui.selectable_value(&mut ui_state.inv_filter, filter, label);
         }
-        ui.add(egui::TextEdit::singleline(&mut ui_state.inv_search).desired_width(120.0).hint_text("이름으로 검색"));
+        ui.add(egui::TextEdit::singleline(&mut ui_state.inv_search).desired_width(104.0).hint_text("이름으로 검색"));
+        if !ui_state.inv_search.is_empty() && ui.small_button("×").on_hover_text("검색어 지우기").clicked() {
+            ui_state.inv_search.clear();
+        }
     });
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
@@ -288,6 +381,10 @@ fn contents(ui: &mut Ui, ui_state: &mut UiState, hotbar: &mut HotbarState, adven
             let count = (!creative && id != items::EMPTY).then(|| hotbar.count(id));
             let r = slot(ui, 42.0, art.def(id), count, hotbar.selected == i, art);
             ui.painter().text(r.rect.left_top() + Vec2::new(4.0, 1.0), Align2::LEFT_TOP, i + 1, FontId::proportional(10.0), Color32::from_white_alpha(170));
+            drag_source(&r, Place::Bar(i), id, count.unwrap_or(1));
+            if let Some(drag) = drop_here(ui, r.rect, Place::Bar(i)) {
+                *cmd = drag.command(Place::Bar(i), hotbar);
+            }
             let r = r.on_hover_text(format!("{}번 칸: {}\n왼쪽 클릭: 고르기 · 오른쪽 클릭: 비우기", i + 1, art.def(id).map_or("빈손", |d| d.label)));
             if r.clicked() {
                 hotbar.select(i);
@@ -296,7 +393,12 @@ fn contents(ui: &mut Ui, ui_state: &mut UiState, hotbar: &mut HotbarState, adven
             }
         }
         ui.add_space(4.0);
-        ui.label(RichText::new("고른 칸에\n아래 물건을 놓아").size(12.0).color(DIM));
+        let hint = match egui::DragAndDrop::payload::<Drag>(ui.ctx()).as_deref().map(|d| d.from) {
+            Some(Place::Bar(_)) => "목록에 놓으면\n핫바에서만 빼.",
+            Some(Place::Worn(_)) => "목록에 놓으면\n장비를 벗어.",
+            _ => "끌어서 놓기 · 칸끼리 교환\n물건 위에서 1~9로 등록",
+        };
+        ui.label(RichText::new(hint).size(12.0).color(DIM));
     });
     ui.separator();
     let query = ui_state.inv_search.trim().to_lowercase();
@@ -314,7 +416,10 @@ fn contents(ui: &mut Ui, ui_state: &mut UiState, hotbar: &mut HotbarState, adven
     };
     let room = room.clamp(150.0, 420.0);
     if crafting {
-        recipes(ui, hotbar, adventure, art, room, &wanted, cmd);
+        let area = ui.vertical(|ui| recipes(ui, hotbar, adventure, art, room, &wanted, cmd));
+        if let Some(drag) = drop_here(ui, area.response.rect, Place::Bag) {
+            *cmd = drag.command(Place::Bag, hotbar);
+        }
         return;
     }
     let mut list: Vec<_> = if creative {
@@ -332,10 +437,14 @@ fn contents(ui: &mut Ui, ui_state: &mut UiState, hotbar: &mut HotbarState, adven
         } else { "조건에 맞는 물건이 없어." });
     }
     let columns = ((ui.available_width() + 6.0) / 87.0).floor().clamp(2.0, 7.0) as usize;
-    egui::ScrollArea::vertical().id_salt("bag_items").max_height(room).min_scrolled_height(room).show(ui, |ui| {
+    let area = egui::ScrollArea::vertical().id_salt("bag_items").max_height(room).auto_shrink([false, false]).show(ui, |ui| {
         egui::Grid::new("unified_item_grid").spacing(Vec2::new(6.0, 6.0)).show(ui, |ui| {
             for (index, def) in list.into_iter().enumerate() {
                 let r = item_tile(ui, def, adventure.mode, hotbar, art);
+                drag_source(&r, Place::Bag, def.id, if creative { 1 } else { hotbar.count(def.id) });
+                if let Some(i) = hovered_number(ui, &r) {
+                    hotbar.assign_slot(i, def.id);
+                }
                 let wearable = items::equip_slot(def.id).is_some();
                 let r = r.on_hover_ui(|ui| item_tip(ui, &def, if wearable { "왼쪽 클릭: 핫바에 놓기 · 오른쪽 클릭: 바로 입기" } else { "클릭하면 고른 핫바 칸에 놓아." }));
                 if r.clicked() {
@@ -347,10 +456,13 @@ fn contents(ui: &mut Ui, ui_state: &mut UiState, hotbar: &mut HotbarState, adven
             }
         });
     });
+    if let Some(drag) = drop_here(ui, area.inner_rect, Place::Bag) {
+        *cmd = drag.command(Place::Bag, hotbar);
+    }
 }
 
 fn item_tile(ui: &mut Ui, def: ItemDefinition, mode: WorldMode, hotbar: &HotbarState, art: Art<'_>) -> Response {
-    let (rect, r) = ui.allocate_exact_size(Vec2::new(81.0, 70.0), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(81.0, 70.0), Sense::click_and_drag());
     paint_slot(ui, rect, &r, hotbar.selected_item() == def.id);
     let p = ui.painter();
     paint_item_icon(p, Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 26.0), Vec2::splat(40.0)), def, art.icons);
@@ -448,8 +560,18 @@ fn paint_recipe(ui: &Ui, rect: Rect, r: &Response, recipe: &items::Recipe, def: 
     }
 }
 
-pub(super) fn draw_storage(ctx: &egui::Context, chest: &crate::game::alchemy::StorageBox, hotbar: &HotbarState, art: Art<'_>, cmd: &mut UiCommand) {
+/// A storage box or treasure chest beside the player's bag and hotbar.
+pub(super) fn draw_storage(
+    ctx: &egui::Context, chest: &crate::game::alchemy::StorageBox, treasure: bool, hotbar: &mut HotbarState, art: Art<'_>, cmd: &mut UiCommand,
+) {
     let types = crate::game::alchemy::STORAGE_TYPES;
+    let key = |key| !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(key));
+    let matching = chest.items.iter().any(|s| hotbar.count(s.item) > 0);
+    if key(egui::Key::R) && !chest.items.is_empty() {
+        *cmd = UiCommand::StorageTakeAll;
+    } else if key(egui::Key::G) && matching {
+        *cmd = UiCommand::StorageStoreMatching;
+    }
     egui::Window::new("storage_box").title_bar(false).resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO).frame(glass_frame())
         .show(ctx, |ui| {
@@ -457,20 +579,27 @@ pub(super) fn draw_storage(ctx: &egui::Context, chest: &crate::game::alchemy::St
             let size = ((ctx.screen_rect().width() - 90.0) / 9.0 - 5.0).clamp(28.0, 52.0);
             ui.set_width((size + 5.0) * 9.0 + 14.0);
             ui.spacing_mut().item_spacing = Vec2::splat(5.0);
-            header(ui, "📦 보관함", &format!("{}/{} 종류", chest.items.len(), types), cmd);
-            ui.label(RichText::new("왼쪽 클릭: 전부 옮기기 · 오른쪽 클릭: 하나만 옮기기").size(12.0).color(DIM));
+            header(ui, if treasure { "🗝 보물 상자" } else { "📦 보관함" }, &format!("{}/{} 종류", chest.items.len(), types), cmd);
+            ui.label(RichText::new("클릭하면 전부 · Shift+클릭 절반 · 우클릭 하나 · 끌어서 옮기기").size(12.0).color(DIM));
             ui.separator();
-            let mut grid = |ui: &mut Ui, id: &str, stacks: &[ItemStack], slots: usize, store: bool| {
-                let height = ((ctx.screen_rect().height() - 330.0) * 0.5).clamp(110.0, 230.0);
-                egui::ScrollArea::vertical().id_salt(id).max_height(height).show(ui, |ui| {
+            let screen = ctx.screen_rect().height();
+            let grid = |ui: &mut Ui, id: &str, stacks: &[ItemStack], slots: usize, store: bool, hotbar: &mut HotbarState, cmd: &mut UiCommand| {
+                let height = ((screen - 430.0) * 0.5).clamp(size + 6.0, (size + 5.0) * 3.0);
+                let side = if store { Place::StorageBag } else { Place::Storage };
+                let area = egui::ScrollArea::vertical().id_salt(id).max_height(height).show(ui, |ui| {
                     egui::Grid::new(id).spacing(Vec2::splat(5.0)).show(ui, |ui| {
                         for i in 0..slots.max(stacks.len().div_ceil(9) * 9) {
                             let stack = stacks.get(i).copied();
                             let def = stack.and_then(|s| art.def(s.item));
                             let r = slot(ui, size, def, stack.map(|s| s.count), false, art);
                             if let (Some(def), Some(s)) = (def, stack) {
-                                let r = r.on_hover_ui(|ui| item_tip(ui, &def, ""));
-                                let count = if r.clicked() { s.count } else if r.secondary_clicked() { 1 } else { 0 };
+                                let amount = if ui.input(|i| i.modifiers.shift) { s.count.div_ceil(2) } else { s.count };
+                                drag_source(&r, side, s.item, amount);
+                                if let Some(slot) = hovered_number(ui, &r) {
+                                    if store { hotbar.assign_slot(slot, s.item); } else { *cmd = UiCommand::StorageTakeTo(s.item, slot); }
+                                }
+                                let r = r.on_hover_ui(|ui| item_tip(ui, &def, if store { "클릭: 상자에 넣기 · 1~9: 핫바에 놓기" } else { "클릭: 가방으로 · 1~9: 핫바로 바로 가져오기" }));
+                                let count = if r.clicked() { amount } else if r.secondary_clicked() { 1 } else { 0 };
                                 if count > 0 {
                                     *cmd = if store { UiCommand::StorageStore(s.item, count) } else { UiCommand::StorageTake(s.item, count) };
                                 }
@@ -479,13 +608,59 @@ pub(super) fn draw_storage(ctx: &egui::Context, chest: &crate::game::alchemy::St
                         }
                     });
                 });
+                if let Some(drag) = drop_here(ui, area.inner_rect, side) {
+                    *cmd = if store { UiCommand::StorageTake(drag.item, drag.count) }
+                        else { UiCommand::StorageStore(drag.item, drag.count) };
+                }
             };
-            ui.label(RichText::new("보관함 안").strong().color(GOLD));
-            grid(ui, "storage_inside", &chest.items, types, false);
-            ui.add_space(6.0);
-            ui.label(RichText::new("내 가방").strong().color(GOLD));
-            grid(ui, "storage_bag", hotbar.contents(), 18, true);
+            let title = |ui: &mut Ui, text: &str, button: &str, tip: &str, ready: bool| {
+                let mut hit = false;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(text).strong().color(GOLD));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        hit = ui.add_enabled(ready, egui::Button::new(button)).on_hover_text(tip).clicked();
+                    });
+                });
+                hit
+            };
+            if title(ui, if treasure { "상자 안" } else { "보관함 안" }, "모두 가져가기 (R)", "가방에 들어가는 만큼 전부 가져와.", !chest.items.is_empty()) {
+                *cmd = UiCommand::StorageTakeAll;
+            }
+            grid(ui, "storage_inside", &chest.items, types, false, hotbar, cmd);
+            ui.add_space(4.0);
+            if title(ui, "내 가방", "같은 물건 넣기 (G)", "상자에 이미 있는 종류만 가방에서 옮겨 담아.", matching) {
+                *cmd = UiCommand::StorageStoreMatching;
+            }
+            let bag = hotbar.contents().to_vec();
+            grid(ui, "storage_bag", &bag, 18, true, hotbar, cmd);
+            ui.add_space(4.0);
+            ui.label(RichText::new("핫바").strong().color(GOLD));
+            ui.horizontal(|ui| {
+                for i in 0..hotbar.slots.len() {
+                    let id = hotbar.slots[i];
+                    let count = hotbar.count(id);
+                    let r = slot(ui, size, art.def(id), (count > 0).then_some(count), i == hotbar.selected, art);
+                    ui.painter().text(r.rect.left_top() + Vec2::new(4.0, 1.0), Align2::LEFT_TOP, i + 1, FontId::proportional(10.0), Color32::from_white_alpha(170));
+                    drag_source(&r, Place::Bar(i), id, count.max(1));
+                    if let Some(drag) = drop_here(ui, r.rect, Place::Bar(i)) {
+                        *cmd = drag.command(Place::Bar(i), hotbar);
+                    }
+                    let r = match art.def(id) {
+                        Some(def) => r.on_hover_ui(|ui| item_tip(ui, &def, "클릭하면 이 칸을 골라. 상자로 끌면 넣어.")),
+                        None => r,
+                    };
+                    if r.clicked() { hotbar.select(i); }
+                }
+            });
         });
+    drag_preview(ctx, art);
+}
+
+/// Hotbar slot whose number key was pressed over `r`.
+fn hovered_number(ui: &Ui, r: &Response) -> Option<usize> {
+    use egui::Key::*;
+    if !r.hovered() || ui.ctx().wants_keyboard_input() { return None; }
+    ui.input(|input| [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9].iter().position(|&key| input.key_pressed(key)))
 }
 
 pub(super) fn draw_inscription(ctx: &egui::Context, adventure: &AdventureUi<'_>, hotbar: &mut HotbarState, art: Art<'_>, cmd: &mut UiCommand) {
@@ -549,4 +724,98 @@ pub(super) fn draw_inscription(ctx: &egui::Context, adventure: &AdventureUi<'_>,
                 });
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dragged_icon_tracks_pointer_center_and_releases_cursor() {
+        use egui::{CursorIcon, Event, RawInput, Shape};
+        let ctx = egui::Context::default();
+        let blocks = BlockRegistry::new();
+        let art = Art { blocks: &blocks, icons: &[] };
+        let draw = |pos| ctx.run(RawInput {
+            events: vec![Event::PointerMoved(pos)], ..Default::default()
+        }, |ctx| drag_preview(ctx, art));
+
+        for from in [Place::Bag, Place::Bar(0), Place::Storage, Place::StorageBag] {
+            egui::DragAndDrop::set_payload(&ctx, Drag { from, item: block_id::STONE, count: 1 });
+            for pos in [Pos2::new(80.5, 90.25), Pos2::new(300.0, 200.0)] {
+                let output = draw(pos);
+                assert_eq!(output.platform_output.cursor_icon, CursorIcon::None);
+                // Without textures the icon and its backing are both painted as rectangles.
+                let centers: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                    Shape::Rect(r) => Some(r.rect.center()),
+                    _ => None,
+                }).collect();
+                assert_eq!(centers, [pos, pos]);
+            }
+            egui::DragAndDrop::clear_payload(&ctx);
+            assert_eq!(draw(Pos2::ZERO).platform_output.cursor_icon, CursorIcon::Default);
+        }
+    }
+
+    #[test]
+    fn drag_from_scrolling_grid_to_bar_only_applies_on_release() {
+        use egui::{Event, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        let blocks = BlockRegistry::new();
+        let art = Art { blocks: &blocks, icons: &[] };
+        let mut inv = HotbarState::empty();
+        let mut frame = |events| {
+            let mut centers = [Pos2::ZERO; 2];
+            let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let target = slot(ui, 42.0, art.def(inv.slots[0]), None, false, art);
+                    centers[0] = target.rect.center();
+                    if let Some(drag) = drop_here(ui, target.rect, Place::Bar(0)) {
+                        drag.command(Place::Bar(0), &mut inv);
+                    }
+                    egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                        let tile = item_tile(ui, art.def(block_id::STONE).unwrap(), WorldMode::Creative, &inv, art);
+                        centers[1] = tile.rect.center();
+                        drag_source(&tile, Place::Bag, block_id::STONE, 1);
+                        ui.add_space(300.0);
+                    });
+                });
+                drag_preview(ctx, art);
+            });
+            (centers, inv.slots[0])
+        };
+        let ([to, from], _) = frame(vec![]);
+        let button = |pos, pressed| Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: Default::default(),
+        };
+        frame(vec![Event::PointerMoved(from), button(from, true)]);
+        frame(vec![Event::PointerMoved(from - Vec2::new(0.0, 16.0))]);
+        assert_eq!(frame(vec![Event::PointerMoved(to)]).1, items::EMPTY);
+        assert_eq!(frame(vec![button(to, false)]).1, block_id::STONE);
+        assert!(!egui::DragAndDrop::has_any_payload(&ctx));
+    }
+
+    #[test]
+    fn dropping_shortcuts_does_not_move_stock() {
+        let mut inv = HotbarState::empty();
+        inv.add(ItemStack::new(block_id::STONE, 12));
+        inv.assign_slot(1, block_id::STONE);
+        let wings = Drag { from: Place::Bag, item: item::GLIDER, count: 1 };
+        wings.command(Place::Bar(3), &mut inv);
+        let bar = Drag { from: Place::Bar(3), ..wings };
+        bar.command(Place::Bar(1), &mut inv);
+        assert_eq!(inv.selected_item(), item::GLIDER);
+        assert_eq!(inv.slots[3], block_id::STONE);
+        assert!(matches!(bar.command(Place::Worn(EquipSlot::Head), &mut inv), UiCommand::None));
+        assert!(matches!(wings.command(Place::Worn(EquipSlot::Back), &mut inv), UiCommand::Equip(item::GLIDER)));
+        Drag { item: block_id::STONE, ..bar }.command(Place::Bag, &mut inv);
+        assert_eq!(inv.slots[3], items::EMPTY);
+        assert_eq!(inv.count(block_id::STONE), 12);
+        let chest = Drag { from: Place::Storage, ..wings };
+        assert!(chest.accepts(Place::StorageBag));
+        assert!(!chest.accepts(Place::Storage));
+        // Straight from a chest to a hotbar slot, and from the hotbar into the chest.
+        assert!(matches!(chest.command(Place::Bar(0), &mut inv), UiCommand::StorageTakeTo(item::GLIDER, 0)));
+        assert!(bar.accepts(Place::Storage));
+    }
 }

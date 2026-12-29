@@ -444,12 +444,9 @@ fn eval_layer_texel(layer: u16, px: u32, py: u32) -> TexelSample {
             out.emissive = glow;
         }
         tex_layer::BEDROLL_TOP => {
-            // Quilted crimson blanket with a cream pillow at the head.
-            let pillow = v < 0.30 && u > 0.10 && u < 0.90;
+            // Continuous quilt. The head has a raised wool pillow in the mesh.
             let quilt = ((u * 4.0).fract() - 0.5).abs() > 0.46 || ((v * 4.0).fract() - 0.5).abs() > 0.46;
-            let (c, h) = if pillow {
-                (mix3([0.86, 0.80, 0.70], [0.98, 0.94, 0.86], n1), 0.80)
-            } else if quilt {
+            let (c, h) = if quilt {
                 ([0.46, 0.14, 0.13], 0.38)
             } else {
                 (mix3([0.62, 0.18, 0.16], [0.82, 0.30, 0.24], n1 * 0.7 + n2 * 0.3), 0.62)
@@ -869,6 +866,20 @@ fn eval_layer_texel(layer: u16, px: u32, py: u32) -> TexelSample {
             } else {
                 out.rgba = [0.0, 0.0, 0.0, 0.0];
             }
+        }
+        tex_layer::RAIL_STEEL | tex_layer::RAIL_GOLD => {
+            // Rolled metal: fine lengthwise scratches and a little wear.
+            let scratch = ((v * 41.0 + n2 * 2.0).sin() * 0.5 + 0.5) * 0.6 + fine * 0.4;
+            let (dark, light) = if layer == tex_layer::RAIL_GOLD {
+                ([0.66, 0.42, 0.10], [0.98, 0.76, 0.28])
+            } else {
+                ([0.40, 0.43, 0.47], [0.76, 0.80, 0.85])
+            };
+            let c = mix3(dark, light, (0.45 + scratch * 0.4 + n1 * 0.25).clamp(0.0, 1.0));
+            out.rgba = [c[0], c[1], c[2], 1.0];
+            out.height = 0.5 + scratch * 0.1;
+            out.metallic = 0.55;
+            out.roughness = 0.34 + n2 * 0.14;
         }
         tex_layer::LEVER_HANDLE => {
             let c = mix3([0.30, 0.20, 0.12], [0.46, 0.32, 0.18], n1 * 0.6 + fine * 0.4);

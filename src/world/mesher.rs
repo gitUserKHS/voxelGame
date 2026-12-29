@@ -3,8 +3,9 @@ use crate::world::block::{
     BlockRegistry,
 };
 use crate::world::lighting::{compute_chunk_light_with_gen, ChunkLight};
+use crate::world::rail::{self, Form, Rail};
 use crate::world::terrain::{hash64, TerrainGenerator};
-use crate::world::types::{BlockId, SectionCoord, SECTION_SIZE, SECTION_SIZE_I32};
+use crate::world::types::{BlockId, DVec3, IVec3, SectionCoord, SECTION_SIZE, SECTION_SIZE_I32};
 use crate::world::world::ChunkNeighborhood;
 use bytemuck::{Pod, Zeroable};
 
@@ -595,6 +596,11 @@ pub fn build_section_mesh_with_world(
                 if is_shaped(id) {
                     let (sky, blk) = light.sample_local(x as i32, y as i32, z as i32);
                     let origin = [ox + x as f32, oy + y as f32, oz + z as f32];
+                    if let Some(rail) = Rail::from_id(id) {
+                        let ways = junction_ways(nb, rail, x as i32, y as i32, z as i32);
+                        emit_rail(&mut mesh.cutout, origin, rail, &ways, id, sky, blk);
+                        continue;
+                    }
                     for (lo, hi, layer) in shaped_boxes(nb, blocks, id, x as i32, y as i32, z as i32) {
                         emit_box(&mut mesh.cutout, origin, lo, hi, layer, id, sky, blk);
                     }
@@ -742,6 +748,39 @@ pub fn shaped_boxes(
         blocks.get(n).opaque || matches!(n, block_id::DOOR_CLOSED | block_id::DOOR_OPEN)
     };
     let layer = blocks.get(id).side_layer;
+    if super::block::is_bed(id) {
+        // Local +X points toward the headboard. Rotate both corners around the cell center.
+        let part = super::block::BedPart::from_id(id);
+        let head = part.is_none_or(|b| b.head);
+        let foot = part.is_none_or(|b| !b.head);
+        let mut boxes = Vec::with_capacity(9);
+        let mut piece = |x0: f32, x1: f32, y0, y1, z0: f32, z1: f32, tex| {
+            let (a, b, c, d) = match part.map_or(0, |b| b.turns) {
+                1 => (1.0-z1, 1.0-z0, x0, x1),
+                2 => (1.0-x1, 1.0-x0, 1.0-z1, 1.0-z0),
+                3 => (z0, z1, 1.0-x1, 1.0-x0),
+                _ => (x0, x1, z0, z1),
+            };
+            boxes.push(([a, y0, c], [b, y1, d], tex));
+        };
+        let wood = block_id::OAK_PLANKS;
+        let wool = tex_layer::WOOL_FIBER;
+        let start = if foot { 0.035 } else { 0.0 };
+        let end = if head { 0.92 } else { 1.0 };
+        piece(start, end, 0.16, 0.27, 0.025, 0.975, wood);
+        piece(start, end, 0.27, 0.37, 0.055, 0.945, wool);
+        piece(start, if head { 0.49 } else { 1.0 }, 0.34, 0.50, 0.04, 0.96, tex_layer::BEDROLL_TOP);
+        for z in [0.05, 0.82] {
+            if foot { piece(0.06, 0.19, 0.0, 0.16, z, z+0.13, wood); }
+            if head { piece(0.82, 0.95, 0.0, 0.16, z, z+0.13, wood); }
+        }
+        if head {
+            piece(0.92, 0.99, 0.16, 0.61, 0.025, 0.975, wood);
+            piece(0.55, 0.88, 0.37, 0.53, 0.13, 0.87, wool);
+            piece(0.425, 0.50, 0.49, 0.51, 0.045, 0.955, wool);
+        }
+        return boxes;
+    }
     match id {
         block_id::DOOR_CLOSED | block_id::DOOR_OPEN => {
             // A closed door spans the gap between its walls; an open one swings against the hinge side.
@@ -863,6 +902,115 @@ pub fn shaped_boxes(
             }
             None => vec![([0.0; 3], [1.0; 3], layer)],
         },
+    }
+}
+
+/// Tracks a cart can take through a junction besides the piece's own.
+fn junction_ways(nb: &ChunkNeighborhood, rail: Rail, x: i32, y: i32, z: i32) -> Vec<Form> {
+    if rail.booster || matches!(rail.form, Form::Rise(_)) { return Vec::new(); }
+    let arms = rail::arms(&|p: IVec3| nb.get_local(p.x, p.y, p.z), IVec3::new(x, y, z));
+    if arms.into_iter().filter(|&a| a).count() < 3 { return Vec::new(); }
+    (0..4u8).flat_map(|a| (a + 1..4).map(move |b| (a, b)))
+        .filter(|&(a, b)| arms[usize::from(a)] && arms[usize::from(b)])
+        .map(|(a, b)| rail::between(a, b)).filter(|&f| f != rail.form).collect()
+}
+
+/// Sleepers, two rails and the booster strip of one piece, along its real slope or bend.
+/// `ways` are the other tracks crossing a junction; only their rails are added.
+#[allow(clippy::too_many_arguments)]
+fn emit_rail(sub: &mut SubMesh, o: [f32; 3], rail: Rail, ways: &[Form], id: BlockId, sky: u8, blk: u8) {
+    let wood = (block_id::OAK_PLANKS, block_id::OAK_PLANKS as u16);
+    let length = rail.length();
+    let curved = matches!(rail.form, Form::Curve(_));
+    let mut bar = |a, b, side, y, size, part| rail_bar(sub, o, rail, [a, b], side, y, size, part, sky, blk);
+    let ties = match rail.form { Form::Flat(_) => 4, Form::Rise(_) => 5, Form::Curve(_) => 3 };
+    for i in 0..ties {
+        let s = length * (f64::from(i) + 0.5) / f64::from(ties);
+        bar(s - 0.065, s + 0.065, 0.0, 0.035, [0.90, 0.07], wood);
+    }
+    let metal = if rail.booster { tex_layer::RAIL_GOLD } else { tex_layer::RAIL_STEEL };
+    let pieces = if curved { 6 } else { 1 };
+    for side in [-0.34, 0.34] {
+        for i in 0..pieces {
+            let s = |i: i32| length * f64::from(i) / f64::from(pieces);
+            bar(s(i), s(i + 1), side, 0.085, [0.13, 0.03], (id, metal));
+            bar(s(i), s(i + 1), side, 0.125, [0.075, 0.06], (id, metal));
+        }
+    }
+    for (n, &form) in ways.iter().enumerate() {
+        // A hair lower than the piece itself, so crossing tops never flicker.
+        let way = Rail { form, ..rail };
+        let y = 0.121 - 0.003 * n as f64;
+        let pieces = if matches!(form, Form::Curve(_)) { 6 } else { 1 };
+        for side in [-0.34, 0.34] {
+            for i in 0..pieces {
+                let s = |i: i32| way.length() * f64::from(i) / f64::from(pieces);
+                rail_bar(sub, o, way, [s(i), s(i + 1)], side, y, [0.075, 0.06], (id, metal), sky, blk);
+            }
+        }
+    }
+    if rail.booster {
+        let mut bar = |a, b, side, y, size, part| rail_bar(sub, o, rail, [a, b], side, y, size, part, sky, blk);
+        let glow = if rail.on { (block_id::WIRE_ON, tex_layer::WIRE_ON) } else { (block_id::WIRE_OFF, tex_layer::WIRE_OFF) };
+        bar(0.0, length, 0.0, 0.08, [0.12, 0.04], glow);
+        for i in 0..3 {
+            let s = length * (f64::from(i) + 0.5) / 3.0;
+            bar(s - 0.04, s + 0.04, 0.0, 0.085, [0.42, 0.045], glow);
+        }
+    }
+    if matches!(rail.form, Form::Rise(_)) {
+        // Trestle posts carry the slope.
+        for s in [length * 0.5, length * 0.88] {
+            let (p, t) = rail.at(s);
+            let r = DVec3::new(-t.z, 0.0, t.x).normalized();
+            for side in [-0.3, 0.3] {
+                let top = p + r * side;
+                let half = top.y * 0.5;
+                emit_beam(sub, o, DVec3::new(top.x, half, top.z), [DVec3::new(r.z, 0.0, -r.x), DVec3::new(0.0, 1.0, 0.0), r],
+                    [0.05, half, 0.05], wood.1, wood.0, sky, blk);
+            }
+        }
+    }
+}
+
+/// A bar between two distances along a piece, `side` off its middle, `y` above the bed.
+#[allow(clippy::too_many_arguments)]
+fn rail_bar(sub: &mut SubMesh, o: [f32; 3], rail: Rail, ends: [f64; 2], side: f64, y: f64, size: [f64; 2],
+    (id, layer): (BlockId, u16), sky: u8, blk: u8)
+{
+    let frame = |s: f64| {
+        let (p, t) = rail.at(s);
+        let r = DVec3::new(-t.z, 0.0, t.x).normalized();
+        (p + r * side + r.cross(t) * y, r)
+    };
+    let ((from, _), (to, _), (_, right)) = (frame(ends[0]), frame(ends[1]), frame((ends[0] + ends[1]) * 0.5));
+    let span = to - from;
+    let ahead = span.normalized();
+    emit_beam(sub, o, (from + to) * 0.5, [ahead, right.cross(ahead), right], [span.length() * 0.5, size[1] * 0.5, size[0] * 0.5], layer, id, sky, blk);
+}
+
+/// Appends a box turned to the right-handed `axes`, centred at `c` from the middle of the cell
+/// floor. Its underside is left out.
+#[allow(clippy::too_many_arguments)]
+fn emit_beam(sub: &mut SubMesh, o: [f32; 3], c: DVec3, axes: [DVec3; 3], half: [f64; 3], layer: u16, id: BlockId, sky: u8, blk: u8) {
+    for (n, sign) in [(0, 1.0), (0, -1.0), (1, 1.0), (2, 1.0), (2, -1.0)] {
+        let (a, b) = if sign > 0.0 { ((n + 1) % 3, (n + 2) % 3) } else { ((n + 2) % 3, (n + 1) % 3) };
+        let out = axes[n] * sign;
+        let (x, y, z) = (out.x.abs(), out.y.abs(), out.z.abs());
+        let normal = if y >= x.max(z) { if out.y > 0.0 { 2 } else { 3 } } else if x >= z {
+            if out.x > 0.0 { 0 } else { 1 }
+        } else if out.z > 0.0 { 4 } else { 5 };
+        let pack = VoxelVertex::pack(normal, 3, u32::from(sky), u32::from(blk), u32::from(id), u32::from(layer), false, false);
+        let base = sub.vertices.len() as u32;
+        for (u, v) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let p = c + out * half[n] + axes[a] * (half[a] * u) + axes[b] * (half[b] * v);
+            sub.vertices.push(VoxelVertex {
+                pos: [o[0] + 0.5 + p.x as f32, o[1] + p.y as f32, o[2] + 0.5 + p.z as f32],
+                uv: [(half[a] * (u + 1.0)) as f32, (half[b] * (v + 1.0)) as f32],
+                packed: pack,
+            });
+        }
+        sub.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 }
 

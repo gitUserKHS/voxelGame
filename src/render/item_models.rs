@@ -1,6 +1,7 @@
 use crate::game::drops::DroppedStack;
 use crate::game::entities::EntityVertex;
 use crate::game::items::{self, item, ItemId};
+use crate::world::rail::{is_booster, is_rail};
 use crate::world::block::{block_id, is_bucket, is_flora, BlockDefinition, BlockRegistry};
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec3};
@@ -29,6 +30,8 @@ pub struct HeldView {
     pub guard: bool,
 }
 
+/// Boxes the held-item buffers have room for, the four of the arm included.
+pub const HELD_BOXES: usize = 64;
 /// Texture layer value telling `held_item.wgsl` that a part gives off its own light.
 const GLOW_LAYER: u32 = u32::MAX - 1;
 /// Blade and tip of the dawn blade.
@@ -385,6 +388,69 @@ fn parts(id: ItemId, blocks: &BlockRegistry, mut add: impl FnMut(Part, Option<&B
                 piece([x, 0.26, 0.0], [0.025, 0.105, 0.023], steel);
             }
             piece([0.0, 0.35, 0.0], [0.247, 0.027, 0.024], steel);
+        }
+        block_id::BEDROLL => {
+            let linen = [248, 236, 205];
+            piece([0.0, -0.06, 0.0], [0.48, 0.036, 0.245], wood);
+            piece([0.0, 0.0, 0.0], [0.46, 0.032, 0.23], linen);
+            piece([0.105, 0.06, 0.0], [0.36, 0.043, 0.24], [196, 57, 49]);
+            piece([-0.35, 0.079, 0.0], [0.088, 0.05, 0.19], linen);
+            piece([-0.467, 0.06, 0.0], [0.022, 0.105, 0.24], wood);
+            for x in [-0.42, 0.42] {
+                for z in [-0.19, 0.19] {
+                    piece([x, -0.137, z], [0.038, 0.044, 0.038], wood);
+                }
+            }
+        }
+        // Rails are shown standing up so their shape reads at a glance.
+        id if is_rail(id) => {
+            let booster = is_booster(id);
+            for y in [-0.34, -0.115, 0.115, 0.34] {
+                piece([0.0, y, 0.0], [0.38, 0.055, 0.035], wood);
+            }
+            let (bed, top) = if booster { ([176, 122, 36], [246, 196, 78]) } else { ([112, 120, 130], [206, 214, 222]) };
+            for x in [-0.23, 0.23] {
+                piece([x, 0.0, 0.05], [0.055, 0.46, 0.02], bed);
+                piece([x, 0.0, 0.085], [0.032, 0.46, 0.03], top);
+            }
+            if booster {
+                piece([0.0, 0.0, 0.05], [0.05, 0.46, 0.022], [150, 84, 214]);
+                for y in [-0.23, 0.0, 0.23] {
+                    piece([0.0, y, 0.055], [0.13, 0.035, 0.026], [206, 150, 255]);
+                }
+            }
+        }
+        item::CURVED_RAIL => {
+            let at = |r: f32, k: f32| {
+                let (s, c) = (k * std::f32::consts::FRAC_PI_2).sin_cos();
+                (0.44 - r * c, -0.44 + r * s)
+            };
+            for k in [0.12, 0.5, 0.88] {
+                for i in 0..5 {
+                    let (x, y) = at(0.20 + 0.155 * i as f32, k);
+                    piece([x, y, 0.0], [0.082, 0.082, 0.035], wood);
+                }
+            }
+            for (r, n) in [(0.29, 6), (0.75, 13)] {
+                for i in 0..n {
+                    let (x, y) = at(r, i as f32 / (n - 1) as f32);
+                    piece([x, y, 0.07], [0.046, 0.046, 0.04], [196, 204, 214]);
+                }
+            }
+        }
+        item::MINE_CART => {
+            piece([0.0, 0.02, 0.0], [0.42, 0.20, 0.27], [74, 86, 98]);
+            piece([0.0, 0.03, 0.275], [0.35, 0.12, 0.012], [106, 120, 134]);
+            piece([0.0, 0.23, 0.0], [0.47, 0.035, 0.31], [184, 194, 204]);
+            piece([0.0, 0.262, 0.0], [0.38, 0.006, 0.23], [58, 38, 28]);
+            piece([0.0, -0.20, 0.0], [0.45, 0.04, 0.24], [52, 58, 66]);
+            for x in [-0.25, 0.25] {
+                piece([x, 0.02, 0.29], [0.03, 0.20, 0.016], [206, 146, 58]);
+                for z in [-0.24, 0.24] {
+                    piece([x, -0.29, z], [0.10, 0.10, 0.045], [62, 68, 76]);
+                    piece([x, -0.29, z * 1.2], [0.05, 0.05, 0.02], [206, 146, 58]);
+                }
+            }
         }
         id if items::placeable_block(id).is_some() => {
             let def = blocks.get(id);

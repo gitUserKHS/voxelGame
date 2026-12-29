@@ -1,7 +1,8 @@
 //! Resonance circuits: levers and pressure plates send a signal along resonance wire
-//! (fading after 15 blocks) to lamps, doors and blast barrels.
+//! (fading after 15 blocks) to lamps, doors, blast barrels, booster rails and junctions.
 
 use crate::world::block::{block_id, is_circuit};
+use crate::world::rail::{self, is_booster, is_rail, Rail};
 use crate::world::types::{BlockId, IVec3};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -85,6 +86,11 @@ pub fn solve(get: impl Fn(IVec3) -> BlockId, origin: IVec3) -> CircuitUpdate {
                 }
             }
         } else {
+            // A lit booster also lights the boosters it is joined to.
+            if let Some(track) = Rail::from_id(id).filter(|r| r.booster) {
+                queue.extend(track.ends().into_iter().filter_map(|e| rail::link(&get, p, e))
+                    .map(|(q, _)| q).filter(|&q| is_booster(get(q))));
+            }
             // Outputs pass the search on to wires touching them, so a lamp between two
             // wires still joins both halves into one update.
             for q in links(p, id, &get) {
@@ -125,9 +131,21 @@ pub fn solve(get: impl Fn(IVec3) -> BlockId, origin: IVec3) -> CircuitUpdate {
     let powered_at = |p: IVec3| {
         SIDES.iter().any(|&(dx, dy, dz)| {
             let q = IVec3::new(p.x + dx, p.y + dy, p.z + dz);
-            level.get(&q).is_some_and(|&l| l > 0) || nodes.get(&q).is_some_and(|&n| is_source_on(n))
+            level.get(&q).is_some_and(|&l| l > 0) || is_source_on(get(q))
         })
     };
+    let mut lit: HashMap<IVec3, u8> = nodes.iter()
+        .filter(|(&p, &id)| is_booster(id) && powered_at(p)).map(|(&p, _)| (p, rail::BOOST_REACH)).collect();
+    let mut spread: VecDeque<IVec3> = lit.keys().copied().collect();
+    while let Some(p) = spread.pop_front() {
+        let (left, Some(track)) = (lit[&p], Rail::from_id(get(p))) else { continue };
+        for (q, _) in track.ends().into_iter().filter_map(|e| rail::link(&get, p, e)) {
+            if left > 0 && is_booster(get(q)) && !lit.contains_key(&q) {
+                lit.insert(q, left - 1);
+                spread.push_back(q);
+            }
+        }
+    }
     let mut update = CircuitUpdate::default();
     let mut doors_done: HashSet<IVec3> = HashSet::new();
     let mut positions: Vec<IVec3> = nodes.keys().copied().collect();
@@ -175,6 +193,17 @@ pub fn solve(get: impl Fn(IVec3) -> BlockId, origin: IVec3) -> CircuitUpdate {
                     update.ignite.push(p);
                 }
                 continue;
+            }
+            other if is_booster(other) => {
+                Rail::from_id(other).map_or(other, |r| Rail { on: lit.contains_key(&p), ..r }.id())
+            }
+            other if is_rail(other) => {
+                // Only a junction wired to something obeys it; the rest keep the bend they were given.
+                let wired = SIDES.iter().any(|&(dx, dy, dz)| {
+                    let n = get(IVec3::new(p.x + dx, p.y + dy, p.z + dz));
+                    is_wire(n) || matches!(n, block_id::LEVER_OFF | block_id::LEVER_ON | block_id::PLATE_OFF | block_id::PLATE_ON)
+                });
+                if wired { rail::switch(&get, p, powered_at(p)).unwrap_or(other) } else { other }
             }
             other => other,
         };

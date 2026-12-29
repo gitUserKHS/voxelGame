@@ -1,5 +1,6 @@
 pub mod adventure;
 pub mod block;
+pub mod caves;
 pub mod city;
 pub mod dimension;
 pub mod fluids;
@@ -7,6 +8,7 @@ pub mod landform;
 pub mod lighting;
 pub mod mesher;
 pub mod metro;
+pub mod rail;
 pub mod random_tick;
 pub mod storage;
 pub mod streaming;

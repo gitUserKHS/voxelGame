@@ -12,6 +12,8 @@ pub mod entities;
 pub mod gates;
 pub mod homestead;
 pub mod items;
+pub mod carts;
+pub mod minecart;
 pub mod photo;
 pub mod player;
 pub mod quests;

@@ -3,7 +3,7 @@ use crate::game::items::{self, WorldMode, EQUIPMENT_AND_RESOURCES};
 use crate::game::entities::{EntityKind, EntityManager};
 use crate::game::player::{HotbarState, PlayerMovementState};
 use crate::game::weather::{WeatherController, WeatherPhase};
-use crate::world::block::{block_id, is_fluid, BlockRegistry};
+use crate::world::block::{block_id, is_bed, is_fluid, BedPart, BlockRegistry};
 use crate::world::dimension::DimensionId;
 use crate::world::fluids::FluidSimulator;
 use crate::world::landform::{locate_landform, Landform};
@@ -230,10 +230,12 @@ impl ChatState {
                     push_if("landform");
                     push_if("city");
                     push_if("garden");
+                    push_if("cave");
+                    push_if("mine");
                     push_if("village");
                 }
                 2 if parts.get(1).copied() == Some("structure") => {
-                    for s in ["village", "city", "garden", "keep", "pyramid", "watchtower", "vault", "ember_gate", "aether_gate", "citadel", "pavilion"] {
+                    for s in ["village", "city", "garden", "cave", "mine", "keep", "pyramid", "watchtower", "vault", "ember_gate", "aether_gate", "citadel", "pavilion"] {
                         push_if(s);
                     }
                 }
@@ -259,6 +261,8 @@ impl ChatState {
                 push_if("village");
                 push_if("city");
                 push_if("garden");
+                push_if("cave");
+                push_if("mine");
                 push_if("~");
             }
             "/give" if arg_idx == 1 => {
@@ -409,7 +413,7 @@ pub fn execute_chat_input(
         "/help" | "/?" => {
             if let Some(topic) = args.first() {
                 let msg = match topic.trim_start_matches('/').to_lowercase().as_str() {
-                    "tp" => "사용법: /tp <x> <y> <z> | /tp spawn | /tp village | /tp city | /tp garden (~ 상대좌표 지원)",
+                    "tp" => "사용법: /tp <x> <y> <z> | /tp spawn | /tp village | /tp city | /tp garden | /tp cave | /tp mine (~ 상대좌표 지원)",
                     "time" => "사용법: /time set <day|noon|sunset|night|midnight|틱> | /time add <틱> | /time query",
                     "weather" => "사용법: /weather <clear|cloudy|rain|clearing>",
                     "gamemode" | "gm" => "/gamemode로 현재 월드 모드를 확인합니다.",
@@ -419,7 +423,7 @@ pub fn execute_chat_input(
                     "fill" => "사용법: /fill <x1> <y1> <z1> <x2> <y2> <z2> <블록> [hollow|outline|keep|replace]",
                     "summon" => "사용법: /summon <sheep|deer|fox|songbird|villager|ember_wisp|starlight_wisp> [x y z]",
                     "kill" => "사용법: /kill [엔티티종류|all]",
-                    "locate" => "사용법: /locate structure <village|city|garden|keep|pyramid|watchtower|...> | /locate biome <이름> | /locate landform <peak|canyon|lake|volcano|...>",
+                    "locate" => "사용법: /locate structure <village|city|garden|cave|mine|keep|pyramid|watchtower|...> | /locate biome <이름> | /locate landform <peak|canyon|lake|volcano|...>",
                     "gamerule" => "사용법: /gamerule <doDaylightCycle|doWeatherCycle|doMobSpawning|doFluidFlow|randomTickSpeed> [값]",
                     "dimension" | "dim" => "/dimension으로 현재 차원을 확인하고, 차원문에서 상호작용 키를 길게 눌러 이동하세요.",
                     _ => "사용 가능: /tp /time /weather /gamemode /give /setblock /fill /summon /kill /locate /gamerule /dimension /seed /spawnpoint /pos /clear",
@@ -431,7 +435,7 @@ pub fn execute_chat_input(
                     ChatTone::System,
                 );
                 chat.push_msg(
-                    "이동: /tp <x y z|spawn|village|city> · /spawnpoint · /pos · /dimension으로 현재 차원 확인",
+                    "이동: /tp <x y z|spawn|village|city|cave|mine> · /spawnpoint · /pos · /dimension으로 현재 차원 확인",
                     ChatTone::System,
                 );
                 chat.push_msg(
@@ -506,8 +510,9 @@ pub fn execute_chat_input(
                 );
                 ctx.movement.vertical_velocity = 0.0;
                 chat.push_msg("스폰 지점으로 순간이동했습니다.", ChatTone::Success);
-            } else if args.len() == 1 && matches!(args[0].to_lowercase().as_str(),
+            } else if args.len() == 1 && (matches!(args[0].to_lowercase().as_str(),
                 "village" | "마을" | "city" | "도시" | "garden" | "온실" | "정원")
+                || crate::world::caves::Kind::parse(args[0]).is_some())
             {
                 let city = args[0].eq_ignore_ascii_case("city") || args[0] == "도시";
                 let garden = args[0].eq_ignore_ascii_case("garden") || matches!(args[0], "정원" | "온실");
@@ -516,14 +521,19 @@ pub fn execute_chat_input(
                     ctx.player_pos.y.floor() as i32,
                     ctx.player_pos.z.floor() as i32,
                 );
-                if let Some((_lbl, vp)) = locate_nearest_structure(
+                if let Some((label, vp)) = locate_nearest_structure(
                     ctx.world.generator(),
                     ctx.world.structures().map(|v| v.as_ref()),
                     cur_i,
                     args[0],
                 ) {
-                    // Face north from the open approach, clear of the bridge's overhead beams.
-                    let target = if garden {
+                    let cave = crate::world::caves::Kind::parse(args[0])
+                        .and_then(|_| ctx.world.generator().cave_cell(vp.x, vp.z));
+                    let target = if let Some(site) = cave {
+                        *ctx.yaw = site.yaw();
+                        *ctx.pitch = -0.36;
+                        DVec3::new(vp.x as f64 + 0.5, vp.y as f64 + ctx.eye_height, vp.z as f64 + 0.5)
+                    } else if garden {
                         let site = crate::world::structures::garden_in_cell(
                             ctx.world.generator(), ctx.world.structures().map(|m| m.as_ref()), vp,
                         );
@@ -551,9 +561,9 @@ pub fn execute_chat_input(
                     );
                     ctx.movement.vertical_velocity = 0.0;
                     ctx.movement.fly_vel = DVec3::default();
-                    let destination = if garden { "햇살 온실 입구" } else if city { "도시 입구" } else { "마을" };
+                    let destination = if cave.is_some() { label } else if garden { "햇살 온실 입구" } else if city { "도시 입구" } else { "마을" };
                     chat.push_msg(
-                        format!("가장 가까운 {destination}로 이동했어. 중심 좌표 ({}, {}, {})", vp.x, vp.y, vp.z),
+                        format!("가장 가까운 {destination}로 이동했어. 좌표 ({}, {}, {})", vp.x, vp.y, vp.z),
                         ChatTone::Success,
                     );
                 } else {
@@ -580,7 +590,7 @@ pub fn execute_chat_input(
                     }
                 }
             } else {
-                chat.push_msg("사용법: /tp <x> <y> <z> | /tp spawn | /tp village | /tp city | /tp garden", ChatTone::Error);
+                chat.push_msg("사용법: /tp <x> <y> <z> | /tp spawn | /tp village | /tp city | /tp garden | /tp cave | /tp mine", ChatTone::Error);
             }
         }
 
@@ -739,12 +749,33 @@ pub fn execute_chat_input(
                             return outcome;
                         }
                         let pos = IVec3::new(x, y, z);
-                        if ctx.world.set_block(x, y, z, id).is_some() {
-                            outcome.touched_coords.extend(SectionCoord::mesh_dependents(pos));
-                            outcome.notify_positions.push(pos);
-                            for (cp, _) in ctx.world.cascade_unsupported_around(pos) {
-                                outcome.touched_coords.extend(SectionCoord::mesh_dependents(cp));
-                                outcome.notify_positions.push(cp);
+                        let edits = if is_bed(id) {
+                            let turns = BedPart::facing(*ctx.yaw).turns;
+                            let Some(pair) = ctx.world.plan_bed(ctx.blocks, pos, turns) else {
+                                chat.push_msg("잠자리를 놓을 평평한 두 칸이 필요해.", ChatTone::Warning);
+                                return outcome;
+                            };
+                            if keep && pair.iter().any(|e| e.expected != block_id::AIR) {
+                                chat.push_msg("keep 모드에서는 두 칸 모두 비어 있어야 해.", ChatTone::Warning);
+                                return outcome;
+                            }
+                            pair.to_vec()
+                        } else {
+                            let mut edits = vec![BlockEdit { position: pos, expected: cur, replacement: id }];
+                            if cur != id {
+                                edits.extend(ctx.world.bed_partner_removal(pos, cur));
+                            }
+                            edits
+                        };
+                        if ctx.world.apply_block_batch(&edits).status == BlockBatchStatus::Applied {
+                            for edit in edits {
+                                let p = edit.position;
+                                outcome.touched_coords.extend(SectionCoord::mesh_dependents(p));
+                                outcome.notify_positions.push(p);
+                                for (cp, _) in ctx.world.cascade_unsupported_around(p) {
+                                    outcome.touched_coords.extend(SectionCoord::mesh_dependents(cp));
+                                    outcome.notify_positions.push(cp);
+                                }
                             }
                             chat.push_msg(
                                 format!("({x}, {y}, {z})를 '{}'로 변경했습니다.", ctx.blocks.get(id).display_ko),
@@ -860,6 +891,22 @@ pub fn execute_chat_input(
                         }
                     }
                 }
+                if is_bed(id) {
+                    let tiles = crate::game::build::bed_tiles(
+                        edits.iter().filter(|e| e.replacement == id).map(|e| e.position), *ctx.yaw);
+                    edits.retain_mut(|e| {
+                        if e.replacement != id { return true; }
+                        let Some(&part) = tiles.get(&e.position) else { return false };
+                        e.replacement = part;
+                        e.expected != part
+                    });
+                }
+                let partners: Vec<_> = edits.iter()
+                    .filter_map(|e| ctx.world.bed_partner_removal(e.position, e.expected)).collect();
+                if !partners.is_empty() {
+                    let included: FxHashSet<_> = edits.iter().map(|e| e.position).collect();
+                    edits.extend(partners.into_iter().filter(|e| !included.contains(&e.position)));
+                }
                 let result = ctx.world.apply_block_batch(&edits);
                 if !matches!(result.status, BlockBatchStatus::Applied | BlockBatchStatus::NoOp) {
                     chat.push_msg("영역을 채우지 못했습니다. 다시 시도해 주세요.", ChatTone::Error);
@@ -949,7 +996,7 @@ pub fn execute_chat_input(
                 &args
             };
             if args.len() < 2 {
-                chat.push_msg("사용법: /locate <structure|biome|landform> <이름>  (예: /locate city, /locate 화산)", ChatTone::Error);
+                chat.push_msg("사용법: /locate <structure|biome|landform> <이름>  (예: /locate cave, /locate mine, /locate 화산)", ChatTone::Error);
             } else {
                 let cur_i = IVec3::new(
                     ctx.player_pos.x.floor() as i32,

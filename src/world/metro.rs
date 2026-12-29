@@ -577,7 +577,8 @@ fn villa(s: u32, x: i32, y: i32, z: i32) -> BlockId {
     match (x, y, z) {
         (4, 1..=2, 4) => LADDER,
         (9..=10, 1, 4) => WORKBENCH,
-        (9, 1, 8) => BEDROLL,
+        (9, 1, 8) => BED_HEAD + 1,
+        (9, 1, 7) => BED_FOOT + 1,
         (5, 1, 8) => BOOKSHELF,
         (7, 5, 6) => AMBER_LANTERN,
         _ => AIR,

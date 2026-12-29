@@ -4,7 +4,7 @@ use crate::game::entities::EntityVertex;
 use crate::game::weather::WeatherSample;
 use crate::render::atmosphere::VoxelCloudMesh;
 use crate::render::frustum::Frustum;
-use crate::render::item_models::{ItemMesh, ItemVertex};
+use crate::render::item_models::{ItemMesh, ItemVertex, HELD_BOXES};
 use crate::render::textures::{
     generate_procedural_textures, CLOUD_3D_SIZE, MIP_LEVELS, TEX_SIZE,
 };
@@ -1099,13 +1099,13 @@ impl Renderer {
         });
         let held_vb = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("held-item-vertices"),
-            size: (1024 * std::mem::size_of::<ItemVertex>()) as u64,
+            size: (HELD_BOXES * 24 * std::mem::size_of::<ItemVertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let held_ib = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("held-item-indices"),
-            size: (2048 * std::mem::size_of::<u32>()) as u64,
+            size: (HELD_BOXES * 36 * std::mem::size_of::<u32>()) as u64,
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

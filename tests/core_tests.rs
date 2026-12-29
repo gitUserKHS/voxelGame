@@ -228,8 +228,8 @@ fn test_block_registry_and_placeable() {
     let reg = BlockRegistry::new();
     assert_eq!(reg.all().len(), block_id::BLOCK_COUNT);
     // Saves store these ids: the lists only ever grow at the end.
-    assert_eq!(block_id::BLOCK_COUNT, 217);
-    assert_eq!(tex_layer::TEXTURE_LAYER_COUNT, 170);
+    assert_eq!(block_id::BLOCK_COUNT, 247);
+    assert_eq!(tex_layer::TEXTURE_LAYER_COUNT, 172);
     assert_eq!((block_id::BOOKSHELF, block_id::TORCH, block_id::SHAPED), (134, 146, 162));
     for id in block_id::TALL_GRASS..=block_id::PETAL_CARPET {
         assert!(is_flora(id));
@@ -1046,6 +1046,14 @@ fn test_chat_commands_and_gamerules() {
     assert_eq!(world.get_block(1, 170, 1, false), block_id::STONE);
     assert_eq!(world.get_block(2, 170, 2, false), block_id::STONE);
 
+    yaw = 0.0;
+    run_cmd!("/setblock 1 171 1 bedroll");
+    assert_eq!(world.bed_anchor(IVec3::new(1, 171, 1)), Some(IVec3::new(2, 171, 1)));
+    run_cmd!("/fill 2 171 1 2 171 1 air");
+    assert_eq!(world.get_block(1, 171, 1, false), block_id::AIR);
+    run_cmd!("/fill 1 171 1 3 171 1 bedroll");
+    assert_eq!(world.bed_anchor(IVec3::new(1, 171, 1)), Some(IVec3::new(2, 171, 1)));
+    assert_eq!(world.get_block(3, 171, 1, false), block_id::AIR);
     run_cmd!("/summon sheep 10 175 10");
     assert_eq!(ents.count(), 1);
     run_cmd!("/kill sheep");
@@ -1054,6 +1062,15 @@ fn test_chat_commands_and_gamerules() {
     run_cmd!("/gamerule randomTickSpeed 25");
     assert_eq!(gr.random_tick_speed, 25);
 
+    run_cmd!("/locate 동굴");
+    assert!(chat.messages.back().unwrap().text.contains("동굴 입구"));
+    run_cmd!("/tp 광산");
+    assert!(chat.messages.back().unwrap().text.contains("폐광 입구"));
+    let p = IVec3::new(pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32);
+    let mine = world.generator().locate_cave(p, koa_voxel::world::caves::Kind::Mine).unwrap();
+    assert_eq!((p.x, p.z), (mine.mouth.x, mine.mouth.z));
+    assert_eq!(yaw, mine.yaw());
+    assert!(pitch < 0.0);
     run_cmd!("/locate structure village");
     assert!(chat.messages.back().unwrap().text.contains("Village"));
     run_cmd!("/locate city");
@@ -1066,6 +1083,10 @@ fn test_chat_commands_and_gamerules() {
     assert!(pos.y > 64.0 && (yaw + std::f64::consts::FRAC_PI_2).abs() < 0.001);
 
     world_mode = WorldMode::Survival;
+    run_cmd!("/locate mine");
+    assert!(chat.messages.back().unwrap().text.contains("폐광 입구"));
+    run_cmd!("/tp cave");
+    assert_eq!(pos, arrival);
     run_cmd!("/tp city");
     assert_eq!(pos, arrival);
     run_cmd!("/gm creative");
@@ -1946,7 +1967,12 @@ fn villages_are_whole_level_and_furnished() {
                 for x in -r..=r {
                     match world.get_block(b.anchor.x + x, b.anchor.y + y, b.anchor.z + z, true) {
                         block_id::AIR => air += 1,
-                        block_id::BEDROLL => beds += 1,
+                        id if koa_voxel::world::block::is_bed(id) => {
+                            let part = koa_voxel::world::block::BedPart::from_id(id).unwrap();
+                            let (q, other) = part.partner(IVec3::new(b.anchor.x + x, b.anchor.y + y, b.anchor.z + z));
+                            assert_eq!(world.get_block(q.x, q.y, q.z, true), other);
+                            beds += 1;
+                        }
                         block_id::CLEAR_GLASS => glass += 1,
                         block_id::AMBER_LANTERN => lamps += 1,
                         _ => {}
@@ -1954,7 +1980,7 @@ fn villages_are_whole_level_and_furnished() {
                 }
             }
         }
-        assert!(air > 60 && beds == 1 && glass >= 6 && lamps >= 1, "home at {:?}: {air} air, {beds} beds, {glass} panes, {lamps} lamps", b.anchor);
+        assert!(air > 60 && beds == 2 && glass >= 6 && lamps >= 1, "home at {:?}: {air} air, {beds} beds, {glass} panes, {lamps} lamps", b.anchor);
     }
     assert!(homes > 0);
 }
@@ -2036,4 +2062,77 @@ fn interface_symbols_have_glyphs() {
         missing.extend(line.chars().filter(|c| !c.is_ascii() && *c != '\u{fe0f}' && !ctx.fonts(|f| f.has_glyph(&font, *c))));
     }
     assert!(missing.is_empty(), "no glyph for {missing:?}");
+}
+
+#[test]
+fn bed_pairs_cross_sections_and_share_one_anchor() {
+    use koa_voxel::world::block::{BedPart, base_state, half_solid};
+    use koa_voxel::game::build::{turn_block, mirror_block};
+    let blocks = BlockRegistry::new();
+    let world = World::new(7, TerrainPreset::Balanced, None, None);
+    for turns in 0..4 {
+        let p = IVec3::new(if turns == 0 { 31 } else { 0 }, 250, if turns == 1 { 31 } else { 0 });
+        let foot = BedPart { head: false, turns };
+        let (q, head) = foot.partner(p);
+        for pos in [p, q] {
+            world.set_block(pos.x, pos.y - 1, pos.z, block_id::STONE);
+        }
+        let edits = world.plan_bed(&blocks, p, turns).unwrap();
+        world.set_block(q.x, q.y, q.z, block_id::STONE);
+        assert!(world.plan_bed(&blocks, p, turns).is_none());
+        assert_eq!(world.apply_block_batch(&edits).status, BlockBatchStatus::ExpectedMismatch);
+        assert_eq!(world.get_block(p.x, p.y, p.z, true), block_id::AIR);
+        world.set_block(q.x, q.y, q.z, block_id::AIR);
+        assert_eq!(world.apply_block_batch(&edits).changed_sections.len(), 2);
+        for (cell, id) in [(q, head), (p, foot.id())] {
+            assert_eq!(world.bed_anchor(cell), Some(q));
+            assert!(!is_placeable(id));
+            assert_eq!(base_state(id), block_id::BEDROLL);
+            assert_eq!(items::block_drops(id, items::EMPTY)[0], ItemStack::new(block_id::BEDROLL, 1));
+            assert!(half_solid(id, 0, 0, 0) && !half_solid(id, 0, 1, 0));
+            assert_eq!(turn_block(id, 4), id);
+            assert_eq!(mirror_block(mirror_block(id, true, false), true, false), id);
+            let origin = DVec3::new(cell.x as f64 + 0.5, 252.0, cell.z as f64 + 0.5);
+            let hit = world.raycast(origin, DVec3::new(0.0,-1.0,0.0), 4.0, RaycastMode::SolidOnly).unwrap();
+            assert_eq!(hit.distance, 1.5);
+        }
+        let hit = edits[turns as usize % 2];
+        let other = world.bed_partner_removal(hit.position, hit.replacement).unwrap();
+        assert_eq!(world.apply_block_batch(&[other, BlockEdit {
+            position: hit.position, expected: hit.replacement, replacement: block_id::AIR,
+        }]).changed_blocks, 2);
+        assert_eq!(world.bed_anchor(p), None);
+        assert_eq!(world.bed_anchor(q), None);
+    }
+    let legacy = IVec3::new(0,250,0);
+    world.set_block(0,250,0,block_id::BEDROLL);
+    assert_eq!(world.bed_anchor(legacy), Some(legacy));
+}
+
+#[test]
+fn close_creature_details_use_valid_mesh_indices_and_distance_culling() {
+    use EntityKind::*;
+    let mut creatures = EntityManager::new(7);
+    let (mut v, mut i) = (Vec::new(), Vec::new());
+    for kind in [MeadowSheep, WoodlandDeer, ForestFox, SkySongbird, Villager, EmberWisp, StarlightWisp,
+        DuskWraith, ThornArcher, CaveCrawler, Puffcap, WildBoar, MeadowHen, DuskLord] {
+        creatures.clear();
+        creatures.summon(kind, DVec3::default());
+        creatures.build_mesh(&mut v, &mut i);
+        let close = v.len();
+        assert!(v.iter().all(|v| v.pos.iter().chain(&v.normal).all(|x| x.is_finite())));
+        assert!(i.iter().all(|&index| (index as usize) < close));
+        creatures.build_mesh_for_view(Some(DVec3::new(100.0, 0.0, 0.0)), &mut v, &mut i);
+        assert!(v.len() < close && !v.is_empty());
+    }
+}
+
+#[test]
+fn side_on_attack_hits_the_visible_head_without_expanding_the_back() {
+    let mut manager = EntityManager::new(19);
+    manager.summon(EntityKind::MeadowSheep, DVec3::default());
+    manager.entities[0].yaw = 0.0;
+    let look = DVec3::new(0.0, 0.0, 1.0);
+    assert!(manager.raycast_entity(DVec3::new(0.73, 0.9, -3.0), look, 5.0).is_some());
+    assert!(manager.raycast_entity(DVec3::new(-0.73, 0.9, -3.0), look, 5.0).is_none());
 }

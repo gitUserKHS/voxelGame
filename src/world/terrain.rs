@@ -322,6 +322,7 @@ pub struct TerrainGenerator {
     dimension: DimensionId,
     cities: CityRule,
     col_cache: Arc<RwLock<FxHashMap<(i32, i32), Arc<ColumnChunkData>>>>,
+    pub(crate) caves: Arc<super::caves::CaveMap>,
     pub(crate) lakes: Arc<RwLock<FxHashMap<(i32, i32), Option<Pool>>>>,
     pub(crate) volcanoes: Arc<RwLock<FxHashMap<(i32, i32), Option<Volcano>>>>,
 }
@@ -338,6 +339,7 @@ impl TerrainGenerator {
             dimension,
             cities: CityRule::default(),
             col_cache: Arc::new(RwLock::new(FxHashMap::default())),
+            caves: Arc::default(),
             lakes: Arc::default(),
             volcanoes: Arc::default(),
         }
@@ -935,6 +937,9 @@ impl TerrainGenerator {
         let oz = coord.z * SECTION_SIZE_I32;
 
         let col_data = self.column_chunk(coord.x, coord.z);
+        let cave = self.cave_cell(ox, oz);
+        let reserved = &|x, y, z| reserved(x, y, z)
+            || self.cave_cell(x, z).is_some_and(|c| c.clears_tree(x, z));
         if oy > col_data.max_surf + 48 {
             populate_section_features(self, &mut out, ox, oy, oz, reserved);
             out.state = SectionState::CpuReady;
@@ -1290,6 +1295,9 @@ impl TerrainGenerator {
 
         populate_section_features(self, &mut out, ox, oy, oz, reserved);
         populate_section_flora(self, &mut out, coord, false);
+        if let Some(site) = cave {
+            site.carve(&mut out, &col_data);
+        }
 
         out.state = SectionState::CpuReady;
         out.revision = 1;

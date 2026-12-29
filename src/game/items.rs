@@ -74,8 +74,11 @@ pub mod item {
     pub const DIAMOND_HELMET: ItemId = 318;
     pub const DIAMOND_LEGGINGS: ItemId = 319;
     pub const DIAMOND_BOOTS: ItemId = 320;
+    /// Lays a rail that is already bent.
+    pub const CURVED_RAIL: ItemId = 321;
+    pub const MINE_CART: ItemId = 322;
     /// Last appended equipment/resource id. Item ids are append-only for save compatibility.
-    pub const LAST: ItemId = DIAMOND_BOOTS;
+    pub const LAST: ItemId = MINE_CART;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,7 +137,7 @@ pub struct ItemDefinition {
 }
 
 use item::*;
-pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 65] = [
+pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 67] = [
     ItemDefinition {
         id: SEED,
         name: "sungrain_seeds",
@@ -655,6 +658,22 @@ pub const EQUIPMENT_AND_RESOURCES: [ItemDefinition; 65] = [
         color: [110, 220, 228],
         hint: "우클릭으로 신어. 받는 피해가 5% 줄어.",
     },
+    ItemDefinition {
+        id: CURVED_RAIL,
+        name: "curved_rail",
+        label: "곡선 레일",
+        category: ItemCategory::Decoration,
+        color: [168, 176, 186],
+        hint: "우클릭으로 굽은 레일을 놓아. 놓인 레일을 우클릭하면 굽은 방향이 돌아가.",
+    },
+    ItemDefinition {
+        id: MINE_CART,
+        name: "mine_cart",
+        label: "광산 수레",
+        category: ItemCategory::Tool,
+        color: [104, 116, 128],
+        hint: "레일을 우클릭해 올려. 수레를 우클릭하면 타고, 좌클릭으로 부수면 돌려받아.",
+    },
 ];
 
 pub fn definition(id: ItemId, blocks: &BlockRegistry) -> Option<ItemDefinition> {
@@ -675,7 +694,13 @@ pub fn definition(id: ItemId, blocks: &BlockRegistry) -> Option<ItemDefinition> 
             label: def.display_ko,
             category,
             color: def.swatch_rgb,
-            hint: if is_bucket(id) {
+            hint: if id == b::BEDROLL {
+                "평평한 두 칸에 시선 방향으로 놓아. 우클릭하면 귀환 지점이 돼."
+            } else if id == b::RAIL {
+                "단단한 블록 위에 놓아. 옆 레일과 저절로 이어지고, 굽거나 한 칸씩 올라가."
+            } else if id == b::BOOSTER_RAIL {
+                "옆에 레버를 놓고 켜면 수레를 밀어 줘. 꺼져 있으면 수레를 세워."
+            } else if is_bucket(id) {
                 "우클릭으로 물이나 용암을 담거나 부어."
             } else {
                 "우클릭으로 설치해."
@@ -792,7 +817,7 @@ pub const fn pickaxe_tier(id: ItemId) -> u8 {
 pub const fn material_of(block: BlockId) -> BlockId {
     match crate::world::block::shape_of(block) {
         Some((material, _)) => crate::world::block::SHAPE_MATERIALS[material].0,
-        None => block,
+        None => crate::world::block::base_state(block),
     }
 }
 
@@ -1194,7 +1219,7 @@ const fn brew(inputs: &'static [(ItemId, u16)], item: ItemId) -> Recipe {
     Recipe { inputs, result: ItemStack::new(item, 1), station: Station::Cauldron }
 }
 
-pub const RECIPES: [Recipe; 140] = [
+pub const RECIPES: [Recipe; 145] = [
     hand(&[(b::LOG, 1)], b::OAK_PLANKS, 4),
     hand(&[(b::PINE_LOG, 1)], b::OAK_PLANKS, 4),
     hand(&[(b::BIRCH_LOG, 1)], b::OAK_PLANKS, 4),
@@ -1281,6 +1306,12 @@ pub const RECIPES: [Recipe; 140] = [
     bench(&[(DIAMOND, 2), (b::OBSIDIAN, 4), (FLEECE, 2)], b::INSCRIPTION_TABLE, 1),
     bench(&[(b::OAK_PLANKS, 6), (b::REED, 3)], b::BOOKSHELF, 1),
     bench(&[(b::CLEAR_GLASS, 3)], GLASS_VIAL, 4),
+    // Railways.
+    bench(&[(IRON_INGOT, 3), (b::OAK_PLANKS, 2)], b::RAIL, 12),
+    bench(&[(GOLD_INGOT, 3), (COPPER_INGOT, 1), (b::OAK_PLANKS, 1)], b::BOOSTER_RAIL, 6),
+    hand(&[(b::RAIL, 1)], CURVED_RAIL, 1),
+    hand(&[(CURVED_RAIL, 1)], b::RAIL, 1),
+    bench(&[(IRON_INGOT, 5)], MINE_CART, 1),
     // Potions at the herb cauldron.
     brew(&[(GLASS_VIAL, 1), (b::WILDFLOWER_BLUE, 1), (GRAIN, 1)], POTION_SWIFT),
     brew(&[(GLASS_VIAL, 1), (b::WILDFLOWER_GOLD, 1), (FLEECE, 1)], POTION_LEAP),

@@ -1303,6 +1303,9 @@ pub fn locate_nearest_structure(
 ) -> Option<(&'static str, IVec3)> {
     let q = query.trim().to_lowercase();
     let stripped = q.strip_prefix("minecraft:").unwrap_or(&q);
+    if let Some(kind) = super::caves::Kind::parse(stripped) {
+        return gen.locate_cave(origin, kind).map(|c| (kind.label(), c.mouth));
+    }
     let want_village = matches!(stripped, "village" | "마을" | "plaza");
     let want_keep = matches!(stripped, "keep" | "castle" | "stone_keep" | "fortress" | "성채");
     let want_pyramid = matches!(stripped, "pyramid" | "desert_pyramid" | "피라미드");

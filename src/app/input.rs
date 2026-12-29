@@ -72,7 +72,7 @@ impl Action {
             Action::OpenChat => "채팅 / 명령어 열기",
             Action::ToggleHud => "HUD 숨김 전환",
             Action::ToggleInventory => "인벤토리",
-            Action::Interact => "차원문 / 주민 / 가축 상호작용",
+            Action::Interact => "차원문 / 주민 / 가축 / 탈것 상호작용",
             Action::DropItem => "선택한 아이템 버리기",
             Action::ToggleJournal => "탐험 일지",
             Action::TogglePhotoMode => "포토 모드",
@@ -272,6 +272,7 @@ pub struct InputState {
     pub right_pressed: bool,
     pub middle_pressed: bool,
     pub left_held: bool,
+    attack_held: bool,
     pub right_held: bool,
     pub cursor_grabbed: bool,
 }
@@ -287,6 +288,7 @@ impl Default for InputState {
             right_pressed: false,
             middle_pressed: false,
             left_held: false,
+            attack_held: false,
             right_held: false,
             cursor_grabbed: false,
         }
@@ -298,8 +300,18 @@ impl InputState {
     pub fn release_all(&mut self) {
         self.held_keys.clear();
         self.left_held = false;
+        self.attack_held = false;
         self.right_held = false;
         self.end_frame();
+    }
+
+    /// Once this press targets a creature, knockback or death must not expose a mining repeat.
+    pub fn may_mine(&mut self, entity_target: bool) -> bool {
+        if self.left_pressed || !self.left_held {
+            self.attack_held = false;
+        }
+        self.attack_held |= entity_target && (self.left_pressed || self.left_held);
+        !self.attack_held
     }
 
     pub fn end_frame(&mut self) {
@@ -325,5 +337,29 @@ impl InputState {
             .get(&action)
             .and_then(|s| str_to_keycode(s))
             .is_some_and(|k| self.pressed_keys.contains(&k))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attack_never_becomes_mining_until_next_press() {
+        let mut input = InputState::default();
+        input.left_held = true;
+        input.left_pressed = true;
+        assert!(!input.may_mine(true));
+        input.end_frame();
+        for _ in 0..60 {
+            assert!(!input.may_mine(false));
+        }
+        input.left_pressed = true; // released and pressed again between frames
+        assert!(input.may_mine(false));
+        input.end_frame();
+        assert!(input.may_mine(false));
+        assert!(!input.may_mine(true));
+        input.release_all();
+        assert!(input.may_mine(false));
     }
 }

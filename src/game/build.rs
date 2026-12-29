@@ -2,7 +2,8 @@
 //! and undo. This module only decides which cells change; the frame loop applies them a
 //! few thousand at a time so big edits never stall the window.
 
-use crate::world::block::{block_id as b, shape_of, Shape as Form};
+use crate::world::rail::Rail;
+use crate::world::block::{block_id as b, shape_of, BedPart, Shape as Form};
 use crate::world::types::{BlockId, IVec3};
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
@@ -10,6 +11,24 @@ use std::collections::VecDeque;
 /// Largest number of cells one operation may touch.
 pub const MAX_CELLS: usize = 60_000;
 const MAX_UNDO: usize = 40;
+
+/// Tile only complete pairs inside a bulk selection. Unmatched edge cells stay untouched.
+pub fn bed_tiles(cells: impl Iterator<Item = IVec3>, yaw: f64) -> FxHashMap<IVec3, BlockId> {
+    let foot = BedPart::facing(yaw);
+    let mut ordered: Vec<_> = cells.collect();
+    ordered.sort_unstable();
+    if foot.turns >= 2 { ordered.reverse(); }
+    let mut free: rustc_hash::FxHashSet<_> = ordered.iter().copied().collect();
+    let mut tiles = FxHashMap::default();
+    for p in ordered {
+        let (q, head) = foot.partner(p);
+        if free.remove(&p) && free.remove(&q) {
+            tiles.insert(p, foot.id());
+            tiles.insert(q, head);
+        }
+    }
+    tiles
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fill {
@@ -153,6 +172,13 @@ pub fn turn_offset(p: IVec3, turns: u8) -> IVec3 {
 
 /// The same block after `turns` quarter turns: stairs and road lines change direction.
 pub fn turn_block(id: BlockId, turns: u8) -> BlockId {
+    if let Some(mut bed) = BedPart::from_id(id) {
+        bed.turns = (bed.turns + turns % 4) % 4;
+        return bed.id();
+    }
+    if let Some(rail) = Rail::from_id(id) {
+        return rail.map(|d| d + turns % 4).id();
+    }
     if let Some((_, Form::Stairs(dir))) = shape_of(id) {
         // Climb directions in turning order: +X, +Z, -X, -Z.
         const RING: [u8; 4] = [0, 2, 1, 3];
@@ -169,6 +195,14 @@ pub fn turn_block(id: BlockId, turns: u8) -> BlockId {
 
 /// Mirrored stairs climb the other way along the mirrored axis.
 pub fn mirror_block(id: BlockId, x: bool, z: bool) -> BlockId {
+    if let Some(mut bed) = BedPart::from_id(id) {
+        let flip = if bed.turns % 2 == 0 { x } else { z };
+        if flip { bed.turns ^= 2; }
+        return bed.id();
+    }
+    if let Some(rail) = Rail::from_id(id) {
+        return rail.map(|d| if if d % 2 == 0 { x } else { z } { d + 2 } else { d }).id();
+    }
     if let Some((_, Form::Stairs(dir))) = shape_of(id) {
         let new = match dir {
             0 | 1 if x => 1 - dir,
@@ -251,7 +285,8 @@ impl Stamp {
                     m.set([x, 6, 0], b::OAK_PLANKS);
                 }
                 m.fill([3, 0, -2], [3, 9, -2], b::BRICKS);
-                m.set([-3, 0, -2], b::BEDROLL);
+                m.set([-3, 0, -2], b::BED_HEAD + 3);
+                m.set([-3, 0, -1], b::BED_FOOT + 3);
                 m.set([2, 0, -2], b::KILN);
                 m.set([1, 0, -2], b::WORKBENCH);
                 m.set([-3, 0, 2], b::BOOKSHELF);

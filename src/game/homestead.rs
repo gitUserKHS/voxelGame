@@ -85,6 +85,10 @@ pub struct Homestead {
     #[serde(skip)]
     nearby_crops: Vec<Plot>,
     pub livestock: Vec<Livestock>,
+    /// Only mines whose carts have been moved need a record.
+    pub minecarts: Vec<super::minecart::ParkedCart>,
+    /// Carts the player placed on their own rails.
+    pub carts: Vec<super::carts::Cart>,
     pub health: f32,
     pub commissions: u32,
     pub dawns: u64,
@@ -123,6 +127,8 @@ impl Default for Homestead {
             plots: Vec::new(),
             nearby_crops: Vec::new(),
             livestock: Vec::new(),
+            minecarts: Vec::new(),
+            carts: Vec::new(),
             health: MAX_HEALTH,
             commissions: 0,
             dawns: 0,
@@ -164,6 +170,8 @@ impl Homestead {
         self.companions.truncate(8);
         self.plots.truncate(MAX_PLOTS);
         self.livestock.truncate(48);
+        self.minecarts.retain(|c| c.valid());
+        super::carts::sanitize(&mut self.carts);
         self.overworld_return = self.overworld_return.filter(|pos| {
             pos.iter().all(|v| v.is_finite() && v.abs() <= crate::world::types::WORLD_COORD_LIMIT)
         });

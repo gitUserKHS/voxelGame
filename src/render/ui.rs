@@ -63,6 +63,11 @@ pub enum UiCommand {
     StorageTake(items::ItemId, u16),
     /// Put items (id, count) into the open storage box.
     StorageStore(items::ItemId, u16),
+    /// Take a whole stack and put it on this hotbar slot.
+    StorageTakeTo(items::ItemId, usize),
+    StorageTakeAll,
+    /// Put away everything of the kinds the box already holds.
+    StorageStoreMatching,
     /// Carve rune index (into `Rune::ALL`) into the held tool.
     Inscribe(usize),
     CityDelivery(usize),
@@ -208,6 +213,8 @@ pub struct AdventureUi<'a> {
     pub hour: i64,
     /// Contents of the storage box whose screen is open.
     pub storage: Option<&'a crate::game::alchemy::StorageBox>,
+    /// The open box is a treasure chest.
+    pub treasure: bool,
     /// Bookshelves around the open inscription table.
     pub shelves: u32,
     /// Breath left underwater (seconds, 10 = full).
@@ -1032,7 +1039,7 @@ pub fn build_ui(
 
         ScreenState::Storage => {
             if let Some(chest) = adventure.storage {
-                draw_storage(ctx, chest, hotbar, art, &mut cmd);
+                draw_storage(ctx, chest, adventure.treasure, hotbar, art, &mut cmd);
             } else {
                 cmd = UiCommand::Resume;
             }
@@ -1102,7 +1109,9 @@ pub fn build_ui(
                     ui.separator();
                     ui.label(RichText::new("💡 모험 팁").strong().color(Color32::from_rgb(252, 224, 152)));
                     ui.small("• 돌 성채·피라미드·감시탑 같은 유적 안에는 보물 상자가 숨어 있어.");
-                    ui.small("• 탐험 나침반을 들면 화면 위 나침반에 가까운 유적이 📍로 표시돼.");
+                    ui.small("• 탐험 나침반을 들면 화면 위 나침반에 가까운 유적, 동굴이나 폐광이 📍로 표시돼.");
+                    ui.small("• 광산 수레를 우클릭해 타고 이동 키로 전후진과 분기 선택, 점프로 제동, 웅크리기로 내려.");
+                    ui.small("• 레일을 이어 놓고 광산 수레를 올려 봐. 가속 레일은 옆에 레버를 놓고 켜야 수레를 밀어 줘.");
                     ui.small("• 차원문을 바라보고 상호작용 키를 길게 눌러 공명시켜.");
                 });
         }

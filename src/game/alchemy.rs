@@ -1,6 +1,7 @@
 //! Potions and timed status effects, experience levels, tool inscriptions and storage boxes.
 
 use crate::game::items::{item, ItemId, ItemStack, STACK_LIMIT};
+use crate::game::player::HotbarState;
 use crate::world::dimension::DimensionId;
 use serde::{Deserialize, Serialize};
 
@@ -310,6 +311,31 @@ impl StorageBox {
             self.items.remove(i);
         }
         n
+    }
+
+    /// Moves everything the bag can hold into it; returns how many items moved.
+    pub fn take_all(&mut self, bag: &mut HotbarState) -> u32 {
+        let mut moved = 0;
+        self.items.retain_mut(|s| {
+            let left = bag.collect(*s);
+            moved += u32::from(s.count - left);
+            s.count = left;
+            left > 0
+        });
+        moved
+    }
+
+    /// Moves items of the kinds already in here out of the bag; returns how many moved.
+    pub fn store_matching(&mut self, bag: &mut HotbarState) -> u32 {
+        let mut moved = 0;
+        for s in &mut self.items {
+            let n = bag.count(s.item).min(STACK_LIMIT.saturating_sub(s.count));
+            if n > 0 && bag.spend(s.item, n) {
+                s.count += n;
+                moved += u32::from(n);
+            }
+        }
+        moved
     }
 
     pub fn sanitize(&mut self) {

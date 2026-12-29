@@ -1,6 +1,7 @@
+use crate::world::rail::{Form, Rail};
 use crate::world::adventure::{apply_landmarks_to_section, LandmarkManifest};
 use crate::world::block::{
-    block_id, has_valid_ground_support, is_fluid, is_lava, is_water_or_waterlogged, needs_support,
+    block_id, BedPart, has_valid_ground_support, is_bed, is_replaceable_flora, is_fluid, is_lava, is_water_or_waterlogged, needs_support,
     BlockRegistry,
 };
 use crate::world::dimension::DimensionId;
@@ -94,8 +95,17 @@ impl World {
         structures: Option<Arc<StructureManifest>>,
         storage: Option<Arc<RegionStorage>>,
     ) -> Self {
+        let mut generator = TerrainGenerator::new_with_dimension(seed, preset, dimension);
+        let map = Arc::get_mut(&mut generator.caves).unwrap();
+        if let Some(m) = &structures {
+            map.protected.extend(m.placements.iter().map(|s| (s.anchor, s.radius)));
+            map.protected.extend(m.village_centers.iter().map(|&p| (p, 72)));
+        }
+        if let Some(m) = &landmarks {
+            map.protected.extend(m.landmarks.iter().map(|lm| (lm.anchor, 25)));
+        }
         Self {
-            generator: TerrainGenerator::new_with_dimension(seed, preset, dimension),
+            generator,
             landmarks,
             structures,
             storage,
@@ -416,6 +426,39 @@ impl World {
         ))
     }
 
+    /// Validate both cells before committing either, including at a section boundary.
+    pub fn plan_bed(&self, blocks: &BlockRegistry, p: IVec3, turns: u8) -> Option<[BlockEdit; 2]> {
+        let foot = BedPart { head: false, turns };
+        let (q, head) = foot.partner(p);
+        let edit = |position: IVec3, replacement| {
+            let IVec3 { x, y, z } = position;
+            if !(WORLD_MIN_Y + 1..=WORLD_MAX_Y).contains(&y) { return None; }
+            let expected = self.get_block(x, y, z, true);
+            let below = self.get_block(x, y - 1, z, true);
+            if !(expected == block_id::AIR || is_replaceable_flora(expected))
+                || !blocks.get(below).collidable
+                || !(0..2).all(|a| (0..2).all(|b| super::block::half_solid(below, a, 1, b))) {
+                return None;
+            }
+            Some(BlockEdit { position, expected, replacement })
+        };
+        Some([edit(p, foot.id())?, edit(q, head)?])
+    }
+
+    /// Match orientation as well as position, so adjacent beds never consume one another.
+    pub fn bed_partner_removal(&self, p: IVec3, id: BlockId) -> Option<BlockEdit> {
+        let (q, expected) = BedPart::from_id(id)?.partner(p);
+        (self.get_block(q.x, q.y, q.z, true) == expected)
+            .then_some(BlockEdit { position: q, expected, replacement: block_id::AIR })
+    }
+
+    pub fn bed_anchor(&self, p: IVec3) -> Option<IVec3> {
+        let id = self.get_block(p.x, p.y, p.z, true);
+        if id == block_id::BEDROLL { return Some(p); }
+        let partner = self.bed_partner_removal(p, id)?;
+        Some(if BedPart::from_id(id)?.head { p } else { partner.position })
+    }
+
     pub fn set_block(&self, x: i32, y: i32, z: i32, id: BlockId) -> Option<SectionCoord> {
         if !(WORLD_MIN_Y..=WORLD_MAX_Y).contains(&y) || (id as usize) >= block_id::BLOCK_COUNT {
             return None;
@@ -710,7 +753,20 @@ impl World {
             let block = self.get_block(cell.x, cell.y, cell.z, false);
             let hit = block != block_id::AIR
                 && (mode == RaycastMode::AnyNonAir || !is_fluid(block));
-            if hit {
+            // The space above a quilt or a level rail is open. A descending ray can enter the
+            // cell through a side and still strike the top before leaving it.
+            let top = if is_bed(block) { 0.5 } else if Rail::from_id(block).is_some_and(|r| !matches!(r.form, Form::Rise(_))) { 0.16 } else { 1.0 };
+            let over_low = hit && top < 1.0 && origin.y + distance * d.y > f64::from(cell.y) + top;
+            if over_low && d.y < 0.0 {
+                let t = (f64::from(cell.y) + top - origin.y) / d.y;
+                if t <= max_distance.min(t_max.x).min(t_max.z) {
+                    return Some(RaycastHit {
+                        block_pos: cell, previous_pos: IVec3::new(cell.x, cell.y + 1, cell.z),
+                        block, distance: t,
+                    });
+                }
+            }
+            if hit && !over_low {
                 return Some(RaycastHit {
                     block_pos: cell,
                     previous_pos: previous,

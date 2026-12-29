@@ -914,10 +914,29 @@ impl EntityManager {
             if e.death_timer > 0.0 || e.hp <= 0.0 {
                 continue;
             }
-            let body = entity_body(e, self.stock_scale(e.id));
+            let scale = self.stock_scale(e.id);
+            let body = entity_body(e, scale);
             let (hw, h) = (body.half, body.height);
-            let bmin = [e.pos.x - hw, e.pos.y, e.pos.z - hw];
-            let bmax = [e.pos.x + hw, e.pos.y + h, e.pos.z + hw];
+            let mut bmin = [e.pos.x - hw, e.pos.y, e.pos.z - hw];
+            let mut bmax = [e.pos.x + hw, e.pos.y + h, e.pos.z + hw];
+            // Side-on shots at a protruding muzzle used to go straight through to
+            // the ground. Extend only the facing end of the aim box, not collisions.
+            let reach = match e.kind {
+                EntityKind::MeadowSheep | EntityKind::WoodlandDeer => 0.86,
+                EntityKind::WildBoar => 0.88,
+                EntityKind::ForestFox => 0.69,
+                EntityKind::MeadowHen => 0.40,
+                EntityKind::CaveCrawler => 0.74,
+                _ => 0.0,
+            };
+            if reach > 0.0 {
+                let (sin, cos) = f64::from(e.yaw).sin_cos();
+                for (axis, center, forward) in [(0, e.pos.x, cos), (2, e.pos.z, sin)] {
+                    let tip = center + forward * reach * scale;
+                    bmin[axis] = bmin[axis].min(tip);
+                    bmax[axis] = bmax[axis].max(tip);
+                }
+            }
             let ro = [origin.x, origin.y, origin.z];
             let rd = [d.x, d.y, d.z];
 
@@ -1388,11 +1407,20 @@ impl EntityManager {
     }
 
     pub fn build_mesh(&self, verts: &mut Vec<EntityVertex>, indices: &mut Vec<u32>) {
+        self.build_mesh_for_view(None, verts, indices);
+    }
+
+    pub fn build_mesh_for_view(&self, eye: Option<DVec3>, verts: &mut Vec<EntityVertex>, indices: &mut Vec<u32>) {
         verts.clear();
         indices.clear();
         for e in &self.entities {
             let first = verts.len();
+            let close = eye.is_none_or(|p| (e.pos - p).length() < 36.0);
             emit_entity_model(e, verts, indices);
+            if close {
+                let shorn = self.stock.get(&e.id).is_some_and(|care| care.wool > 12.0);
+                emit_details(e, shorn, verts, indices);
+            }
             let scale = self.stock_scale(e.id) as f32;
             if scale < 1.0 {
                 let origin = [e.pos.x as f32, e.pos.y as f32, e.pos.z as f32];
@@ -1574,6 +1602,8 @@ pub struct AvatarPose {
     /// `0` at rest, rising to `1` through an attack or use swing.
     pub swing: f32,
     pub sneaking: bool,
+    /// Sitting in a cart: knees tucked in, hands on the front rim.
+    pub seated: bool,
     /// Linear tint of the held item, if any.
     pub held: Option<[f32; 3]>,
     pub held_is_block: bool,
@@ -1592,7 +1622,7 @@ pub fn emit_player_avatar(pose: &AvatarPose, verts: &mut Vec<EntityVertex>, indi
     let yaw = pose.yaw;
     let stride = pose.walk_phase.sin() * 0.62 * pose.walk_amount;
     let attack = (pose.swing * std::f32::consts::PI).sin();
-    let right = stride * 0.8 + attack * 1.45 + if pose.held.is_some() { 0.32 } else { 0.0 };
+    let right = if pose.seated { 1.25 } else { stride * 0.8 } + attack * 1.45 + if pose.held.is_some() { 0.32 } else { 0.0 };
     let tunic = [0.10, 0.32, 0.31, 0.0];
     let sleeve = [0.09, 0.27, 0.27, 0.0];
     let skin = [0.80, 0.56, 0.42, 0.0];
@@ -1600,11 +1630,20 @@ pub fn emit_player_avatar(pose: &AvatarPose, verts: &mut Vec<EntityVertex>, indi
     let boots = [0.28, 0.17, 0.09, 0.0];
     let hair = [0.26, 0.15, 0.08, 0.0];
     let belt = [0.82, 0.58, 0.22, 0.0];
+    let legs = [(-0.13_f32, stride), (0.13, -stride)];
+    // The cart's sides hide everything below the knee.
+    let legs = if pose.seated { &legs[..0] } else { &legs[..] };
+    let left = if pose.seated { 1.25 } else { -stride * 0.8 };
     let mut part = |pivot: [f32; 3], offset: [f32; 3], size: [f32; 3], pitch: f32, color: [f32; 4]| {
         emit_part_fx(verts, indices, o, yaw, pivot, offset, size, pitch, 0.0, 0.0, color);
     };
     let lean = if pose.sneaking { 0.28 } else { 0.0 };
-    for (side, leg_swing) in [(-0.13_f32, stride), (0.13, -stride)] {
+    if pose.seated {
+        for side in [-0.13, 0.13] {
+            part([0.0, 0.62, side], [0.0, -0.17, 0.0], [0.22, 0.34, 0.22], 1.5, pants);
+        }
+    }
+    for &(side, leg_swing) in legs {
         part([0.0, 0.72, side], [0.0, -0.30, 0.0], [0.22, 0.60, 0.22], leg_swing - lean * 0.3, pants);
         part([0.0, 0.72, side], [0.02, -0.64, 0.0], [0.26, 0.16, 0.24], leg_swing - lean * 0.3, boots);
     }
@@ -1613,11 +1652,11 @@ pub fn emit_player_avatar(pose: &AvatarPose, verts: &mut Vec<EntityVertex>, indi
     let [helmet, chest, leggings, boot_plate] = pose.armor.map(|c| c.map(|[r, g, b]| [r, g, b, 0.0]));
     if let Some(c) = chest {
         part([0.0, 0.72, 0.0], [0.0, 0.38, 0.0], [0.31, 0.50, 0.55], -lean, c);
-        for (side, swing) in [(-0.36_f32, -stride * 0.8), (0.36, right)] {
+        for (side, swing) in [(-0.36_f32, left), (0.36, right)] {
             part([0.0, 1.34, side], [0.0, -0.06, 0.0], [0.25, 0.22, 0.25], swing, c);
         }
     }
-    for (side, leg_swing) in [(-0.13_f32, stride), (0.13, -stride)] {
+    for &(side, leg_swing) in legs {
         if let Some(c) = leggings {
             part([0.0, 0.72, side], [0.0, -0.22, 0.0], [0.26, 0.42, 0.25], leg_swing - lean * 0.3, c);
         }
@@ -1644,8 +1683,8 @@ pub fn emit_player_avatar(pose: &AvatarPose, verts: &mut Vec<EntityVertex>, indi
     }
     let shoulder = [0.0, 1.34, 0.0];
     // Left arm swings opposite the legs; the right arm also swings for attacks.
-    part([shoulder[0], shoulder[1], -0.36], [0.0, -0.28, 0.0], [0.20, 0.64, 0.20], -stride * 0.8, sleeve);
-    part([shoulder[0], shoulder[1], -0.36], [0.0, -0.58, 0.0], [0.19, 0.08, 0.19], -stride * 0.8, skin);
+    part([shoulder[0], shoulder[1], -0.36], [0.0, -0.28, 0.0], [0.20, 0.64, 0.20], left, sleeve);
+    part([shoulder[0], shoulder[1], -0.36], [0.0, -0.58, 0.0], [0.19, 0.08, 0.19], left, skin);
     part([shoulder[0], shoulder[1], 0.36], [0.0, -0.28, 0.0], [0.20, 0.64, 0.20], right, sleeve);
     part([shoulder[0], shoulder[1], 0.36], [0.0, -0.58, 0.0], [0.19, 0.08, 0.19], right, skin);
     if let Some([r, g, b]) = pose.held {
@@ -1673,7 +1712,7 @@ pub fn emit_player_avatar(pose: &AvatarPose, verts: &mut Vec<EntityVertex>, indi
     part(head, [0.10, -0.25, 0.0], [0.30, 0.10, 0.50], 0.0, belt);
 }
 
-fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Vec<u32>) {
+fn model_pose(e: &Entity) -> ([f32; 3], f32, f32) {
     let hurt_flash = (e.hurt_timer / 0.35).clamp(0.0, 1.0);
     let death_roll = if e.death_timer > 0.0 {
         (e.death_timer / 0.42).clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2
@@ -1681,6 +1720,11 @@ fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Ve
         0.0
     };
     let o = [e.pos.x as f32, e.pos.y as f32 + if death_roll > 0.0 { 0.25 } else { 0.0 }, e.pos.z as f32];
+    (o, death_roll, hurt_flash)
+}
+
+fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Vec<u32>) {
+    let (o, death_roll, hurt_flash) = model_pose(e);
     let swing = if e.moving { e.walk_phase.sin() * 0.55 } else { 0.0 };
     let yaw = e.yaw;
     let emit = |verts: &mut Vec<EntityVertex>,
@@ -1764,8 +1808,10 @@ fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Ve
             }
             emit(verts, indices, o, yaw, [0.0, 0.40, 0.0], [0.0, 0.0, 0.0], [0.64, 0.28, 0.30], 0.0, fur);
             emit(verts, indices, o, yaw, [0.42, 0.50, 0.0], [0.0, 0.0, 0.0], [0.28, 0.24, 0.28], 0.0, fur);
-            emit(verts, indices, o, yaw, [-0.48, 0.42, 0.0], [0.0, 0.0, 0.0], [0.38, 0.18, 0.18], 0.22, fur);
-            emit(verts, indices, o, yaw, [-0.70, 0.47, 0.0], [0.0, 0.0, 0.0], [0.14, 0.16, 0.16], 0.22, white);
+            let tail = -0.32 + 0.16 * (e.wing_phase * 0.27).sin() + swing * 0.25;
+            for (x, len, width, color) in [(-0.11, 0.22, 0.16, fur), (-0.30, 0.22, 0.23, fur), (-0.47, 0.14, 0.17, white)] {
+                emit(verts, indices, o, yaw, [-0.28, 0.41, 0.0], [x, 0.0, 0.0], [len, width, width], tail, color);
+            }
             if e.tamed {
                 // A red scarf marks a companion.
                 emit(verts, indices, o, yaw, [0.30, 0.46, 0.0], [0.0, 0.0, 0.0], [0.09, 0.30, 0.32], 0.0, [0.86, 0.14, 0.16, 0.0]);
@@ -1782,8 +1828,15 @@ fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Ve
             emit(verts, indices, o, yaw, [0.0, 0.15, 0.0], [0.0, 0.0, 0.0], [0.36, 0.20, 0.22], 0.0, plumage);
             emit(verts, indices, o, yaw, [0.22, 0.24, 0.0], [0.0, 0.0, 0.0], [0.18, 0.16, 0.18], 0.0, plumage);
             emit(verts, indices, o, yaw, [0.34, 0.22, 0.0], [0.0, 0.0, 0.0], [0.12, 0.06, 0.06], 0.0, [0.95, 0.68, 0.18, 0.0]);
-            emit(verts, indices, o, yaw, [0.0, 0.20, -0.22], [0.0, 0.0, -0.14], [0.24, 0.05, 0.32], flap, plumage);
-            emit(verts, indices, o, yaw, [0.0, 0.20, 0.22], [0.0, 0.0, 0.14], [0.24, 0.05, 0.32], -flap, plumage);
+            // Turn the local pitch axis along the bird's body for a real shoulder hinge.
+            for side in [-1.0, 1.0] {
+                let axis = yaw + side * std::f32::consts::FRAC_PI_2;
+                let shoulder = [side * 0.09, 0.20, 0.0];
+                emit(verts, indices, o, axis, shoulder, [0.14, 0.0, 0.0], [0.30, 0.05, 0.24], flap, plumage);
+                for (span, length, back) in [(0.32, 0.14, -0.05), (0.35, 0.20, 0.04), (0.30, 0.12, 0.13)] {
+                    emit(verts, indices, o, axis, shoulder, [span, -0.01, back * side], [length, 0.035, 0.085], flap, [0.13, 0.22, 0.34, 0.0]);
+                }
+            }
         }
         EntityKind::Villager => {
             // Variants 3–5 dress city folk: office suit, work overalls, garrison uniform.
@@ -1975,6 +2028,178 @@ fn emit_entity_model(e: &Entity, verts: &mut Vec<EntityVertex>, indices: &mut Ve
             emit(verts, indices, o, yaw, [0.06, 3.36, 0.0], [0.0, 0.0, 0.0], [0.68, 0.10, 0.68], 0.0, gold);
             for (x, z) in [(0.36, -0.28), (0.36, 0.0), (0.36, 0.28), (-0.24, -0.28), (-0.24, 0.28)] {
                 emit(verts, indices, o, yaw, [x, 3.52, z], [0.0, 0.0, 0.0], [0.09, if z == 0.0 { 0.40 } else { 0.28 }, 0.09], 0.0, gold);
+            }
+        }
+    }
+}
+
+/// Small silhouette and facial details are omitted in the distance. Every part
+/// shares the main pose, damage flash, juvenile scale and shadow pass.
+fn emit_details(e: &Entity, shorn: bool, verts: &mut Vec<EntityVertex>, indices: &mut Vec<u32>) {
+    let (o, roll, flash) = model_pose(e);
+    let mut part = |at, size, tilt, color| {
+        emit_part_fx(verts, indices, o, e.yaw, at, [0.0; 3], size, tilt, roll, flash, color);
+    };
+    let ink = [0.035, 0.022, 0.036, 0.0];
+    let cream = [0.98, 0.89, 0.73, 0.0];
+    let rose = [0.84, 0.40, 0.35, 0.0];
+    let leather = [0.23, 0.12, 0.07, 0.0];
+    let gold = [0.92, 0.60, 0.15, 0.0];
+    let twitch = (e.wing_phase * 0.32).sin().powi(9) * 0.22;
+    match e.kind {
+        EntityKind::MeadowSheep => {
+            let fleece = match e.variant {
+                0 => [0.98, 0.96, 0.91, 0.0], 1 => cream,
+                2 => [0.84, 0.82, 0.79, 0.0], _ => [0.30, 0.28, 0.32, 0.0],
+            };
+            if !shorn {
+                part([0.0, 1.06, 0.0], [0.72, 0.16, 0.50], 0.0, fleece);
+                part([0.55, 1.07, 0.0], [0.39, 0.12, 0.44], -0.08, fleece);
+                part([-0.50, 0.79, 0.0], [0.17, 0.21, 0.19], 0.35, fleece);
+            }
+            part([0.76, 0.79, 0.0], [0.13, 0.14, 0.25], 0.0, cream);
+            part([0.83, 0.82, 0.0], [0.04, 0.055, 0.10], 0.0, rose);
+            for s in [-1.0, 1.0] {
+                part([0.74, 0.92, s*0.125], [0.045, 0.082, 0.064], 0.0, ink);
+                part([0.54, 0.94, s*0.245], [0.13, 0.09, 0.18], twitch, rose);
+                if !shorn {
+                    for x in [-0.29, 0.0, 0.29] {
+                        part([x, 0.78, s*0.32], [0.26, 0.44 + x*0.12, 0.13], 0.0, fleece);
+                    }
+                }
+            }
+        }
+        EntityKind::WoodlandDeer => {
+            let coat = [0.53, 0.27, 0.12, 0.0];
+            part([0.0, 0.72, 0.0], [0.67, 0.14, 0.38], 0.0, cream);
+            part([-0.51, 1.02, 0.0], [0.20, 0.11, 0.13], -0.55, cream);
+            part([0.76, 1.45, 0.0], [0.13, 0.12, 0.16], -0.12, coat);
+            part([0.83, 1.47, 0.0], [0.06, 0.07, 0.13], 0.0, ink);
+            for s in [-1.0, 1.0] {
+                part([0.62, 1.53, s*0.128], [0.068, 0.07, 0.03], 0.0, ink);
+                part([0.41, 1.59, s*0.16], [0.20, 0.09, 0.12], -0.50 + twitch, coat);
+                for (x,y) in [(-0.35, 0.96), (-0.22, 1.03), (-0.12, 0.89), (0.04, 1.01)] {
+                    part([x, y, s*0.231], [0.064, 0.045, 0.012], 0.0, cream);
+                }
+                if e.variant % 2 == 0 {
+                    part([0.42, 1.87, s*0.15], [0.29, 0.055, 0.06], -0.42, cream);
+                    part([0.30, 1.99, s*0.15], [0.05, 0.16, 0.05], 0.23, cream);
+                    part([0.55, 1.90, s*0.15], [0.045, 0.18, 0.045], -0.23, cream);
+                }
+            }
+        }
+        EntityKind::ForestFox => {
+            part([0.05, 0.29, 0.0], [0.44, 0.11, 0.24], 0.0, cream);
+            part([0.59, 0.46, 0.0], [0.13, 0.09, 0.17], 0.0, cream);
+            part([0.66, 0.49, 0.0], [0.055, 0.055, 0.075], 0.0, ink);
+            for s in [-1.0, 1.0] {
+                part([0.41, 0.655, s*0.10], [0.105, 0.13, 0.10], 0.12+twitch, ink);
+                part([0.464, 0.65, s*0.10], [0.035, 0.07, 0.055], 0.12+twitch, rose);
+                part([0.49, 0.45, s*0.133], [0.185, 0.09, 0.085], 0.22, cream);
+                part([0.56, 0.54, s*0.104], [0.025, 0.053, 0.049], 0.0, ink);
+            }
+            if e.tamed {
+                part([0.295, 0.39, 0.175], [0.10, 0.10, 0.05], 0.0, gold);
+                part([0.20, 0.32, 0.17], [0.22, 0.08, 0.04], 0.55, [0.70, 0.04, 0.07, 0.0]);
+            }
+        }
+        EntityKind::SkySongbird => {
+            part([0.09, 0.13, 0.0], [0.21, 0.16, 0.205], 0.0, cream);
+            for s in [-1.0, 1.0] {
+                part([0.261, 0.258, s*0.09], [0.043, 0.045, 0.015], 0.0, ink);
+                part([-0.24, 0.18, s*0.041], [0.22, 0.04, 0.065], -0.25, [0.12, 0.21, 0.34, 0.0]);
+            }
+        }
+        EntityKind::MeadowHen => {
+            let peck = if e.moving { 0.0 } else { ((e.wing_phase * 0.4).sin() * 0.5 + 0.3).max(0.0) };
+            for z in [-0.085, 0.085] {
+                emit_part_fx(verts, indices, o, e.yaw, [0.18, 0.44, 0.0], [0.079, 0.15, z],
+                    [0.035, 0.04, 0.016], -peck, roll, flash, ink);
+            }
+            emit_part_fx(verts, indices, o, e.yaw, [0.18, 0.44, 0.0], [0.135, 0.065, 0.0],
+                [0.052, 0.09, 0.054], -peck, roll, flash, [0.84, 0.10, 0.08, 0.0]);
+        }
+        EntityKind::WildBoar => {
+            for z in [-0.055, 0.055] {
+                part([0.86, 0.54, z], [0.016, 0.065, 0.044], 0.0, ink);
+            }
+            for i in 0..5 {
+                part([0.32 - i as f32*0.13, 0.93, 0.0], [0.075, 0.18 - i as f32*0.018, 0.09], 0.4, leather);
+            }
+        }
+        EntityKind::Villager => {
+            part([0.0, 1.44, 0.0], [0.23, 0.11, 0.24], 0.0, [0.79, 0.57, 0.44, 0.0]);
+            let hair = if e.id % 3 == 0 { [0.43, 0.22, 0.09, 0.0] } else { leather };
+            part([-0.17, 1.72, 0.0], [0.09, 0.30, 0.415], 0.0, hair);
+            part([0.20, 1.64, 0.0], [0.055, 0.067, 0.064], 0.0, [0.72, 0.48, 0.34, 0.0]);
+            part([0.194, 1.55, 0.0], [0.015, 0.022, 0.096], 0.0, leather);
+            part([0.0, 0.90, 0.0], [0.30, 0.09, 0.465], 0.0, leather);
+            part([0.16, 0.90, 0.0], [0.03, 0.068, 0.10], 0.0, gold);
+            part([0.145, 1.36, 0.0], [0.04, 0.14, 0.25], 0.0, cream);
+            for s in [-1.0, 1.0] {
+                part([0.194, 1.696, s*0.094], [0.024, 0.070, 0.046], 0.0, ink);
+                part([0.195, 1.755, s*0.094], [0.02, 0.025, 0.085], 0.0, hair);
+                part([-0.04, 1.785, s*0.19], [0.30, 0.135, 0.055], 0.0, hair);
+                part([0.19, 1.62, s*0.135], [0.018, 0.042, 0.065], 0.0, rose);
+            }
+            match e.variant {
+                3 => part([0.17, 1.22, 0.0], [0.035, 0.31, 0.066], 0.0, [0.57, 0.09, 0.14, 0.0]),
+                4 => {
+                    part([0.0, 1.98, 0.0], [0.43, 0.13, 0.43], 0.0, gold);
+                    part([0.145, 1.11, 0.0], [0.026, 0.064, 0.445], 0.0, cream);
+                }
+                5 => part([0.155, 1.28, -0.12], [0.035, 0.083, 0.085], 0.0, gold),
+                _ => {
+                    part([0.0, 1.99, 0.0], [0.40, 0.13, 0.40], 0.0, [0.81, 0.63, 0.32, 0.0]);
+                    part([0.0, 1.96, 0.0], [0.42, 0.045, 0.42], 0.0, leather);
+                    part([0.16, 1.11, 0.085], [0.044, 0.19, 0.17], 0.0, leather);
+                }
+            }
+            let swing = if e.moving { e.walk_phase.sin() * 0.55 } else { 0.0 };
+            for s in [-1.0, 1.0] {
+                emit_part_fx(verts, indices, o, e.yaw, [0.0, 1.32, s*0.30], [0.0, -0.61, 0.0],
+                    [0.15, 0.16, 0.15], s*swing*0.7, roll, flash, [0.84, 0.66, 0.52, 0.0]);
+                emit_part_fx(verts, indices, o, e.yaw, [0.0, 0.68, s*0.11], [0.03, -0.61, 0.0],
+                    [0.27, 0.15, 0.205], -s*swing, roll, flash, ink);
+            }
+        }
+        EntityKind::EmberWisp | EntityKind::StarlightWisp => {
+            let tint = if e.kind == EntityKind::EmberWisp { [1.0, 0.25, 0.06, 1.6] } else { [0.18, 0.56, 1.0, 1.8] };
+            for i in 0..5 {
+                let angle = e.wing_phase * 0.26 + i as f32 * std::f32::consts::TAU / 5.0;
+                part([angle.cos()*0.27, 0.35 + (angle*2.0).sin()*0.19, angle.sin()*0.27],
+                    [0.05, 0.15, 0.05], angle, tint);
+            }
+        }
+        EntityKind::DuskWraith => {
+            part([0.17, 1.38, 0.0], [0.055, 0.14, 0.105], 0.0, [0.80, 0.20, 0.74, 1.8]);
+            for s in [-1.0, 1.0] {
+                part([0.12, 1.70, s*0.208], [0.24, 0.38, 0.07], -0.12, [0.14, 0.09, 0.20, 0.0]);
+                part([-0.16, 0.59, s*0.23], [0.11, 0.53, 0.11], -0.2+twitch, [0.12, 0.08, 0.17, 0.0]);
+            }
+        }
+        EntityKind::ThornArcher => {
+            part([-0.22, 1.22, 0.06], [0.20, 0.64, 0.21], 0.2, leather);
+            for z in [0.0, 0.08, 0.15] {
+                part([-0.30, 1.59, z], [0.038, 0.36, 0.038], 0.20, cream);
+            }
+            part([0.44, 1.34, -0.28], [0.014, 1.02, 0.014], 0.0, cream);
+        }
+        EntityKind::CaveCrawler => {
+            for x in [-0.37_f32, -0.09, 0.20] {
+                part([x, 0.69-x.abs()*0.2, 0.0], [0.11, 0.19, 0.07], 0.44, [0.23, 0.48, 0.65, 0.5]);
+            }
+        }
+        EntityKind::Puffcap => {
+            let k = (e.fuse / PUFF_FUSE).clamp(0.0, 1.0);
+            for z in [-0.18, 0.18] {
+                part([0.25 + k*0.105, 0.51, z], [0.03, 0.046, 0.085], 0.0, rose);
+            }
+        }
+        EntityKind::DuskLord => {
+            for s in [-1.0, 1.0] {
+                part([0.315, 2.62, s*0.85], [0.07, 0.11, 0.54], 0.0, gold);
+                part([0.315, 3.0, s*0.30], [0.14, 0.53, 0.08], -0.1, gold);
             }
         }
     }

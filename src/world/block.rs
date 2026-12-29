@@ -1,3 +1,4 @@
+use crate::world::rail::{is_booster, is_rail};
 use crate::world::types::BlockId;
 
 pub mod block_id {
@@ -177,7 +178,14 @@ pub mod block_id {
     pub const FOREST_FLOOR: BlockId = 214;
     pub const RED_SAND: BlockId = 215;
     pub const GLACIER_ICE: BlockId = 216;
-    pub const BLOCK_COUNT: usize = 217;
+    // Paired beds, clockwise from +X. BEDROLL remains the item and legacy single bed.
+    pub const BED_FOOT: BlockId = 217;
+    pub const BED_HEAD: BlockId = 221;
+    /// First of ten rail pieces: two level, four rising, four curved. See `world::rail`.
+    pub const RAIL: BlockId = 225;
+    /// First of six unpowered and six powered booster pieces.
+    pub const BOOSTER_RAIL: BlockId = 235;
+    pub const BLOCK_COUNT: usize = 247;
 }
 
 pub const PAINT_COUNT: usize = 12;
@@ -218,6 +226,41 @@ pub enum Shape {
     Stairs(u8),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BedPart {
+    pub head: bool,
+    pub turns: u8,
+}
+
+impl BedPart {
+    pub fn facing(yaw: f64) -> Self {
+        let turns = (yaw / std::f64::consts::FRAC_PI_2).round().rem_euclid(4.0) as u8;
+        Self { head: false, turns }
+    }
+
+    pub fn from_id(id: BlockId) -> Option<Self> {
+        (block_id::BED_FOOT..=block_id::BED_HEAD + 3).contains(&id).then(|| Self {
+            head: id >= block_id::BED_HEAD,
+            turns: ((id - block_id::BED_FOOT) % 4) as u8,
+        })
+    }
+
+    pub fn id(self) -> BlockId {
+        (if self.head { block_id::BED_HEAD } else { block_id::BED_FOOT }) + BlockId::from(self.turns % 4)
+    }
+
+    pub fn partner(self, p: super::types::IVec3) -> (super::types::IVec3, BlockId) {
+        let (dx, dz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][usize::from(self.turns % 4)];
+        let sign = if self.head { -1 } else { 1 };
+        (super::types::IVec3::new(p.x + sign * dx, p.y, p.z + sign * dz), Self { head: !self.head, ..self }.id())
+    }
+}
+
+#[inline]
+pub const fn is_bed(id: BlockId) -> bool {
+    id == block_id::BEDROLL || (id >= block_id::BED_FOOT && id <= block_id::BED_HEAD + 3)
+}
+
 /// Material index and form of a slab or stair state.
 #[inline]
 pub const fn shape_of(id: BlockId) -> Option<(usize, Shape)> {
@@ -239,6 +282,7 @@ pub const fn shape_of(id: BlockId) -> Option<(usize, Shape)> {
 /// Whether the half-block cell (each axis 0 or 1) of a collidable block is solid.
 #[inline]
 pub const fn half_solid(id: BlockId, hx: i32, hy: i32, hz: i32) -> bool {
+    if is_bed(id) { return hy == 0; }
     match shape_of(id) {
         None => true,
         Some((_, Shape::LowSlab)) => hy == 0,
@@ -354,7 +398,9 @@ pub mod tex_layer {
     pub const TERRACOTTA_RED_TOP: u16 = 167;
     pub const TERRACOTTA_OCHRE_TOP: u16 = 168;
     pub const TERRACOTTA_CREAM_TOP: u16 = 169;
-    pub const TEXTURE_LAYER_COUNT: u32 = 170;
+    pub const RAIL_STEEL: u16 = 170;
+    pub const RAIL_GOLD: u16 = 171;
+    pub const TEXTURE_LAYER_COUNT: u32 = 172;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -440,7 +486,7 @@ pub const fn is_flora(id: BlockId) -> bool {
 pub const fn is_shaped(id: BlockId) -> bool {
     (id >= block_id::DOOR_CLOSED && id <= block_id::PLATE_ON)
         || (id >= block_id::LIFT && id <= block_id::FENCE)
-        || shape_of(id).is_some()
+        || is_bed(id) || is_rail(id) || shape_of(id).is_some()
 }
 
 /// Shaft blocks the player climbs: ladders by hand, lifts at speed.
@@ -465,13 +511,16 @@ pub const fn is_circuit(id: BlockId) -> bool {
             | block_id::DOOR_CLOSED
             | block_id::DOOR_OPEN
             | block_id::BLAST_BARREL
-    )
+    ) || is_rail(id)
 }
 
 /// The item a block state stands for (lit, open or powered variants map to their base).
 #[inline]
 pub const fn base_state(id: BlockId) -> BlockId {
     match id {
+        id if is_bed(id) => block_id::BEDROLL,
+        id if is_booster(id) => block_id::BOOSTER_RAIL,
+        id if is_rail(id) => block_id::RAIL,
         block_id::DOOR_OPEN => block_id::DOOR_CLOSED,
         block_id::LEVER_ON => block_id::LEVER_OFF,
         block_id::WIRE_ON => block_id::WIRE_OFF,
@@ -515,6 +564,7 @@ pub const fn is_water_or_waterlogged(id: BlockId) -> bool {
 pub const fn needs_support(id: BlockId) -> bool {
     is_flora(id)
         || id == block_id::CACTUS
+        || is_rail(id)
         || matches!(
             id,
             block_id::LEVER_OFF | block_id::LEVER_ON | block_id::WIRE_OFF | block_id::WIRE_ON | block_id::PLATE_OFF | block_id::PLATE_ON | block_id::TORCH
@@ -522,6 +572,7 @@ pub const fn needs_support(id: BlockId) -> bool {
 }
 
 pub fn has_valid_ground_support(id: BlockId, below: BlockId) -> bool {
+    let id = if is_rail(id) { block_id::TORCH } else { id };
     match id {
         block_id::LEVER_OFF
         | block_id::LEVER_ON
@@ -2313,6 +2364,7 @@ impl BlockRegistry {
             id: BEDROLL, name: "bedroll", display_ko: "잠자리", display_en: "Bedroll",
             category: BlockCategory::Decorative,
             roughness: 0.94, specular: 0.10,
+            opaque: false,
             top_layer: BEDROLL_TOP, side_layer: BEDROLL_SIDE, bottom_layer: OAK_PLANKS as u16,
             swatch_rgb: [184, 72, 64],
             ..plank.clone()
@@ -2523,6 +2575,25 @@ impl BlockRegistry {
             ground(DEEPSLATE, block_id::GLACIER_ICE, "glacier_ice", "빙하 얼음", "Glacier Ice", [tex_layer::GLACIER_ICE; 3], [146, 200, 232]),
         ];
         blocks.extend(natural);
+        for name in ["bed_foot_e", "bed_foot_s", "bed_foot_w", "bed_foot_n",
+                     "bed_head_e", "bed_head_s", "bed_head_w", "bed_head_n"] {
+            blocks.push(BlockDefinition { id: blocks.len() as BlockId, name, ..blocks[BEDROLL as usize].clone() });
+        }
+        let rail = |id: BlockId, name: &'static str, ko: &'static str, en: &'static str, layer: u16, rgb: [u8; 3], light: u8| BlockDefinition {
+            id, name, display_ko: ko, display_en: en, swatch_rgb: rgb, light_level: light,
+            top_layer: layer, side_layer: layer, bottom_layer: layer, emission: 0.0,
+            ..blocks[block_id::LADDER as usize].clone()
+        };
+        let rails = (block_id::RAIL..BLOCK_COUNT as BlockId).map(|id| {
+            if !is_booster(id) {
+                rail(id, "rail", "레일", "Rail", tex_layer::RAIL_STEEL, [168, 176, 186], 0)
+            } else if id < block_id::BOOSTER_RAIL + 6 {
+                rail(id, "booster_rail", "가속 레일", "Booster Rail", tex_layer::RAIL_GOLD, [226, 172, 62], 0)
+            } else {
+                rail(id, "booster_rail_on", "켜진 가속 레일", "Booster Rail (On)", tex_layer::RAIL_GOLD, [226, 172, 62], 6)
+            }
+        }).collect::<Vec<_>>();
+        blocks.extend(rails);
         debug_assert_eq!(blocks.len(), BLOCK_COUNT);
         Self { blocks }
     }

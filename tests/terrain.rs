@@ -233,3 +233,105 @@ fn new_ground_blocks_survive_in_a_world() {
         assert_eq!(world.get_block(i as i32, 250, 0, true), id);
     }
 }
+
+#[test]
+fn walk_in_caves_cross_section_boundaries_and_reach_ore() {
+    use koa_voxel::world::block::block_id::*;
+    use koa_voxel::world::caves::Kind;
+    for preset in [TerrainPreset::Grand, TerrainPreset::Alps, TerrainPreset::Islands] {
+        let gen = natural(424242, preset);
+        let origin = IVec3::new(-40, 70, -40);
+        for cave in [gen.locate_cave(origin, Kind::Mine).unwrap(), gen.locate_large_cave(origin).unwrap(),
+            gen.locate_cave(origin, Kind::Cave).unwrap()] {
+            let kind = cave.kind;
+            let mut blocks = Blocks::new(&gen);
+            let mut reachable = vec![0_i32];
+            let mut ore = 0;
+            // Walk downhill, allowing sideways movement on each tread.
+            for f in 0..=cave.length() {
+                let mut open = Vec::new();
+                for s in -11..=11 {
+                    let p = cave.at(f, s);
+                    let id = |b: &mut Blocks, dy| b.get(p.x, p.y + dy, p.z);
+                    let floor = id(&mut blocks, -1);
+                    if matches!(floor, COAL_ORE | IRON_ORE | COPPER_ORE | GOLD_ORE) { ore += 1; }
+                    if !matches!(floor, AIR | WATER | LAVA)
+                        && matches!(id(&mut blocks, 0), AIR | SHAPED)
+                        && id(&mut blocks, 1) == AIR && id(&mut blocks, 2) == AIR
+                    {
+                        open.push(s);
+                    }
+                }
+                reachable.retain(|s| open.contains(s));
+                assert!(!reachable.is_empty(), "{preset:?} {cave:?} blocked at {f}");
+                for &s in open.iter().chain(open.iter().rev()) {
+                    if reachable.contains(&(s-1)) || reachable.contains(&(s+1)) { reachable.push(s); }
+                }
+            }
+            assert!(ore >= 3);
+            assert_eq!(gen.locate_cave(cave.mouth, kind), Some(cave));
+            if kind == Kind::Mine {
+                let at = |b: &mut Blocks, f,s,dy| {
+                    let p = cave.at(f,s);
+                    b.get(p.x,p.y+dy,p.z)
+                };
+                assert_eq!(at(&mut blocks, 4, 3, 0), PINE_LOG);
+                assert_eq!(at(&mut blocks, 4, 2, 2), AMBER_LANTERN);
+                assert!([-27,27].into_iter().any(|s| at(&mut blocks, 55,s,0) == TREASURE_CHEST));
+            }
+        }
+    }
+}
+
+#[test]
+fn subterranean_sites_are_overworld_only_and_independent_of_load_order() {
+    use koa_voxel::world::{caves::Kind, dimension::DimensionId};
+    let origin = IVec3::new(-601, 85, 134);
+    for dimension in [DimensionId::AetherIsles, DimensionId::EmberDepths] {
+        let gen = TerrainGenerator::new_with_dimension(92, TerrainPreset::Grand, dimension);
+        assert!(gen.locate_cave(origin, Kind::Mine).is_none());
+    }
+    let a = natural(92, TerrainPreset::Grand);
+    let b = natural(92, TerrainPreset::Grand);
+    let site = a.locate_large_cave(origin).unwrap();
+    let p = site.at(54,0);
+    let c = SectionCoord::from_world_block(p.x,p.y,p.z);
+    let before = b.generate_section(c);
+    assert_eq!(b.locate_large_cave(origin), Some(site));
+    assert_eq!(b.locate_cave(origin, Kind::Cave), a.locate_cave(origin, Kind::Cave));
+    assert_eq!(a.generate_section(c).blocks, before.blocks);
+    let mut blocks = Blocks::new(&b);
+    assert!((-9..=9).any(|s| (46..=62).any(|f| {
+        let q = site.at(f,s);
+        (0..=7).any(|dy| blocks.get(q.x, q.y+dy, q.z) == block_id::GLOW_CRYSTAL)
+    })));
+}
+
+#[test]
+fn natural_entrances_span_shores_slopes_and_high_ground() {
+    use koa_voxel::world::caves::Kind;
+    let mut bands = [0; 3];
+    let mut biomes = BTreeSet::new();
+    for preset in [TerrainPreset::Grand, TerrainPreset::Alps, TerrainPreset::Islands] {
+        let gen = natural(424242, preset);
+        let mut seen = BTreeSet::new();
+        let mut large = 0;
+        for x in -10..10 {
+            for z in -10..10 {
+                let Some(site) = gen.cave_cell(x * 64, z * 64) else {continue};
+                if site.kind != Kind::Cave || !seen.insert(site.mouth) {continue;}
+                let p = site.mouth;
+                if site.length() == 88 {large += 1;}
+                let col = gen.generated_column(p.x,p.z);
+                assert!(col.water_level < p.y - 1);
+                assert_eq!(gen.surface_height(p.x,p.z)+1,p.y);
+                bands[if p.y<=78 {0} else if p.y<115 {1} else {2}] += 1;
+                biomes.insert(col.biome as u8);
+            }
+        }
+        eprintln!("{preset:?}: {large} large caves, {} total, cumulative height bands {bands:?}",seen.len());
+        assert!(seen.len()>large*2 && seen.len()>=20);
+    }
+    assert!(bands.iter().all(|&n|n>=4));
+    assert!(biomes.len() >= 6);
+}

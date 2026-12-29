@@ -22,6 +22,14 @@ enum Ridge {
 }
 
 impl BoxWriter<'_> {
+    fn bed(&mut self, x: i32, z: i32) {
+        let turns = match self.rot_xz(0, -1) {
+            (1, 0) => 0, (0, 1) => 1, (-1, 0) => 2, _ => 3,
+        };
+        self.set(x, 1, z, BED_HEAD + turns);
+        self.set(x, 1, z + 1, BED_FOOT + turns);
+    }
+
     /// Stairs climbing toward local direction `(dx, dz)`.
     fn stairs(&mut self, x: i32, y: i32, z: i32, material: BlockId, (dx, dz): (i32, i32)) {
         let dir = match self.rot_xz(dx, dz) {
@@ -271,8 +279,8 @@ fn cottage(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &VillagePalette) {
         // Cloth shade over the door.
         w.fill(-1, 3, hd + 1, 1, 3, hd + 1, pal.roof_accent);
     }
-    w.set(hw - 1, 1, -hd + 1, BEDROLL);
-    w.set(hw - 1, 1, -hd + 2, CRATE);
+    w.bed(hw - 1, -hd + 1);
+    w.set(hw - 2, 1, -hd + 1, CRATE);
     w.set(hw - 1, 1, hd - 1, if b.seed & 1 == 0 { BOOKSHELF } else { WORKBENCH });
     w.set(-hw + 1, 1, hd - 1, STORAGE_BOX);
     w.torch_post(-1, hd + 1);
@@ -330,7 +338,9 @@ fn hall(w: &mut BoxWriter<'_>, b: &VillageBuilding, pal: &VillagePalette) {
         w.fill(x, 2, -hd / 2, x, wh - 1, -hd / 2, CLEAR_GLASS);
     }
     w.door(0, hd);
-    for (x, z, id) in [(-hw + 1, -hd + 1, BEDROLL), (-hw + 1, -1, BEDROLL), (hw - 1, -hd + 1, BOOKSHELF), (hw - 1, -1, STORAGE_BOX),
+    w.bed(-hw + 1, -hd + 1);
+    w.bed(-hw + 1, -1);
+    for (x, z, id) in [(hw - 1, -hd + 1, BOOKSHELF), (hw - 1, -1, STORAGE_BOX),
         (hw - 2, -hd + 1, BOOKSHELF), (-2, hd - 1, CRATE), (2, hd - 1, WORKBENCH)]
     {
         w.set(x, 1, z, id);

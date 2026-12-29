@@ -82,6 +82,8 @@ pub enum AudioCue {
     Burst,
     Horn,
     Train,
+    /// Cart wheels crossing a joint; the value grows with speed.
+    Joint(f32),
     Growl,
     Screech,
     Hiss,
@@ -306,6 +308,16 @@ fn layers(cue: AudioCue, v: f32, mut add: impl FnMut(Voice)) {
             add(Voice { attack: 0.5, ..hiss(0.0, 420.0, 1.6, 2.2, 0.34) });
             add(Voice { attack: 0.5, index: 0.8, ..tone(0.0, 190.0, 1.5, 2.0, 0.09) });
             for (i, f) in [784.0, 988.0].into_iter().enumerate() { add(bell(0.2 * i as f32, f, 0.8, 0.07)); }
+        }
+        AudioCue::Joint(speed) => {
+            // Two axles: a double knock with a short ring of steel.
+            let gap = 0.03 + 0.05 * (1.0 - speed);
+            for (at, k) in [(0.0, 1.0), (gap, 0.8)] {
+                add(hiss(at, (900.0 + 900.0 * speed) * p, 0.6, 0.05, 0.16 * k));
+                add(tone(at, 152.0 * p, 0.7, 0.07, 0.13 * k));
+                add(bell(at, 1240.0 * p, 0.9, 0.018 * k));
+            }
+            add(Voice { attack: 0.05, ..hiss(0.0, 260.0 + 380.0 * speed, 1.0, 0.24, 0.06 + 0.12 * speed) });
         }
         AudioCue::Growl => {
             add(Voice { attack: 0.07, ratio: 0.27, index: 5.0, reverb: 0.5, ..tone(0.0, 96.0 * p, 0.7, 0.75, 0.34) });

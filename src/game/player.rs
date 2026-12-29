@@ -597,7 +597,7 @@ pub fn move_player_in_world_with_sneak(
             let id = world.get_block(x, y, z, false);
             if !blocks.get(id).collidable {
                 CollisionCell::Empty
-            } else if shape_of(id).is_some() {
+            } else if shape_of(id).is_some() || crate::world::block::is_bed(id) {
                 CollisionCell::Partial(id)
             } else {
                 CollisionCell::Solid

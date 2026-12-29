@@ -31,7 +31,7 @@ use koa_voxel::render::renderer::Renderer;
 use koa_voxel::render::ui::{build_ui, configure_korean_fonts, AdventureUi, PlayHud, WorldDialog, UiCommand, UiState};
 use koa_voxel::world::adventure::{JournalState, LandmarkManifest, PhotoRecord};
 use koa_voxel::world::block::{
-    block_id, is_bucket, is_climbable, is_flora, is_fluid, is_lava, is_lava_source, is_replaceable_flora,
+    block_id, BedPart, is_bed, is_bucket, is_climbable, is_flora, is_fluid, is_lava, is_lava_source, is_replaceable_flora,
     is_water, is_water_or_waterlogged, is_water_source, needs_support, BlockRegistry, is_circuit,
 };
 use koa_voxel::game::alchemy::{Effect, Rune};
@@ -45,7 +45,7 @@ use koa_voxel::world::structures::StructureManifest;
 use koa_voxel::world::metro;
 use koa_voxel::world::terrain::{find_world_spawn, Biome, CityRule, ScenicSpawn, TerrainPreset};
 use koa_voxel::world::types::{DVec3, IVec3, SectionCoord, WORLD_COORD_LIMIT};
-use koa_voxel::world::world::{RaycastHit, RaycastMode, World};
+use koa_voxel::world::world::{BlockBatchStatus, BlockEdit, RaycastHit, RaycastMode, World};
 use koa_voxel::world::structures::locate_nearest_structure;
 use log::{LevelFilter, Metadata, Record};
 use std::fs::{self, File, OpenOptions};
@@ -103,6 +103,12 @@ fn init_logging(app_root: &std::path::Path) {
     std::panic::set_hook(Box::new(|info| {
         log::error!("PANIC: {info}");
     }));
+}
+
+/// egui-winit shows the OS pointer when it receives a visible cursor icon.
+/// Keep its cursor cache in sync with winit's mouse grab, including photo look.
+fn window_cursor(grabbed: bool, requested: egui::CursorIcon) -> egui::CursorIcon {
+    if grabbed { egui::CursorIcon::None } else { requested }
 }
 
 struct VerifyMode {
@@ -734,6 +740,9 @@ impl AppRuntime {
         if let Some(w) = &self.window {
             if want != self.input.cursor_grabbed {
                 if want {
+                    if let Some(state) = &self.egui_state {
+                        egui::DragAndDrop::clear_payload(state.egui_ctx());
+                    }
                     let ok = w
                         .set_cursor_grab(CursorGrabMode::Locked)
                         .or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined))
@@ -1553,6 +1562,141 @@ impl AppRuntime {
                 ["73_village_above.png", "74_village_above_far.png", "75_cottage.png", "76_l_hall.png", "77_blacksmith.png",
                     "78_market_hall.png", "79_farm.png", "80_barn.png", "81_belltower.png", "82_windmill.png", "83_home_inside.png"][step - 72]
             }
+            83 => {
+                use koa_voxel::game::entities::EntityKind::*;
+                if self.verify.as_ref().unwrap().teleport_start.is_none() {
+                    self.load_verify_world(WorldMode::Creative);
+                    self.gamerules.do_mob_spawning = false;
+                    self.hide_hud = true;
+                    self.clock.set_ticks(3800.0);
+                    let o = self.verify_yard(8, 10);
+                    self.pitch = -0.28;
+                    let p = IVec3::new(o.x + 2, o.y, o.z + 1);
+                    self.commit_player_edit(p, block_id::BED_FOOT);
+                    self.verify.as_mut().unwrap().teleport_start = Some(Instant::now());
+                    return None;
+                }
+                if wait_for_teleport(&mut self.verify, &self.streamer) { return None; }
+                self.entities.clear();
+                let feet = self.feet();
+                for (kind, x, y, z, yaw) in [
+                    (WoodlandDeer, 4.4, 0.0, -2.6, 2.2), (MeadowSheep, 3.5, 0.0, -1.35, 2.55),
+                    (ForestFox, 2.6, 0.0, -0.32, 2.4), (SkySongbird, 3.3, 1.58, -0.43, 2.56),
+                    (Villager, 4.1, 0.0, 2.22, 3.55), (MeadowHen, 2.95, 0.0, 2.02, 3.66),
+                ] {
+                    self.entities.summon(kind, DVec3::new(feet.x + x, feet.y.round() + y, feet.z + z));
+                    let e = self.entities.entities.last_mut().unwrap();
+                    e.yaw = yaw;
+                    e.moving = false;
+                    e.tamed = kind == ForestFox;
+                    e.variant = 0;
+                }
+                "84_meadow_friends.png"
+            }
+            84..=89 => {
+                use koa_voxel::world::caves::Kind;
+                if self.verify.as_ref().unwrap().teleport_start.is_none() {
+                    self.load_verify_world(WorldMode::Creative);
+                    self.gamerules.do_mob_spawning = false;
+                    self.hide_hud = true;
+                    self.clock.set_ticks(5200.0);
+                    self.movement.mode = MovementMode::Flying;
+                    let kind = if matches!(step, 85 | 87) { Kind::Mine } else { Kind::Cave };
+                    let gen = self.world.generator();
+                    let site = match step {
+                        86 => gen.locate_large_cave(IVec3::default()),
+                        88 | 89 => (-10..10).flat_map(|z| (-10..10).map(move |x| (x,z)))
+                            .filter_map(|(x,z)| gen.cave_cell(x*64,z*64))
+                            .find(|c| c.kind == Kind::Cave && c.length() < 88 &&
+                                if step == 88 { c.mouth.y >= 115 } else { c.mouth.y <= 72 }),
+                        _ => gen.locate_cave(IVec3::default(), kind),
+                    }.expect("verification cave");
+                    let point = |f,s,h| {
+                        let p = site.at(f,s);
+                        DVec3::new(p.x as f64 + 0.5, p.y as f64 + h, p.z as f64 + 0.5)
+                    };
+                    let (eye, target) = match step {
+                        84 => (point(0,0,2.6), point(10,0,2.1)),
+                        87 => (point(3,0,1.65), point(6,0,1.5)),
+                        88 | 89 => (point(-4,1,4.2),point(7,0,2.8)),
+                        85 => (point(5,2,2.12), point(7,0,1.6)),
+                        _ => (point(45,0,2.0), point(56,0,4.0)),
+                    };
+                    self.aim_from(eye,target);
+                    if step == 87 {
+                        use koa_voxel::game::minecart::Controls;
+                        for k in -52..=0 {
+                            let (p,_) = site.rail_bed(false,k);
+                            for dy in [0,3] { self.world.get_block(p.x,p.y+dy,p.z,true); }
+                        }
+                        assert!(self.update_cart(true,false,true));
+                        let ride = self.play.cart.as_mut().expect("board minecart");
+                        for _ in 0..240 {
+                            ride.advance(&self.world, Controls { thrust:1, ..Controls::default() }, 0.025);
+                            if ride.cart.offset >= -7.0 { break; }
+                        }
+                        assert!(ride.cart.offset >= -7.0);
+                        ride.speed = 0.0;
+                        self.hold_seat();
+                        self.hide_hud = false;
+                    }
+                    self.verify.as_mut().unwrap().teleport_start = Some(Instant::now());
+                    return None;
+                }
+                if wait_for_teleport(&mut self.verify, &self.streamer) { return None; }
+                ["85_cave_mouth.png", "86_mine.png", "87_crystal_hall.png", "88_minecart.png",
+                 "89_high_cave.png", "90_low_cave.png"][step-84]
+            }
+            90..=97 => {
+                // A hand-laid railway: the whole loop, the ride up its hill, the rider and the items.
+                if step == 90 && self.verify.as_ref().unwrap().teleport_start.is_none() {
+                    self.load_verify_world(WorldMode::Creative);
+                    self.gamerules.do_mob_spawning = false;
+                    self.clock.set_ticks(2600.0);
+                    self.verify.as_mut().unwrap().teleport_start = Some(Instant::now());
+                    return None;
+                }
+                if step == 90 && wait_for_teleport(&mut self.verify, &self.streamer) { return None; }
+                if sub_frame == 0 || step == 97 {
+                    self.view_railway(step - 90);
+                }
+                ["91_railway.png", "92_cart_ride.png", "93_cart_rider.png", "94_rail_close.png", "95_rail_items.png",
+                 "96_junction_turn.png", "97_treasure_window.png", "98_open_chest.png"][step - 90]
+            }
+            98 => {
+                // A mine car half way round the junction, seen from the hall.
+                if self.verify.as_ref().unwrap().teleport_start.is_none() {
+                    use koa_voxel::game::minecart::{Controls, ParkedCart, Ride};
+                    self.load_verify_world(WorldMode::Creative);
+                    self.gamerules.do_mob_spawning = false;
+                    self.hide_hud = true;
+                    self.movement.mode = MovementMode::Flying;
+                    let site = self.world.generator().locate_cave(IVec3::default(), koa_voxel::world::caves::Kind::Mine).expect("verification mine");
+                    for k in -52..=6 {
+                        for cross in [false, true] {
+                            let (p, _) = site.rail_bed(cross, k.max(if cross { -6 } else { -52 }));
+                            for dy in [0, 3] { self.world.get_block(p.x, p.y + dy, p.z, true); }
+                        }
+                    }
+                    let mut ride = Ride::board(site, ParkedCart::at_mine(site, &[]));
+                    for _ in 0..600 {
+                        ride.advance(&self.world, Controls { thrust: 1, steer: 1, ..Controls::default() }, 0.02);
+                        if ride.cart.offset > -0.5 || ride.cart.cross { break; }
+                    }
+                    log::info!("verify: mine car at {:.2}, crossed {}, stopped {}", ride.cart.offset, ride.cart.cross, ride.stopped);
+                    assert!(ride.cart.offset.abs() < 1.0);
+                    self.camera = CameraView::ThirdPersonBack;
+                    self.yaw = site.yaw() + 0.35;
+                    self.pitch = -0.6;
+                    ride.speed = 0.0;
+                    self.play.cart = Some(ride);
+                    self.hold_seat();
+                    self.verify.as_mut().unwrap().teleport_start = Some(Instant::now());
+                    return None;
+                }
+                if wait_for_teleport(&mut self.verify, &self.streamer) { return None; }
+                "99_mine_turn.png"
+            }
             _ => {
                 self.verify.as_mut().unwrap().done = true;
                 return None;
@@ -1769,6 +1913,147 @@ impl AppRuntime {
         self.player_pos = DVec3::new(feet.x as f64 + 0.5, feet.y as f64 + eye + 0.02, feet.z as f64 + 0.5);
     }
 
+    /// Lays a railway with the same calls a player's clicks make, then looks at it (verification only).
+    fn view_railway(&mut self, scene: usize) {
+        use koa_voxel::game::carts;
+        use koa_voxel::world::rail::{is_rail, Rail};
+        use koa_voxel::world::world::RaycastHit;
+        let eye = DVec3::new(0.0, self.collision_cfg.eye_height, 0.0);
+        self.camera = CameraView::FirstPerson;
+        self.hide_hud = scene != 1;
+        if scene == 0 {
+            self.active_meta.mode = WorldMode::Creative;
+            self.movement.mode = MovementMode::Flying;
+            let base = IVec3::new(self.player_pos.x.floor() as i32, (self.player_pos.y - eye.y).floor() as i32 + 2, self.player_pos.z.floor() as i32);
+            self.gallery_storage = base;
+            let at = |x: i32, y: i32, z: i32| IVec3::new(base.x + x, base.y + y, base.z + z);
+            // The far side climbs three blocks and comes down again.
+            let hill = |x: i32, z: i32| if z == 8 { (3 - (x.abs() - 1).max(0)).max(0) } else { 0 };
+            for x in -11..=11 {
+                for z in -4..=12 {
+                    for y in -3..12 {
+                        let id = if y == -1 { block_id::GRASS } else if y < -1 { block_id::DIRT } else if y < hill(x, z) { block_id::COBBLESTONE } else { block_id::AIR };
+                        self.world.set_block(base.x + x, base.y + y, base.z + z, id);
+                    }
+                }
+            }
+            let mut track: Vec<(i32, i32, u8)> = (-7..=7).map(|x| (x, 0, 0)).collect();
+            track.extend((1..=8).map(|z| (7, z, 1)));
+            track.extend((-7..=6).rev().map(|x| (x, 8, 2)));
+            track.extend((1..=7).rev().map(|z| (-7, z, 3)));
+            // A siding that meets the near side in a junction.
+            track.extend((1..=5).rev().map(|z| (3, z, 3)));
+            for (x, z, ahead) in track {
+                self.yaw = f64::from(ahead) * std::f64::consts::FRAC_PI_2;
+                let p = at(x, hill(x, z), z);
+                let below = IVec3::new(p.x, p.y - 1, p.z);
+                let hit = RaycastHit { block_pos: below, previous_pos: p, block: self.world.get_block(below.x, below.y, below.z, false), distance: 3.0 };
+                let held = if z == 0 && (-4..=-1).contains(&x) { block_id::BOOSTER_RAIL } else { block_id::RAIL };
+                self.place_rail(&hit, held);
+                assert!(is_rail(self.world.get_block(p.x, p.y, p.z, false)), "rail at {x} {z}");
+            }
+            let lever = at(-3, 0, -1);
+            self.world.set_block(lever.x, lever.y, lever.z, block_id::LEVER_ON);
+            self.run_circuit(lever);
+            let coords: rustc_hash::FxHashSet<SectionCoord> = (-12..=12).flat_map(|x| (-5..=13).flat_map(move |z| (-3..12).map(move |y| (x, y, z))))
+                .map(|(x, y, z)| SectionCoord::from_world_block(base.x + x, base.y + y, base.z + z)).collect();
+            if let Some(r) = &mut self.renderer {
+                for c in coords {
+                    r.upload_chunk_mesh(WorldStreamer::build_sync(&self.world, &self.blocks, c), self.sky_seconds as f32, true);
+                }
+            }
+            self.homestead.carts.clear();
+            for (x, z) in [(-6, 0), (7, 4), (3, 4)] {
+                let p = at(x, 0, z);
+                self.yaw = 0.0;
+                self.place_cart(&RaycastHit { block_pos: p, previous_pos: p, block: self.world.get_block(p.x, p.y, p.z, false), distance: 3.0 });
+            }
+            assert_eq!(self.homestead.carts.len(), 3);
+            self.aim_from(DVec3::new(f64::from(base.x) - 6.0, f64::from(base.y) + 7.5, f64::from(base.z) - 8.0),
+                DVec3::new(f64::from(base.x) + 0.8, f64::from(base.y), f64::from(base.z) + 4.0));
+            return;
+        }
+        let base = self.gallery_storage;
+        let spot = |x: f64, y: f64, z: f64| DVec3::new(f64::from(base.x) + x, f64::from(base.y) + y, f64::from(base.z) + z);
+        if scene == 5 {
+            // The cart leaves the boosters and is steered into the siding.
+            self.screen = ScreenState::Playing;
+            self.homestead.carts.truncate(1);
+            let cart = &mut self.homestead.carts[0];
+            let start = spot(1.5, 0.125, 0.5);
+            (cart.pos, cart.vel, cart.yaw) = ([start.x, start.y, start.z], [3.0, 0.0, 0.0], 0.0);
+            let id = cart.id;
+            let drive = carts::Drive { steer: 1, right: DVec3::new(0.0, 0.0, 1.0), ..Default::default() };
+            for _ in 0..200 {
+                carts::update(&mut self.homestead.carts, &self.world, &self.blocks, self.dimension, self.player_pos, Some((id, drive)), 0.01);
+                let c = &self.homestead.carts[0];
+                if c.position().z > spot(0.0, 0.0, 2.1).z { break; }
+            }
+            let c = &mut self.homestead.carts[0];
+            log::info!("verify: junction cart at {:?} heading {:.2}", c.pos, c.yaw);
+            c.vel = [0.0; 3];
+            self.aim_from(spot(1.9, 3.4, -1.9), spot(3.4, 0.0, 1.0));
+            return;
+        }
+        if scene >= 6 {
+            let p = IVec3::new(base.x - 1, base.y, base.z + 4);
+            if scene == 6 {
+                self.commit_player_edit(p, block_id::TREASURE_CHEST);
+                self.aim_from(spot(-0.5, 2.0, 1.4), spot(-0.5, 0.6, 4.5));
+                for (id, n) in [(block_id::OAK_PLANKS, 64), (item::COAL, 12), (item::ARROW, 20), (item::IRON_INGOT, 7), (block_id::RAIL, 48)] {
+                    self.hotbar.add(ItemStack::new(id, n));
+                }
+                self.hide_hud = false;
+                self.find_treasure(p);
+                self.open_storage(p);
+            } else {
+                self.screen = ScreenState::Playing;
+                self.aim_from(spot(0.6, 2.3, 2.2), spot(-0.5, 1.0, 4.5));
+                self.play.lid.2 = 1.0;
+            }
+            return;
+        }
+        if scene == 4 {
+            self.hide_hud = false;
+            self.ui_state.inv_search = "레일".into();
+            self.screen = ScreenState::Inventory;
+            return;
+        }
+        if scene == 3 {
+            self.play.seat = None;
+            self.aim_from(spot(-5.4, 1.9, -2.6), spot(-2.0, 0.0, 0.8));
+            return;
+        }
+        if scene == 1 {
+            for (slot, id) in [block_id::RAIL, item::CURVED_RAIL, block_id::BOOSTER_RAIL, item::MINE_CART, block_id::LEVER_OFF].into_iter().enumerate() {
+                self.hotbar.slots[slot] = id;
+            }
+            self.hotbar.select(1);
+            self.homestead.carts.truncate(1);
+            let id = self.homestead.carts[0].id;
+            self.board_cart(id);
+        }
+        // Ride from the boosters to a chosen place, exactly as the frame loop would.
+        let id = self.homestead.carts[0].id;
+        self.homestead.carts[0].vel = [4.0, 0.0, 0.0];
+        for _ in 0..1500 {
+            self.drive_cart(1.0 / 60.0, false);
+            let p = self.homestead.carts[0].position();
+            let there = if scene == 1 { p.z > spot(0.0, 0.0, 8.0).z && p.x < spot(5.2, 0.0, 0.0).x } else { p.z < spot(0.0, 0.0, 5.0).z && p.x < spot(-6.0, 0.0, 0.0).x };
+            if there { break; }
+        }
+        let cart = carts::find(&self.homestead.carts, id).expect("cart").clone();
+        let under = IVec3::new(cart.pos[0].floor() as i32, (cart.pos[1] + 0.02).floor() as i32, cart.pos[2].floor() as i32);
+        log::info!("verify: cart {:?} at {:.1} m/s on {:?}", cart.pos, cart.speed(), Rail::from_id(self.world.get_block(under.x, under.y, under.z, false)));
+        assert!(cart.on_rail && self.in_cart());
+        self.homestead.carts[0].vel = [0.0; 3];
+        self.hold_seat();
+        self.pitch = -0.12;
+        if scene == 2 {
+            self.camera = CameraView::ThirdPersonFront;
+        }
+    }
+
     /// Replaces the verification world with a fresh one of `mode`; nothing is saved.
     fn load_verify_world(&mut self, mode: WorldMode) {
         self.open_world(WorldMeta {
@@ -1911,10 +2196,16 @@ impl AppRuntime {
         let right = basis.right;
         let origin = self.player_pos + basis.forward * 3.0;
         let mut changed = rustc_hash::FxHashSet::default();
-        for (offset, id) in [(-2.4, block_id::WORKBENCH), (-0.8, block_id::KILN), (0.8, block_id::BEDROLL), (2.4, block_id::WOOL), (4.0, block_id::TREASURE_CHEST)] {
+        for (offset, id) in [(-2.4, block_id::WORKBENCH), (-0.8, block_id::KILN), (0.8, block_id::BED_FOOT), (2.4, block_id::WOOL), (4.0, block_id::TREASURE_CHEST)] {
             let x = (origin.x + right.x * offset).floor() as i32;
             let z = (origin.z + right.z * offset).floor() as i32;
             let y = ground_at(&self.world, &self.blocks, x, z);
+            if id == block_id::BED_FOOT {
+                for (dy, part) in [(-1, block_id::OAK_PLANKS), (0, block_id::BED_HEAD), (1, block_id::AIR), (2, block_id::AIR)] {
+                    self.world.set_block(x + 1, y + dy, z, part);
+                    changed.extend(SectionCoord::mesh_dependents(IVec3::new(x + 1, y + dy, z)));
+                }
+            }
             for dy in 0..3 {
                 let block = if dy == 0 { id } else { block_id::AIR };
                 if self.world.set_block(x, y + dy, z, block).is_some() {
@@ -2004,7 +2295,11 @@ impl AppRuntime {
             self.sync_cursor_grab();
         }
         if self.input.pressed_keys.contains(&KeyCode::Escape) {
-            if self.ui_state.rebinding_action.is_some() {
+            if matches!(self.screen, ScreenState::Inventory | ScreenState::Storage)
+                && self.egui_state.as_ref().is_some_and(|state| egui::DragAndDrop::has_any_payload(state.egui_ctx()))
+            {
+                // egui cancels the drag on Escape. Keep the bag open.
+            } else if self.ui_state.rebinding_action.is_some() {
                 self.ui_state.rebinding_action = None;
             } else if self.ui_state.world_dialog.take().is_some() {
                 // Esc only closes the question about a world.
@@ -2058,7 +2353,8 @@ impl AppRuntime {
             } else if self.input.action_pressed(&self.controls, Action::TogglePhotoMode) {
                 self.enter_photo_mode();
             }
-        } else if self.screen == ScreenState::Inventory
+        } else if matches!(self.screen, ScreenState::Inventory | ScreenState::Storage)
+            && !self.egui_state.as_ref().is_some_and(|state| state.egui_ctx().wants_keyboard_input())
             && self.input.action_pressed(&self.controls, Action::ToggleInventory)
         {
             self.screen = ScreenState::Playing;
@@ -2178,18 +2474,20 @@ impl AppRuntime {
             }
 
             // Authentic Minecraft Movement: Space double-tap toggles Flying <-> Walking, Shift sneaks/descends, Wx2/Ctrl sprints
-            let fwd_held = playing_input && self.input.action_held(&self.controls, Action::MoveForward);
-            let fwd_pressed = playing_input && self.input.action_pressed(&self.controls, Action::MoveForward);
+            self.drive_cart(dt, playing_input);
+            let on_foot = playing_input && !self.in_cart();
+            let fwd_held = on_foot && self.input.action_held(&self.controls, Action::MoveForward);
+            let fwd_pressed = on_foot && self.input.action_pressed(&self.controls, Action::MoveForward);
             self.movement.update_forward_tap(dt, fwd_held, fwd_pressed);
 
-            let up_held = playing_input && self.input.action_held(&self.controls, Action::MoveUp);
-            let up_pressed = playing_input && self.input.action_pressed(&self.controls, Action::MoveUp);
+            let up_held = on_foot && self.input.action_held(&self.controls, Action::MoveUp);
+            let up_pressed = on_foot && self.input.action_pressed(&self.controls, Action::MoveUp);
             if survival {
                 self.movement.mode = MovementMode::Walking;
             } else {
                 self.movement.update_space_tap(dt, up_held, up_pressed);
             }
-            let down_held = playing_input && self.input.action_held(&self.controls, Action::MoveDown);
+            let down_held = on_foot && self.input.action_held(&self.controls, Action::MoveDown);
 
             let px_cur = self.player_pos.x.floor() as i32;
             let pz_cur = self.player_pos.z.floor() as i32;
@@ -2201,13 +2499,13 @@ impl AppRuntime {
             let in_lava = is_lava(feet_b) || is_lava(eye_b);
             player_in_fluid_ui = in_water || in_lava;
 
-            let sprint_held = playing_input && self.input.action_held(&self.controls, Action::Sprint);
+            let sprint_held = on_foot && self.input.action_held(&self.controls, Action::Sprint);
             let wants_sprint = sprint_held || self.movement.fast_forward;
             if !wants_sprint || self.stamina >= 22.0 { self.sprint_exhausted = false; }
             let is_fast = wants_sprint && (!survival
                 || (!self.sprint_exhausted && self.stamina > 1.0 && self.homestead.hunger > 6.0));
             let held_item = self.hotbar.selected_item();
-            let guarding = playing_input && items::is_sword(held_item) && self.input.right_held
+            let guarding = on_foot && items::is_sword(held_item) && self.input.right_held
                 && (!survival || self.stamina >= 10.0);
             self.movement.sneaking = self.movement.mode == MovementMode::Walking && down_held && !in_water && !in_lava;
             let target_crouch = if self.movement.sneaking { -0.35 } else { 0.0 };
@@ -2248,13 +2546,13 @@ impl AppRuntime {
             if fwd_held {
                 wish = wish + basis.forward;
             }
-            if playing_input && self.input.action_held(&self.controls, Action::MoveBackward) {
+            if on_foot && self.input.action_held(&self.controls, Action::MoveBackward) {
                 wish = wish - basis.forward;
             }
-            if playing_input && self.input.action_held(&self.controls, Action::MoveRight) {
+            if on_foot && self.input.action_held(&self.controls, Action::MoveRight) {
                 wish = wish + basis.right;
             }
-            if playing_input && self.input.action_held(&self.controls, Action::MoveLeft) {
+            if on_foot && self.input.action_held(&self.controls, Action::MoveLeft) {
                 wish = wish - basis.right;
             }
             if wish.length() > 1e-6 {
@@ -2499,19 +2797,22 @@ impl AppRuntime {
                 None
             };
             let entity_hit = if playing_input {
-                self.entities.raycast_entity(eye_ray_pos, view_basis.forward, 5.0)
+                self.entities.raycast_entity(eye_ray_pos, view_basis.forward, 8.0)
             } else {
                 None
             };
-            let entity_is_target = entity_hit
-                .is_some_and(|eh| hit_opt.is_none_or(|bh| eh.distance < bh.distance));
+            // Block reach is longer than melee reach. A creature in between still
+            // shields the block even if the player is just too far away to attack.
+            let entity_in_front = entity_hit.is_some_and(|eh| hit_opt.is_none_or(|bh| eh.distance < bh.distance));
+            let entity_is_target = entity_in_front && entity_hit.is_some_and(|eh| eh.distance <= 5.0);
             let interact = playing_input && self.input.cursor_grabbed
                 && self.input.action_pressed(&self.controls, Action::Interact);
             let use_right = playing_input && self.input.cursor_grabbed && self.input.right_pressed;
             self.play.aim = hit_opt.map(|h| h.previous_pos);
-            let mut handled = self.update_ride(interact)
+            let cart_used = self.update_cart(interact, use_right, playing_input);
+            let mut handled = cart_used || self.update_ride(interact)
                 || self.update_gate(hit_opt, entity_is_target, playing_input, dt as f32);
-            if sel == item::BUILD_ROD && mode.creative() && playing_input && self.input.cursor_grabbed {
+            if !cart_used && sel == item::BUILD_ROD && mode.creative() && playing_input && self.input.cursor_grabbed {
                 if self.input.left_pressed || self.input.right_pressed {
                     let left = self.input.left_pressed;
                     self.use_build_rod(hit_opt, left);
@@ -2525,7 +2826,7 @@ impl AppRuntime {
                 }
             }
             // Bow: hold the use button to draw, release to loose an arrow.
-            if sel == item::BOW && playing_input && self.input.cursor_grabbed {
+            if !cart_used && sel == item::BOW && playing_input && self.input.cursor_grabbed {
                 let has_arrow = mode.creative() || self.hotbar.count(item::ARROW) > 0;
                 if self.input.right_held && has_arrow && self.hotbar.can_use(mode, item::BOW) {
                     self.bow_charge += dt as f32;
@@ -2564,7 +2865,9 @@ impl AppRuntime {
                 self.place_repeat_timer = 0.35;
             }
 
-            if entity_is_target {
+            if cart_used {
+                targeted_block = None;
+            } else if entity_is_target {
                 let eh = entity_hit.unwrap();
                 targeted_block = None;
                 target_entity_hud_owned = Some((self.entity_label(eh.id, eh.kind), eh.hp, eh.max_hp));
@@ -2593,7 +2896,7 @@ impl AppRuntime {
                     Some(block_id::DUSK_CORE) => {
                         self.interact_prompt = Some("어스름 핵 · 부수면 더는 무리를 부르지 못해".into());
                     }
-                    Some(block_id::BEDROLL) if !self.movement.sneaking => {
+                    Some(id) if is_bed(id) && !self.movement.sneaking => {
                         self.interact_prompt = Some("우클릭 · 잠자기 / 다시 일어날 곳으로 정하기".into());
                     }
                     Some(block_id::WORKBENCH | block_id::KILN) if survival && !self.movement.sneaking => {
@@ -2613,6 +2916,7 @@ impl AppRuntime {
             } else {
                 self.place_repeat_timer = 0.0;
             }
+            let may_mine = self.input.may_mine(entity_in_front || self.play.aimed_cart.is_some());
             let do_break = playing_input
                 && (self.input.left_pressed
                     || (self.input.left_held && self.break_repeat_timer <= 0.0));
@@ -2655,14 +2959,15 @@ impl AppRuntime {
                         }
                     }
                 } else if let Some(hit) = hit_opt {
-                    if self.input.middle_pressed && (mode.creative() || self.hotbar.count(hit.block) > 0) {
-                        self.hotbar.pick(hit.block);
+                    let picked = koa_voxel::world::block::base_state(hit.block);
+                    if self.input.middle_pressed && (mode.creative() || self.hotbar.count(picked) > 0) {
+                        self.hotbar.pick(picked);
                         self.audio.play_ui_click();
-                    } else if do_break && hit.block != block_id::BEDROCK && !is_fluid(hit.block) && !is_gate_block(hit.block) {
+                    } else if do_break && may_mine && hit.block != block_id::BEDROCK && !is_fluid(hit.block) && !is_gate_block(hit.block) {
                         self.mine_block(hit, sel, dt as f32);
                     } else {
                         self.mining = None;
-                        let interactive = (matches!(hit.block, block_id::BEDROLL | block_id::WORKBENCH | block_id::KILN
+                        let interactive = (is_bed(hit.block) || matches!(hit.block, block_id::WORKBENCH | block_id::KILN
                             | block_id::TREASURE_CHEST | block_id::BLAST_BARREL | block_id::STORAGE_BOX
                             | block_id::DOOR_CLOSED | block_id::DOOR_OPEN | block_id::LEVER_OFF | block_id::LEVER_ON
                             | block_id::HERB_CAULDRON | block_id::INSCRIPTION_TABLE | block_id::DUSK_ALTAR)
@@ -2909,6 +3214,7 @@ impl AppRuntime {
                         mayor_hud: self.active_meta.mode.city().then(|| self.homestead.cities.first()).flatten(),
                         hour: absolute_hour(self.dawn, self.clock.ticks()),
                         storage: storage_view.map(|i| &self.homestead.storage[i]),
+                        treasure: self.storage_open.is_some_and(|p| self.world.get_block(p.x, p.y, p.z, false) == block_id::TREASURE_CHEST),
                         shelves: shelves_view,
                         air: self.air,
                         play: PlayHud {
@@ -2954,7 +3260,9 @@ impl AppRuntime {
                     self.last_pressed_key,
                 );
             });
-            egui_state.handle_platform_output(window, full_output.platform_output);
+            let mut platform = full_output.platform_output;
+            platform.cursor_icon = window_cursor(self.input.cursor_grabbed, platform.cursor_icon);
+            egui_state.handle_platform_output(window, platform);
             let prims = ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
             Some((full_output.textures_delta, prims, full_output.pixels_per_point))
         } else {
@@ -2963,7 +3271,7 @@ impl AppRuntime {
 
         // Render frame
         self.entities
-            .build_mesh(&mut self.entity_verts, &mut self.entity_indices);
+            .build_mesh_for_view(Some(active_pos), &mut self.entity_verts, &mut self.entity_indices);
         for drop in self.dropped_items.nearby(self.dimension, active_pos) {
             emit_drop(drop, &self.blocks, &mut self.entity_verts, &mut self.entity_indices);
         }
@@ -3176,6 +3484,7 @@ impl AppRuntime {
                 self.ui_state.show_toast("조작 키가 기본값으로 초기화되었습니다");
             }
             UiCommand::SubmitChat(line) => {
+                let before = self.player_pos;
                 let outcome = {
                     let mut ctx = CommandContext {
                         player_pos: &mut self.player_pos,
@@ -3197,6 +3506,11 @@ impl AppRuntime {
                     };
                     execute_chat_input(&mut self.ui_state.chat, &line, &mut ctx)
                 };
+                if self.player_pos != before {
+                    self.play.cart = None;
+                    self.play.seat = None;
+                    self.play.ride = None;
+                }
                 for p in outcome.notify_positions {
                     self.fluids.notify_neighbors(p, &self.world);
                 }
@@ -3234,6 +3548,30 @@ impl AppRuntime {
             | UiCommand::CityRunForMayor => self.handle_city_command(ui_cmd),
             UiCommand::StorageTake(id, count) => self.storage_transfer(id, count, false),
             UiCommand::StorageStore(id, count) => self.storage_transfer(id, count, true),
+            UiCommand::StorageTakeTo(id, slot) => {
+                self.storage_transfer(id, items::STACK_LIMIT, false);
+                if self.hotbar.count(id) > 0 && slot < self.hotbar.slots.len() {
+                    // Already on the hotbar: the two slots trade places.
+                    match self.hotbar.slots.iter().position(|&i| i == id) {
+                        Some(old) => self.hotbar.slots.swap(old, slot),
+                        None => self.hotbar.slots[slot] = id,
+                    }
+                }
+            }
+            UiCommand::StorageTakeAll => {
+                let Some(bi) = self.open_storage_index() else { return };
+                let moved = self.homestead.storage[bi].take_all(&mut self.hotbar);
+                if !self.homestead.storage[bi].items.is_empty() {
+                    self.ui_state.show_toast("가방이 가득 찬 종류는 상자에 남겨 뒀어.");
+                }
+                if moved > 0 { self.audio.play(AudioCue::Pickup); }
+            }
+            UiCommand::StorageStoreMatching => {
+                let Some(bi) = self.open_storage_index() else { return };
+                if self.homestead.storage[bi].store_matching(&mut self.hotbar) > 0 {
+                    self.audio.play(AudioCue::Pickup);
+                }
+            }
             UiCommand::Inscribe(rune) => self.inscribe(rune),
             UiCommand::Patronage => {
                 if let Some(v) = self.trader_village() {
@@ -3695,7 +4033,7 @@ impl AppRuntime {
             let mut put = |x: i32, y: i32, z: i32, id: koa_voxel::world::types::BlockId| {
                 let wp = IVec3::new(o.x + x, o.y + y, o.z + z);
                 let current = world.get_block(wp.x, wp.y, wp.z, false);
-                if matches!(current, block_id::STORAGE_BOX | block_id::TREASURE_CHEST | block_id::BEDROLL) { return; }
+                if is_bed(current) || matches!(current, block_id::STORAGE_BOX | block_id::TREASURE_CHEST) { return; }
                 if current != id && world.set_block(wp.x, wp.y, wp.z, id).is_some() {
                     changed.extend(SectionCoord::mesh_dependents(wp));
                 }
@@ -4012,37 +4350,20 @@ impl AppRuntime {
         }
     }
 
-    fn open_treasure(&mut self, p: IVec3) {
+    /// Fills a treasure chest the first time someone opens or breaks it. Its contents are kept
+    /// like a storage box's from then on, so an emptied chest stays empty.
+    fn find_treasure(&mut self, p: IVec3) {
+        if self.homestead.storage_at(self.dimension, [p.x, p.y, p.z]).is_some() { return; }
         let garden = koa_voxel::world::structures::garden_in_cell(
             self.world.generator(), self.world.structures().map(|m| m.as_ref()), p,
         ).is_some_and(|site| site.local_position(2, 6, -2) == p);
-        let mut loot = treasure_loot(self.active_meta.seed, [p.x, p.y, p.z], self.dimension);
+        let mut items = treasure_loot(self.active_meta.seed, [p.x, p.y, p.z], self.dimension);
         if garden {
-            loot.push(ItemStack::new(block_id::SUN_TILE, 9));
+            items.push(ItemStack::new(block_id::SUN_TILE, 9));
         }
         let pos = Self::block_center(p) + DVec3::new(0.0, 0.6, 0.0);
-        if !self.can_give_resources(pos, &loot) {
-            self.ui_state.show_toast("근처에 떨어진 아이템을 먼저 주워 줘.");
-            return;
-        }
-        if !self.commit_player_edit(p, block_id::CRATE) {
-            return;
-        }
-        for (index, &stack) in loot.iter().enumerate() {
-            if self.active_meta.mode.creative() {
-                self.hotbar.collect(stack);
-            } else {
-                let angle = index as f64 * 1.7;
-                self.dropped_items.spawn(self.dimension, pos, stack, DVec3::new(angle.cos() * 1.4, 2.6, angle.sin() * 1.4), 0.30);
-            }
-        }
-        let names: Vec<String> = loot.iter()
-            .filter_map(|s| items::definition(s.item, &self.blocks).map(|d| format!("{} ×{}", d.label, s.count)))
-            .collect();
-        self.ui_state.show_toast(format!("🗝 보물 상자: {}", names.join(", ")));
+        self.homestead.storage.push(koa_voxel::game::alchemy::StorageBox { dimension: self.dimension, pos: [p.x, p.y, p.z], items });
         self.journal.treasures_opened = self.journal.treasures_opened.saturating_add(1);
-        self.hand_swing = 0.24;
-        self.audio.play(AudioCue::Chest);
         self.play.effects.sparks(pos, [1.0, 0.84, 0.36], 40, 4.5);
         self.unlock(Challenge::TreasureHunter);
         if garden {
@@ -4075,7 +4396,7 @@ impl AppRuntime {
         );
         let block = hit.block;
         let mode = self.active_meta.mode;
-        if items::placeable_block(block).is_none() || is_fluid(block) || is_gate_block(block)
+        if is_bed(block) || items::placeable_block(block).is_none() || is_fluid(block) || is_gate_block(block)
             || matches!(block, block_id::BEDROCK | block_id::TREASURE_CHEST)
         {
             self.ui_state.show_toast("이 블록은 지팡이로 늘릴 수 없어.");
@@ -4158,6 +4479,14 @@ impl AppRuntime {
                     if b == block_id::STORAGE_BOX {
                         // Never lose what was stored: the box survives when its contents cannot spill.
                         if !self.spill_storage(p) { continue; }
+                    }
+                    if let Some(partner) = self.world.bed_partner_removal(p, b) {
+                        let q = partner.position;
+                        if self.world.set_block(q.x, q.y, q.z, block_id::AIR).is_some() {
+                            changed.extend(SectionCoord::mesh_dependents(q));
+                            removed.push(q);
+                            self.fluids.notify_neighbors(q, &self.world);
+                        }
                     }
                     if let Some(coord) = self.world.set_block(p.x, p.y, p.z, block_id::AIR) {
                         changed.extend(SectionCoord::mesh_dependents(p));
@@ -4362,7 +4691,7 @@ impl AppRuntime {
                 let origin = IVec3::new(self.player_pos.x.floor() as i32, self.player_pos.y.floor() as i32,
                     self.player_pos.z.floor() as i32);
                 let queries: &[&str] = match self.dimension {
-                    DimensionId::Overworld => &["keep", "pyramid", "watchtower", "vault", "garden"],
+                    DimensionId::Overworld => &["keep", "pyramid", "watchtower", "vault", "garden", "mine", "cave"],
                     DimensionId::EmberDepths => &["citadel"],
                     DimensionId::AetherIsles => &["pavilion"],
                 };
@@ -4450,7 +4779,8 @@ impl AppRuntime {
             walk_amount: self.movement.bob_amount as f32,
             swing: if self.hand_swing > 0.0 { 1.0 - self.hand_swing / 0.28 } else { 0.0 },
             sneaking: self.movement.sneaking,
-            held: held_color,
+            seated: self.in_cart(),
+            held: held_color.filter(|_| !self.in_cart()),
             held_is_block: items::placeable_block(held).is_some(),
             armor: [EquipSlot::Head, EquipSlot::Chest, EquipSlot::Legs, EquipSlot::Feet].map(|s| {
                 items::definition(self.hotbar.worn(s), &self.blocks).filter(|d| d.id != items::EMPTY)
@@ -4545,9 +4875,10 @@ impl AppRuntime {
             self.ui_state.show_toast("근처에 떨어진 아이템을 먼저 주워 줘.");
             return;
         }
-        if hit.block == block_id::STORAGE_BOX {
+        if matches!(hit.block, block_id::STORAGE_BOX | block_id::TREASURE_CHEST) {
+            if hit.block == block_id::TREASURE_CHEST { self.find_treasure(p); }
             if !self.spill_storage(p) {
-                self.ui_state.show_toast("보관함이 너무 꽉 찼어. 먼저 물건을 꺼내 줘.");
+                self.ui_state.show_toast("물건이 쏟아질 자리가 없어. 먼저 상자를 비워 줘.");
                 return;
             }
         }
@@ -4616,19 +4947,67 @@ impl AppRuntime {
 
     fn commit_player_edit(&mut self, p: IVec3, block: ItemId) -> bool {
         let old = self.world.get_block(p.x, p.y, p.z, false);
+        if let Some(part) = BedPart::from_id(block) {
+            let (q, _) = part.partner(p);
+            let foot = if part.head { q } else { p };
+            let Some(edits) = self.world.plan_bed(&self.blocks, foot, part.turns) else {
+                self.ui_state.show_toast("잠자리를 놓으려면 평평한 바닥 두 칸이 필요해.");
+                return false;
+            };
+            if edits.iter().any(|e| player_overlaps_block(self.player_pos, e.position, &self.collision_cfg)) {
+                self.ui_state.show_toast("한 걸음 뒤로 물러나서 잠자리를 놓아 줘.");
+                return false;
+            }
+            return self.commit_bed(edits);
+        }
+        if let Some(partner) = self.world.bed_partner_removal(p, old) {
+            return self.commit_bed([BlockEdit { position: p, expected: old, replacement: block }, partner]);
+        }
         let Some(coord) = self.world.set_block(p.x, p.y, p.z, block) else { return false };
+        self.after_player_edit(p, old, block, coord, true);
+        true
+    }
+
+    fn commit_bed(&mut self, edits: [BlockEdit; 2]) -> bool {
+        if self.world.apply_block_batch(&edits).status != BlockBatchStatus::Applied { return false; }
+        let mut last = None;
+        for e in edits {
+            let p = e.position;
+            let coord = SectionCoord::from_world_block(p.x, p.y, p.z);
+            self.after_player_edit(p, e.expected, e.replacement, coord, last != Some(coord));
+            last = Some(coord);
+        }
+        true
+    }
+
+    fn after_player_edit(&mut self, p: IVec3, old: ItemId, block: ItemId, coord: SectionCoord, rebuild: bool) {
         self.remember_edit(p, old, block);
         if block != block_id::AIR {
             // Builds above the natural terrain must stay streamed in from afar.
             self.streamer.raise_columns(p.x, p.z, 1, p.y + 1);
         }
-        self.rebuild_edited_neighborhood(coord, p);
+        if rebuild {
+            self.rebuild_edited_neighborhood(coord, p);
+        } else {
+            for c in SectionCoord::mesh_dependents(p).filter(|&c| c != coord) {
+                self.streamer.request_rebuild(c);
+            }
+        }
         self.fluids.notify_neighbors(p, &self.world);
+        self.settle_rails(p);
+        let above = self.world.get_block(p.x, p.y + 1, p.z, false);
         for (pos, _) in self.world.cascade_unsupported_around(p) {
+            if koa_voxel::world::rail::is_rail(above) && pos == IVec3::new(p.x, p.y + 1, p.z) {
+                // A rail that lost its bed comes loose as an item.
+                if !self.active_meta.mode.creative() {
+                    self.dropped_items.spawn(self.dimension, Self::block_center(pos),
+                        items::block_drops(above, items::EMPTY)[0], DVec3::new(0.5, 1.8, 0.4), 0.30);
+                }
+                self.run_circuit(pos);
+            }
             self.refresh_farm_block(pos);
             self.fluids.notify_neighbors(pos, &self.world);
         }
-        true
     }
 
     fn place_item(&mut self, hit: RaycastHit, held: ItemId) {
@@ -4643,7 +5022,7 @@ impl AppRuntime {
                 _ => return,
             };
             let p_block = self.world.get_block(p.x, p.y, p.z, false);
-            if block != block_id::AIR && self.blocks.get(p_block).collidable { return; }
+            if block != block_id::AIR && (self.blocks.get(p_block).collidable || koa_voxel::world::rail::is_rail(p_block)) { return; }
             let reward = ItemStack::new(returned, 1);
             if !mode.creative() && !self.hotbar.can_receive(reward) { return; }
             if self.commit_player_edit(p, block) {
@@ -4658,6 +5037,8 @@ impl AppRuntime {
             }
             return;
         }
+        if held == item::MINE_CART { return self.place_cart(&hit); }
+        if held == item::CURVED_RAIL || koa_voxel::world::rail::is_rail(held) { return self.place_rail(&hit, held); }
         let Some(block) = items::placeable_block(held) else { return };
         if let Some(whole) = self.completed_slab(block, &hit) {
             if !player_overlaps_block(self.player_pos, hit.block_pos, &self.collision_cfg) && self.commit_player_edit(hit.block_pos, whole) {
@@ -4671,7 +5052,7 @@ impl AppRuntime {
         let block = self.orient_block(block, &hit);
         let p = if is_replaceable_flora(hit.block) && !is_flora(block) { hit.block_pos } else { hit.previous_pos };
         let current = self.world.get_block(p.x, p.y, p.z, false);
-        if self.blocks.get(current).collidable
+        if self.blocks.get(current).collidable || koa_voxel::world::rail::is_rail(current)
             || (self.blocks.get(block).collidable && player_overlaps_block(self.player_pos, p, &self.collision_cfg))
         {
             return;
@@ -4839,8 +5220,12 @@ impl AppRuntime {
                 return true;
             }
         }
-        if let Some(hit) = hit.filter(|h| h.block == block_id::BEDROLL && !sneaking) {
-            self.use_bedroll(hit.block_pos);
+        if let Some(hit) = hit.filter(|h| is_bed(h.block) && !sneaking) {
+            if let Some(anchor) = self.world.bed_anchor(hit.block_pos) {
+                self.use_bedroll(anchor);
+            } else {
+                self.ui_state.show_toast("잠자리 한쪽이 없어. 거두고 다시 놓아 줘.");
+            }
             return true;
         }
         if let Some(hit) = hit.filter(|h| !sneaking && matches!(h.block, block_id::DOOR_CLOSED | block_id::DOOR_OPEN)) {
@@ -4888,7 +5273,8 @@ impl AppRuntime {
             return true;
         }
         if let Some(hit) = hit.filter(|h| h.block == block_id::TREASURE_CHEST && !sneaking) {
-            self.open_treasure(hit.block_pos);
+            self.find_treasure(hit.block_pos);
+            self.open_storage(hit.block_pos);
             return true;
         }
         if let Some(hit) = hit.filter(|h| h.block == block_id::SUNGRAIN_RIPE) {
@@ -5094,6 +5480,9 @@ impl AppRuntime {
             });
         }
         self.storage_open = Some(p);
+        let away = Self::block_center(p) - self.player_pos;
+        self.play.lid = (p, away.z.atan2(away.x), 0.0);
+        self.hand_swing = 0.24;
         self.screen = ScreenState::Storage;
         self.audio.play(AudioCue::Chest);
         self.sync_cursor_grab();
@@ -5109,6 +5498,7 @@ impl AppRuntime {
         let Some(bi) = self.open_storage_index() else { return };
         if store {
             let have = self.hotbar.count(id).min(count);
+            if have == 0 { return; }
             let moved = self.homestead.storage[bi].put(ItemStack::new(id, have));
             if moved > 0 {
                 self.hotbar.spend(id, moved);
@@ -5120,6 +5510,8 @@ impl AppRuntime {
             let moved = self.homestead.storage[bi].take(id, count.min(room));
             if moved > 0 {
                 self.hotbar.collect(ItemStack::new(id, moved));
+            } else {
+                self.ui_state.show_toast(format!("이 물건은 가방에 {}개까지만 들어가.", items::STACK_LIMIT));
             }
         }
         self.audio.play_ui_click();
@@ -5273,6 +5665,9 @@ impl AppRuntime {
         feet.extend(self.entities.entities.iter()
             .filter(|e| e.hp > 0.0 && (e.pos - player).length() < 48.0)
             .map(|e| IVec3::new(e.pos.x.floor() as i32, (e.pos.y + 0.05).floor() as i32, e.pos.z.floor() as i32)));
+        feet.extend(self.homestead.carts.iter().filter(|c| c.dimension == self.dimension).map(|c| c.position())
+            .filter(|p| (*p - player).length() < 128.0)
+            .map(|p| IVec3::new(p.x.floor() as i32, (p.y + 0.05).floor() as i32, p.z.floor() as i32)));
         for p in feet {
             match self.world.get_block(p.x, p.y, p.z, false) {
                 block_id::PLATE_OFF => {
@@ -5391,9 +5786,8 @@ impl AppRuntime {
     /// The saved bedroll, if it still exists in the loaded Overworld.
     fn valid_bed(&self) -> Option<IVec3> {
         let [x, y, z] = self.homestead.bed?;
-        (self.dimension == DimensionId::Overworld
-            && self.world.get_block(x, y, z, true) == block_id::BEDROLL)
-            .then_some(IVec3::new(x, y, z))
+        if self.dimension != DimensionId::Overworld { return None; }
+        self.world.bed_anchor(IVec3::new(x, y, z))
     }
 
     /// Bedroll (Overworld) > `/spawnpoint` > the dimension's starting point.
@@ -5403,7 +5797,7 @@ impl AppRuntime {
             let above = DVec3::new(bed.x as f64 + 0.5, bed.y as f64 + 1.0 + eye, bed.z as f64 + 0.5);
             return self.world.ensure_safe_spawn_position(&self.blocks, above, eye, true);
         }
-        if self.homestead.bed.take().is_some() && self.dimension == DimensionId::Overworld {
+        if self.dimension == DimensionId::Overworld && self.homestead.bed.take().is_some() {
             self.ui_state.show_toast("잠자리가 사라져서 시작 지점으로 돌아왔어.");
         }
         let target = self.custom_spawn.unwrap_or_else(|| {
@@ -5562,6 +5956,9 @@ impl ApplicationHandler for AppRuntime {
             WindowEvent::Focused(false) => {
                 // Key releases never arrive while another window has the focus.
                 self.input.release_all();
+                if let Some(state) = &self.egui_state {
+                    egui::DragAndDrop::clear_payload(state.egui_ctx());
+                }
                 if self.screen == ScreenState::Playing && self.verify.is_none() {
                     self.screen = ScreenState::Pause;
                     self.sync_cursor_grab();
@@ -5781,6 +6178,8 @@ fn structure_label_ko(label: &str) -> &'static str {
         "Ember Citadel" => "화염 성채",
         "Aether Pavilion" => "하늘 정자",
         "Buried Vault" => "지하 보관소",
+        "폐광 입구" => "폐광 입구",
+        "동굴 입구" => "동굴 입구",
         "Sun Garden" => "햇살 온실",
         "City" => "도시",
         "Village" => "마을",
@@ -5812,4 +6211,18 @@ fn main() {
         (v.step, v.last) = verify_range;
     }
     event_loop.run_app(&mut app).expect("event loop error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::CursorIcon;
+
+    #[test]
+    fn mouse_look_overrides_ui_cursor_until_the_grab_ends() {
+        for icon in [CursorIcon::Default, CursorIcon::Grab, CursorIcon::Text, CursorIcon::None] {
+            assert_eq!(window_cursor(true, icon), CursorIcon::None);
+            assert_eq!(window_cursor(false, icon), icon);
+        }
+    }
 }
