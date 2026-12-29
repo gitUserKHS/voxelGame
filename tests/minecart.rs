@@ -1,4 +1,4 @@
-use koa_voxel::game::minecart::{Controls, ParkedCart, Ride};
+use koa_voxel::game::minecart::{view_turn, Controls, ParkedCart, Ride};
 use koa_voxel::world::block::{block_id::*, BlockRegistry};
 use koa_voxel::world::caves::{Kind, MAIN_TRACK, SIDE_TRACK};
 use koa_voxel::world::terrain::{CityRule, TerrainPreset};
@@ -58,6 +58,7 @@ fn mine_trains_follow_grade_and_both_exits_then_reverse() {
                         thrust: 1,
                         steer,
                         brake: false,
+                        glance: 0,
                     },
                     0.05,
                 );
@@ -85,6 +86,7 @@ fn mine_trains_follow_grade_and_both_exits_then_reverse() {
                         thrust: -1,
                         steer: -steer,
                         brake: false,
+                        glance: 0,
                     },
                     0.05,
                 );
@@ -149,7 +151,7 @@ fn mine_cars_round_the_junction_without_snapping() {
             // The late rider presses the key with the junction right ahead.
             let steer = if late && ride.cart.offset < -1.0 { 0 } else { steer };
             let before = ride.pose();
-            let turned = ride.advance(&world, Controls { thrust: 1, steer, brake: false }, 1.0 / 120.0);
+            let turned = ride.advance(&world, Controls { thrust: 1, steer, brake: false, glance: 0 }, 1.0 / 120.0);
             let after = ride.pose();
             assert!((after.0 - before.0).length() < 0.16, "jumped {before:?} to {after:?}");
             assert!(turned.abs() < 0.12, "turned {turned} in one step");
@@ -161,15 +163,60 @@ fn mine_cars_round_the_junction_without_snapping() {
         // Rolling back through the curve before leaving it returns to the main line.
         let mut ride = start;
         for _ in 0..2400 {
-            ride.advance(&world, Controls { thrust: 1, steer, brake: false }, 1.0 / 120.0);
+            ride.advance(&world, Controls { thrust: 1, steer, brake: false, glance: 0 }, 1.0 / 120.0);
             if ride.cart.cross { break; }
         }
         ride.speed = 1.0;
         for _ in 0..240 {
             let before = ride.pose().0;
-            ride.advance(&world, Controls { thrust: -1, steer: 0, brake: false }, 1.0 / 120.0);
+            ride.advance(&world, Controls { thrust: -1, steer: 0, brake: false, glance: 0 }, 1.0 / 120.0);
             assert!((ride.pose().0 - before).length() < 0.16);
         }
         assert!(!ride.cart.cross && ride.cart.offset < 0.0);
+    }
+}
+
+/// Holds forward (or back) for `seconds` with the view starting at `view`; returns the final view.
+fn hold(world: &World, ride: &mut Ride, mut view: f64, ahead: i8, seconds: f64, until: impl Fn(&Ride) -> bool) -> f64 {
+    for _ in 0..(seconds * 60.0) as usize {
+        let input = ride.controls(view, ahead, 0, false);
+        let push = view + if ahead < 0 { std::f64::consts::PI } else { 0.0 };
+        let (travel, before) = (ride.travel(input.thrust >= 0), ride.pose().0);
+        let turned = ride.advance(world, input, 1.0 / 60.0);
+        assert!((ride.pose().0 - before).length() < 0.3, "jumped");
+        view += view_turn(Some(push), travel, turned);
+        if ride.stopped || until(ride) { break; }
+    }
+    view
+}
+
+#[test]
+fn mine_cars_go_where_the_rider_looks() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let (world, start) = mine(424242, TerrainPreset::Grand);
+    let yaw = start.pose().1;
+    // Forward, back, and forward again while facing the other way, at rest and in motion.
+    let mut ride = start;
+    hold(&world, &mut ride, yaw + 0.5, 1, 1.0, |_| false);
+    let far = ride.cart.offset;
+    assert!(far > start.cart.offset + 2.0 && ride.speed > 0.0);
+    hold(&world, &mut ride, yaw + PI - 0.4, 1, 1.5, |_| false);
+    assert!(ride.speed < -2.0 && ride.cart.offset < far + 5.0, "turned back: {}", ride.speed);
+    hold(&world, &mut ride, yaw + PI, -1, 2.0, |_| false);
+    assert!(ride.speed > 2.0);
+
+    // Looking down a branch takes it, also from rest beside the junction, and the rider ends up facing along it.
+    for side in [-1.0, 1.0] {
+        for offset in [-12.0, -1.0, 1.0] {
+            let mut ride = start;
+            ride.cart.offset = offset;
+            let mut view = yaw;
+            if offset < -9.0 { view = hold(&world, &mut ride, view, 1, 5.0, |r| r.cart.offset > -4.0); }
+            let look = view + side * FRAC_PI_2;
+            let view = hold(&world, &mut ride, look, 1, 6.0, |r| r.cart.cross && r.cart.offset.abs() > 6.0);
+            assert!(ride.cart.cross, "side {side} from {offset}");
+            let travel = ride.travel(true);
+            assert!((view - look).sin().abs() < 0.02 && (view - travel).cos() > 0.99, "side {side} from {offset}: view {view} travel {travel}");
+        }
     }
 }

@@ -440,3 +440,60 @@ fn chests_move_whole_stacks_both_ways_without_losing_any() {
     assert_eq!(chest.take_all(&mut bag), 1);
     assert_eq!((bag.count(kind), chest.count(kind)), (STACK_LIMIT, loot[0].count));
 }
+
+/// Holds a push along the view for `seconds`; the view turns with the cart as it does in play.
+fn look_and_push(line: &mut Line, id: u32, mut view: f64, seconds: f64) -> f64 {
+    for _ in 0..(seconds * 60.0) as usize {
+        let (sin, cos) = view.sin_cos();
+        let drive = Drive { push: DVec3::new(cos, 0.0, sin), right: DVec3::new(-sin, 0.0, cos), ..Drive::default() };
+        let (travel, before, seat) = (line.carts[0].travel(), line.carts[0].view_yaw(), line.carts[0].seat());
+        line.run(1.0 / 60.0, Some((id, drive)));
+        let c = &line.carts[0];
+        assert!((c.seat() - seat).length() < 0.2, "jumped from {seat:?} to {:?}", c.seat());
+        let turned = (c.view_yaw() - before).sin().atan2((c.view_yaw() - before).cos());
+        view += koa_voxel::game::minecart::view_turn(Some(view), travel, turned);
+    }
+    view
+}
+
+#[test]
+fn placed_carts_go_where_the_rider_looks() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let mut c = Cells::new();
+    for x in 0..24 { lay(&mut c, at(x, Y, 0), Kind::Plain, 0); }
+    for z in 1..10 {
+        lay(&mut c, at(12, Y, z), Kind::Plain, 1);
+        lay(&mut c, at(12, Y, -z), Kind::Plain, 3);
+    }
+    // Turning round while rolling sends the cart back.
+    let mut line = Line::new(&c);
+    let id = put(&mut line.carts, &c, at(4, Y, 0), 0.0);
+    look_and_push(&mut line, id, 0.6, 1.0);
+    assert!(line.carts[0].velocity().x > 2.0);
+    line.carts[0].vel = [7.0, 0.0, 0.0];
+    look_and_push(&mut line, id, PI - 0.5, 0.9);
+    assert!(line.carts[0].velocity().x < -2.0, "{:?}", line.carts[0]);
+
+    // Rolling up to the junction, or standing just before, on or after it.
+    for side in [-1.0, 1.0] {
+        for x in [8, 11, 12, 13, 16] {
+            let mut line = Line::new(&c);
+            let id = put(&mut line.carts, &c, at(x, Y, 0), 0.0);
+            let look = side * FRAC_PI_2;
+            let view = look_and_push(&mut line, id, look, 2.4);
+            let p = line.carts[0].position();
+            assert!(p.z * side > 1.0 && (p.x - 12.5).abs() < 0.01, "side {side} from {x}: {p:?}");
+            assert!((view - look).abs() < 0.1, "side {side} from {x}: view {view}");
+        }
+    }
+
+    // Lit boosters can be left the way the rider looks.
+    let mut c = Cells::new();
+    for x in 0..30 { lay(&mut c, at(x, Y, 0), if (8..20).contains(&x) { Kind::Booster } else { Kind::Plain }, 0); }
+    for x in 8..20 { c.insert(at(x, Y, 0), Rail { on: true, ..Rail::from_id(c[&at(x, Y, 0)]).unwrap() }.id()); }
+    let mut line = Line::new(&c);
+    let id = put(&mut line.carts, &c, at(10, Y, 0), 0.0);
+    line.carts[0].vel = [6.0, 0.0, 0.0];
+    look_and_push(&mut line, id, PI, 1.0);
+    assert!(line.carts[0].velocity().x < -3.0, "{:?}", line.carts[0]);
+}

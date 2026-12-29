@@ -2029,6 +2029,55 @@ fn half_blocks_are_climbed_by_walking() {
     assert!(has_ground_support(&world, &blocks, DVec3::new(4.5, 201.5 + cfg.eye_height, 0.5), &cfg));
 }
 
+/// Climbing a flight of stairs or slabs lifts the eye gradually, and it catches up at the top.
+#[test]
+fn the_eye_glides_up_stairs_and_slabs() {
+    let blocks = BlockRegistry::new();
+    let world = World::new_with_dimension(7, TerrainPreset::Balanced, DimensionId::Overworld, None, None, None);
+    let cfg = PlayerCollisionConfig::default();
+    let y = 200;
+    for x in -2..20 {
+        for z in -2..3 {
+            for dy in [0, 8] { let _ = world.get_block(x, y + dy, z, true); }
+            world.set_block(x, y, z, block_id::STONE);
+        }
+    }
+    let fill = |x: i32, dy: i32, id| for z in -2..3 { world.set_block(x, y + dy, z, id); };
+    for (name, id, speed) in [("slab", block_id::SHAPED, 4.3), ("stairs", block_id::SHAPED + 2, 4.3), ("stairs", block_id::SHAPED + 2, 5.8)] {
+        let top = if name == "slab" { 0.5 } else { 5.0 };
+        for x in 3..20 {
+            for dy in 1..=5 {
+                let step = x - 2;
+                let solid = name == "stairs" && (dy < step || step > 5);
+                fill(x, dy, if solid { block_id::STONE } else if dy == if name == "slab" { 1 } else { step } { id } else { block_id::AIR });
+            }
+        }
+        for fps in [30.0, 60.0, 144.0] {
+            let dt = 1.0 / fps;
+            let mut state = PlayerMovementState::default();
+            let mut p = DVec3::new(0.5, 201.0 + cfg.eye_height + 0.002, 0.5);
+            let (mut eye, mut fastest, mut lowest) = (p.y, 0.0_f64, 0.0_f64);
+            for _ in 0..(2.6 * fps) as usize {
+                state.apply_gravity(dt);
+                let dy = state.vertical_velocity * dt;
+                let r = move_player_in_world_with_sneak(&world, &blocks, p, DVec3::new(speed * dt, dy, 0.0), &cfg, false);
+                p = r.eye_position;
+                state.resolve_vertical_collision(r.hit_y, dy);
+                state.ease_step(dt);
+                state.absorb_step(r.stepped);
+                let now = p.y + state.eye_shift();
+                assert!(now > eye - 0.03, "{name} at {fps}: sank from {eye} to {now}");
+                fastest = fastest.max((now - eye) / dt);
+                lowest = lowest.min(state.step_lag);
+                eye = now;
+            }
+            assert!((p.y - cfg.eye_height - 201.0 - top).abs() < 0.02 && (eye - p.y).abs() < 0.01, "{name} at {fps}: {p:?} {eye}");
+            println!("{name} {speed} at {fps}: {fastest:.2} m/s, lag {lowest:.2}");
+            assert!(fastest < speed * 1.6 && lowest > -1.0, "{name} at {fps}: rose at {fastest} m/s, lag {lowest}");
+        }
+    }
+}
+
 /// Sessions written before game rules were saved still load, and new ones keep them.
 #[test]
 fn sessions_keep_gamerules_and_spawn_point() {

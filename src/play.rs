@@ -959,10 +959,15 @@ impl AppRuntime {
             }
         }
         let yaw = |list: &[carts::Cart]| rider.and_then(|(id, _)| carts::find(list, id)).map(carts::Cart::view_yaw);
+        let travel = rider.and_then(|(id, _)| carts::find(&self.homestead.carts, id)).map_or(0.0, carts::Cart::travel);
+        let push = rider.map(|r| r.1.push).filter(|p| p.length() > 0.1).map(|p| p.z.atan2(p.x));
         let before = yaw(&self.homestead.carts);
         let events = carts::update(&mut self.homestead.carts, &self.world, &self.blocks, self.dimension, self.player_pos, rider, dt);
         match (before, yaw(&self.homestead.carts)) {
-            (Some(a), Some(b)) => self.yaw += (b - a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI,
+            (Some(a), Some(b)) => {
+                let turned = (b - a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+                self.yaw += minecart::view_turn(push, travel, turned);
+            }
             _ => self.play.seat = None,
         }
         for e in events {
@@ -1010,7 +1015,7 @@ impl AppRuntime {
                 _ if under.is_some_and(|r| r.booster && !r.on) => "꺼진 가속 레일",
                 _ => "광산 수레",
             };
-            self.interact_prompt = Some(format!("{hint} {:.1} m/s · {}/{} 밀기 · {}/{} 갈림길 · {} 제동 · {} 내리기", cart.speed(),
+            self.interact_prompt = Some(format!("{hint} {:.1} m/s · {}/{} 보는 쪽으로·반대로 · {}/{} 갈림길 · {} 제동 · {} 내리기", cart.speed(),
                 self.key_label(Action::MoveForward), self.key_label(Action::MoveBackward),
                 self.key_label(Action::MoveLeft), self.key_label(Action::MoveRight), self.key_label(Action::MoveUp), self.interaction_key()));
             return true;
@@ -1143,12 +1148,13 @@ impl AppRuntime {
         self.play.lid.2 = (self.play.lid.2 + step).clamp(0.0, 1.0);
         let Some(ride) = &mut self.play.cart else { return };
         let held = |action| playing && self.input.action_held(&self.controls, action);
-        let controls = minecart::Controls {
-            thrust: i8::from(held(Action::MoveForward)) - i8::from(held(Action::MoveBackward)),
-            steer: i8::from(held(Action::MoveRight)) - i8::from(held(Action::MoveLeft)),
-            brake: !playing || held(Action::MoveUp),
-        };
-        self.yaw += ride.advance(&self.world, controls, dt);
+        let ahead = i8::from(held(Action::MoveForward)) - i8::from(held(Action::MoveBackward));
+        let side = i8::from(held(Action::MoveRight)) - i8::from(held(Action::MoveLeft));
+        let controls = ride.controls(self.yaw, ahead, side, !playing || held(Action::MoveUp));
+        let push = (ahead != 0).then_some(self.yaw + if ahead < 0 { std::f64::consts::PI } else { 0.0 });
+        let travel = ride.travel(controls.thrust >= 0);
+        let turned = ride.advance(&self.world, controls, dt);
+        self.yaw += minecart::view_turn(push, travel, turned);
         ride.cart.store(&mut self.homestead.minecarts);
     }
 
@@ -1168,7 +1174,7 @@ impl AppRuntime {
             let hint = if ride.stopped { "선로 끝 또는 장애물" }
                 else if ride.cart.offset.abs() < 9.0 { "갈림길" } else { "광산 수레" };
             self.interact_prompt = Some(format!(
-                "{hint} {:.1} m/s · {}/{} 전후진 · {}/{} 분기 · {} 제동 · {} 내리기",
+                "{hint} {:.1} m/s · {}/{} 보는 쪽으로·반대로 · {}/{} 분기 · {} 제동 · {} 내리기",
                 ride.speed.abs(), self.key_label(Action::MoveForward), self.key_label(Action::MoveBackward),
                 self.key_label(Action::MoveLeft), self.key_label(Action::MoveRight),
                 self.key_label(Action::MoveUp), self.interaction_key()));
@@ -1267,7 +1273,7 @@ impl AppRuntime {
             part(hinge, [0.97, 0.05, 0.0], [0.05, 0.17, 0.16], pitch, trim);
         }
         for c in self.homestead.carts.iter().filter(|c| c.dimension == self.dimension) {
-            let p = c.position();
+            let p = c.drawn();
             if (p - camera).length() > 110.0 { continue; }
             let (yaw, pitch) = c.body();
             let sway = c.hurt * 0.16 * (c.hurt * 40.0).sin();

@@ -702,7 +702,7 @@ impl AppRuntime {
         } else {
             0.0
         };
-        DVec3::new(self.player_pos.x, self.player_pos.y + self.movement.crouch_eye_offset + bob_y, self.player_pos.z)
+        DVec3::new(self.player_pos.x, self.player_pos.y + self.movement.eye_shift() + bob_y, self.player_pos.z)
     }
 
     /// Camera position, yaw and pitch for the current first- or third-person view.
@@ -2652,6 +2652,8 @@ impl AppRuntime {
                 edge_guard,
             );
             self.player_pos = col_res.eye_position;
+            self.movement.ease_step(dt);
+            self.movement.absorb_step(col_res.stepped);
             let landing_speed = -self.movement.vertical_velocity;
             self.movement.resolve_vertical_collision(col_res.hit_y || hit_entity_y, requested_y);
             // Passengers go where their seat goes.
@@ -2788,7 +2790,7 @@ impl AppRuntime {
             let view_basis = camera_basis(self.yaw, self.pitch);
             let eye_ray_pos = DVec3::new(
                 self.player_pos.x,
-                self.player_pos.y + self.movement.crouch_eye_offset,
+                self.player_pos.y + self.movement.eye_shift(),
                 self.player_pos.z,
             );
             let hit_opt = if playing_input {
@@ -4772,7 +4774,7 @@ impl AppRuntime {
         let held_color = usable.then(|| items::definition(held, &self.blocks)).flatten()
             .map(|def| def.color.map(|c| (f32::from(c) / 255.0).powf(2.2)));
         let pose = AvatarPose {
-            feet: self.player_pos - DVec3::new(0.0, self.collision_cfg.eye_height, 0.0),
+            feet: self.player_pos + DVec3::new(0.0, self.movement.step_lag - self.collision_cfg.eye_height, 0.0),
             yaw: self.yaw as f32,
             head_pitch: self.pitch as f32,
             walk_phase: (self.movement.bob_phase * 1.3) as f32,

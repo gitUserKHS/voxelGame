@@ -50,7 +50,7 @@ pub const fn opposite(dir: u8) -> u8 {
     (dir + 2) % 4
 }
 
-fn vector(dir: u8) -> DVec3 {
+pub fn vector(dir: u8) -> DVec3 {
     let (x, z) = DIRS[usize::from(dir % 4)];
     DVec3::new(f64::from(x), 0.0, f64::from(z))
 }

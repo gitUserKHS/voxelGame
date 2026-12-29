@@ -57,6 +57,9 @@ pub struct Cart {
     /// drawn tilt behind `pitch`.
     #[serde(skip)]
     trail: [f64; 3],
+    /// How far it is still drawn from `pos` after swinging onto another track at rest.
+    #[serde(skip)]
+    slip: DVec3,
 }
 
 /// What the rider asks of the cart.
@@ -135,7 +138,7 @@ pub fn set_on_rail(carts: &mut Vec<Cart>, dimension: DimensionId, cell: IVec3, r
     let yaw = if wrapped(along - yaw).abs() > PI * 0.5 { wrapped(along + PI) } else { along };
     let mut cart = Cart {
         id, dimension, pos: [pos.x, pos.y, pos.z], vel: [0.0; 3], yaw, pitch: 0.0, hurt: 0.0, on_rail: true, rolled: false,
-        way: None, steer: (0, 0.0), trail: [0.0; 3],
+        way: None, steer: (0, 0.0), trail: [0.0; 3], slip: DVec3::default(),
     };
     cart.face(t);
     carts.push(cart);
@@ -166,9 +169,19 @@ impl Cart {
     pub fn speed(&self) -> f64 {
         self.velocity().length()
     }
+    /// Where to draw it.
+    pub fn drawn(&self) -> DVec3 {
+        self.position() + self.slip
+    }
+    /// Heading of the motion as the rider sees it.
+    pub fn travel(&self) -> f64 {
+        let yaw = self.view_yaw();
+        let v = self.velocity();
+        yaw + if v.x * yaw.cos() + v.z * yaw.sin() < 0.0 { PI } else { 0.0 }
+    }
     /// Feet of a rider sitting inside.
     pub fn seat(&self) -> DVec3 {
-        self.position() - DVec3::new(0.0, 0.07, 0.0)
+        self.drawn() - DVec3::new(0.0, 0.07, 0.0)
     }
 
     /// Heading and tilt to draw: they swing through a bend instead of snapping.
@@ -186,6 +199,7 @@ impl Cart {
 
     fn ease(&mut self, yaw: f64, pitch: f64, h: f64) {
         let keep = (-h / TURN_TIME).exp();
+        self.slip = self.slip * keep;
         let body = wrapped(self.trail[0] + yaw - self.yaw);
         self.trail[0] = body * keep;
         // The view follows the body, not the wheels, so a turn also starts softly.
@@ -255,25 +269,48 @@ impl Cart {
             _ => crossing(rail, v),
         };
         let mut s = path.project(self.position() - floor_of(cell));
-        let (_, t) = path.at(s);
+        let (_, mut t) = path.at(s);
         let along = v.dot(t);
         let mut signed = along;
         self.on_rail = true;
 
         let ridden = drive.is_some();
         let drive = drive.unwrap_or_default();
-        let wish = drive.push.dot(t);
+        let mut wish = 0.0;
+        if drive.push.length() > 0.1 {
+            let get = |q: IVec3| ground.get(q);
+            if along.abs() < 0.3 {
+                if let Some(over) = branch(&get, cell, path, s, drive.push) {
+                    // Standing on a junction: swing onto the track the rider looks along.
+                    let old = path.at(s).0;
+                    path = over;
+                    s = path.project(old);
+                    let (new, tangent) = path.at(s);
+                    self.slip = self.slip + old - new;
+                    (t, signed) = (tangent, 0.0);
+                }
+            }
+            // Measured against the rider's view, which trails the wheels through a bend.
+            let yaw = self.view_yaw();
+            let front = if t.x * self.yaw.cos() + t.z * self.yaw.sin() < 0.0 { -1.0 } else { 1.0 };
+            let ahead = (drive.push.z.atan2(drive.push.x) - yaw).cos() * front;
+            // Looking straight out to the side keeps the cart rolling, or sends it to a branch there.
+            wish = if ahead.abs() > 0.2 { ahead.signum() }
+                else if signed.abs() > 0.3 { signed.signum() }
+                else { lead(&get, cell, path, drive.push).unwrap_or(if ahead < 0.0 { -1.0 } else { 1.0 }) };
+        }
+        let against = wish * signed < 0.0;
         let holding = rail.booster && !rail.on;
         if !holding {
             signed -= SLOPE_PULL * t.y * h;
         }
-        if wish.abs() > 0.25 && signed * wish.signum() < if holding { 1.5 } else { PUSH_SPEED } {
-            // Pushing alone climbs a slope, slowly.
-            signed += wish.signum() * (if t.y * wish > 0.0 { SLOPE_PULL * t.y.abs() + 3.0 } else { 5.0 }) * h;
+        if wish != 0.0 && signed * wish < if holding { 1.5 } else { PUSH_SPEED } {
+            // Pushing alone climbs a slope, slowly. Turning back is quick.
+            signed += wish * (if against { 14.0 } else if t.y * wish > 0.0 { SLOPE_PULL * t.y.abs() + 3.0 } else { 5.0 }) * h;
         } else if holding {
             signed -= signed.signum() * (34.0 * h).min(signed.abs());
         }
-        if rail.booster && rail.on {
+        if rail.booster && rail.on && !against {
             if signed.abs() > 0.04 {
                 if signed.abs() < BOOST_SPEED {
                     signed = signed.signum() * (signed.abs() + 15.0 * h).min(BOOST_SPEED);
@@ -306,7 +343,7 @@ impl Cart {
             if left <= 0.0 { break; }
             let length = path.length();
             let exit = path.ends()[usize::from(way > 0.0)];
-            let onward = self.enter(ground, cell, exit, ridden, drive.right);
+            let onward = self.enter(ground, cell, exit, ridden, drive);
             let mut room = if way > 0.0 { length - s } else { s };
             if matches!(onward, Onward::Wall) {
                 // Stop in the middle of the last piece, with the nose against the block.
@@ -361,7 +398,7 @@ impl Cart {
     }
 
     /// What lies past the end of a piece.
-    fn enter(&self, ground: &Ground, cell: IVec3, exit: rail::End, ridden: bool, right: DVec3) -> Onward {
+    fn enter(&self, ground: &Ground, cell: IVec3, exit: rail::End, ridden: bool, drive: Drive) -> Onward {
         let get = |q: IVec3| ground.get(q);
         let next = step(cell, exit.dir, i32::from(exit.up));
         if !ground.loaded(next) { return Onward::Wait; }
@@ -372,8 +409,16 @@ impl Cart {
             if ground.blocked(q, rail, ridden) || linked.is_none() && matches!(rail.form, Form::Rise(_)) { return Onward::Wall; }
             // Left and right are the rider's, whichever way the cart rolls under them.
             let (x, z) = rail::DIRS[usize::from((exit.dir + 1) % 4)];
-            let mirrored = right.dot(DVec3::new(f64::from(x), 0.0, f64::from(z))) < -0.2;
-            let steer = if mirrored { -self.steer.0 } else { self.steer.0 };
+            let side = DVec3::new(f64::from(x), 0.0, f64::from(z));
+            let mirrored = drive.right.dot(side) < -0.2;
+            let steer = match self.steer.0 {
+                // No key pressed: pushing while looking down a branch takes it.
+                0 if drive.push.dot(side).abs() > 0.57 && drive.push.dot(rail::vector(exit.dir)) > -0.25 => {
+                    drive.push.dot(side).signum() as i8
+                }
+                s if mirrored => -s,
+                s => s,
+            };
             let entry = rail::opposite(exit.dir);
             let (form, steered) = rail::route(&get, q, rail, entry, steer);
             let over = Rail { form, ..rail };
@@ -423,6 +468,42 @@ enum Onward {
     /// Not loaded yet.
     Wait,
     Open,
+}
+
+/// Side of a cell a rider pushes toward, if they do so clearly.
+fn aim(push: DVec3) -> Option<u8> {
+    let dir = rail::facing(push.z.atan2(push.x));
+    (push.dot(rail::vector(dir)) > 0.8).then_some(dir)
+}
+
+/// The way from where a cart stands on `path` onto another track meeting in the same cell.
+fn branch(get: &impl Fn(IVec3) -> BlockId, cell: IVec3, path: Rail, s: f64, push: DVec3) -> Option<Rail> {
+    let dir = aim(push)?;
+    let ends = path.ends();
+    if path.booster || matches!(path.form, Form::Rise(_)) || ends.iter().any(|e| e.dir == dir) || !rail::arms(get, cell)[usize::from(dir)] {
+        return None;
+    }
+    let from = ends[usize::from(s > path.length() * 0.5)].dir;
+    Some(Rail { form: rail::between(from, dir), ..path })
+}
+
+/// Direction along `path` that reaches a track leading where the rider looks.
+fn lead(get: &impl Fn(IVec3) -> BlockId, cell: IVec3, path: Rail, push: DVec3) -> Option<f64> {
+    let dir = aim(push)?;
+    let way = |i: usize| if i == 1 { 1.0 } else { -1.0 };
+    if let Some(i) = path.ends().iter().position(|e| e.dir == dir) {
+        return Some(way(i));
+    }
+    let far = |i: usize| {
+        let (mut at, mut exit) = (cell, path.ends()[i]);
+        (1..=6).find(|_| {
+            let Some((q, back)) = link(get, at, exit) else { return false };
+            let Some(rail) = Rail::from_id(get(q)) else { return false };
+            (at, exit) = (q, rail.ends()[1 - back]);
+            !rail.booster && !matches!(rail.form, Form::Rise(_)) && rail::arms(get, q)[usize::from(dir)]
+        })
+    };
+    [0, 1].into_iter().filter_map(|i| Some((far(i)?, way(i)))).min_by_key(|f| f.0).map(|f| f.1)
 }
 
 /// The path a cart moving at `v` takes: a level piece met side-on is simply crossed.

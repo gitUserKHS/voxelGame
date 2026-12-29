@@ -28,6 +28,9 @@ pub struct PlayerMovementState {
     pub fast_forward: bool,
     pub sneaking: bool,
     pub crouch_eye_offset: f64,
+    /// How far the drawn eye and body still trail below the feet after stepping up, and its speed.
+    pub step_lag: f64,
+    step_speed: f64,
     pub fly_vel: DVec3,
     pub bob_phase: f64,
     pub bob_amount: f64,
@@ -51,6 +54,8 @@ impl Default for PlayerMovementState {
             fast_forward: false,
             sneaking: false,
             crouch_eye_offset: 0.0,
+            step_lag: 0.0,
+            step_speed: 0.0,
             fly_vel: DVec3::default(),
             bob_phase: 0.0,
             bob_amount: 0.0,
@@ -77,6 +82,25 @@ impl PlayerMovementState {
     pub const WALK_TERMINAL_FALL: f64 = -50.0;
     pub const WALK_JUMP_SPEED: f64 = 8.9;
     pub const DOUBLE_TAP_WINDOW: f64 = 0.30;
+
+    /// Eases the eye up after steps like a damped spring, so a flight of stairs feels like a ramp.
+    pub fn ease_step(&mut self, dt: f64) {
+        const PULL: f64 = 22.0;
+        let a = self.step_speed + PULL * self.step_lag;
+        let k = (-PULL * dt).exp();
+        self.step_lag = (self.step_lag + a * dt) * k;
+        self.step_speed = (self.step_speed - PULL * a * dt) * k;
+    }
+
+    /// The feet rose by `rise` at once; the eye stays where it was for now.
+    pub fn absorb_step(&mut self, rise: f64) {
+        self.step_lag = (self.step_lag - rise).max(-1.1);
+    }
+
+    /// Offset of the drawn eye from the standing one: crouching and steps still being climbed.
+    pub fn eye_shift(&self) -> f64 {
+        self.crouch_eye_offset + self.step_lag
+    }
 
     pub fn toggle_mode(&mut self) {
         self.mode = match self.mode {
@@ -328,6 +352,8 @@ pub struct PlayerCollisionResult {
     pub hit_y: bool,
     pub hit_z: bool,
     pub touched_unloaded: bool,
+    /// Height gained by walking up a slab or stair.
+    pub stepped: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -618,7 +644,8 @@ pub fn move_player_in_world_with_sneak(
     if down.hit_y && !up.touched_unloaded && !across.touched_unloaded
         && gain(down.eye_position) > gain(flat.eye_position) + 1.0e-6
     {
-        PlayerCollisionResult { eye_position: down.eye_position, hit_x: across.hit_x, hit_y: true, hit_z: across.hit_z, touched_unloaded: false }
+        PlayerCollisionResult { eye_position: down.eye_position, hit_x: across.hit_x, hit_y: true, hit_z: across.hit_z, touched_unloaded: false,
+            stepped: (down.eye_position.y - eye_position.y).max(0.0) }
     } else {
         flat
     }

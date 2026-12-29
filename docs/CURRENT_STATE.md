@@ -29,6 +29,11 @@ cargo build --release
 .\target\release\koa_voxel.exe --verify-screenshots verify_shots
 ```
 
+2026-12-29 · Carts follow the view, steps are smooth
+
+- All 121 integration tests and 15 unit tests passed, the release build has no warnings, and the game saved 99 images at 1600×900 and exited cleanly.
+- New tests check that both kinds of cart go where the rider looks and take a branch they look down, from rest and in motion, and that the eye glides up slabs and stairs at 30, 60 and 144 fps.
+
 2026-12-29 · Smooth junctions and treasure chest window
 
 - All 118 integration tests and 15 unit tests passed, the release build has no warnings, and the game saved 99 images at 1600×900 and exited cleanly.
@@ -134,11 +139,12 @@ Earlier runs on 2026-12-09
 - **마을 습격**: 서바이벌에서 부유한 마을(금고+재고 가치 40 이상) 근처에 저녁(21~01시)에 있으면 밤마다 한 번 확률로 어스름 망령 2~4마리가 마을로 몰려와. 모두 물리치면 주화 4개와 평판, 주민 행복도를 얻고 '마을 수호자' 도전과제가 열려.
 - **탄성 발판·폭약 통·활공 날개**: 작업대에서 양털·판자·구리로 **탄성 발판**(밟으면 약 8칸 튀어 오르고 낙하 피해 없음)을, 석탄·어스름 조각·판자로 **폭약 통**을 만들어. 폭약 통을 우클릭하면 3초 뒤 반경 약 3칸을 날리고, 근처 생물과 플레이어에게 피해를 주며 다른 통으로 연쇄 폭발해(보물 상자·차원문·기반암은 안전). 깃털 6·양털 4·구리 주괴 2로 만든 **활공 날개**를 등 칸에 달고 떨어지는 중에 `Space`를 누르고 있으면 천천히 앞으로 활공해. 크리에이티브에서도 달아야 날개가 펴져.
 - **동굴과 폐광** — 지상에서 이끼 낀 바위가 보이는 내리막이나 통나무와 등불로 만든 입구를 찾아봐. 수정이 자라는 큰 동굴에서 옆길과 더 깊은 굴로 갈 수 있어. 광맥을 캐고 폐광 옆 갱도 끝에 있는 보물 상자도 열어 봐. 탐험 나침반은 자연 동굴과 폐광도 가리켜. 해안, 강둑, 숲속 비탈과 높은 산에서도 작은 동굴이 열려. 입구 주변의 바위와 모래는 지형에 따라 달라져. `/locate cave`와 `/locate mine`은 가까운 입구의 좌표와 거리를 알려 줘. 크리에이티브에서는 `/tp cave`와 `/tp mine`으로 입구까지 이동해. 동굴, 광산, 폐광이라는 한글 이름도 쓸 수 있어. 이미 저장한 구역은 보존하므로 옛 월드에서 입구가 막혀 있으면 새로 생성되는 지역으로 이동해 봐.
-- **광산 수레** — 폐광 입구에서 선로를 따라 여섯 칸쯤 내려가면 수레 한 대가 있어. 기본 키는 가까이 가서 `F` 또는 수레 우클릭으로 탑승, `W`와 `S`로 전진·후진, `Space`로 제동, `F` 또는 `Shift`로 하차야. 수정 동굴의 교차로에 다가갈 때 `A`나 `D`를 누르면 둥근 곡선 레일을 따라 옆 갱도로 들어가고, 그대로 가면 직진해. 선로 끝이나 장애물, 끊긴 침목 앞에서는 멈춰. 수레 위치는 월드에 저장돼. 폐광의 선로와 수레는 그 자리에 붙어 있어서 가져갈 수 없어.
+- **광산 수레** — 폐광 입구에서 선로를 따라 여섯 칸쯤 내려가면 수레 한 대가 있어. 기본 키는 가까이 가서 `F` 또는 수레 우클릭으로 탑승, `W`는 보는 쪽으로, `S`는 그 반대로 가고, `Space`로 제동, `F` 또는 `Shift`로 하차야. 수정 동굴의 교차로에 다가갈 때 `A`나 `D`를 누르면 둥근 곡선 레일을 따라 옆 갱도로 들어가고, 그대로 가면 직진해. 선로 끝이나 장애물, 끊긴 침목 앞에서는 멈춰. 수레 위치는 월드에 저장돼. 폐광의 선로와 수레는 그 자리에 붙어 있어서 가져갈 수 없어.
 - **레일 놓기** — 직접 만든 **레일**을 단단한 블록 위에 놓으면 옆 레일과 저절로 이어져. 꺾이는 곳은 곡선이 되고, 한 칸 높은 곳으로는 경사가 돼. **곡선 레일**은 보는 방향에서 왼쪽이나 오른쪽으로 굽은 채 놓이고, 놓인 레일을 곡선 레일로 우클릭하면 굽은 방향이 돌아가. 세 갈래 길의 가운데 레일을 마지막에 놓으면 갈림길이 되고, 옆에 레버를 놓고 켜면 반대쪽으로 바뀌어. 이미 양쪽이 이어진 레일은 새 레일이 옆에 와도 모양이 그대로지만, 옆에서 맞닿은 레일로 갈 수 있는 분기점이 되고 그 길의 곡선 레일이 함께 보여.
+- **보는 쪽으로 가기** — 폐광 수레와 직접 놓은 수레 모두, 뒤돌아보고 `W`를 누르면 되돌아가. `W`를 누른 채 옆 갈래를 보면 그 길로 들어가고, 갈림길에 서 있어도 돼. 켜진 가속 레일 위에서도 보는 쪽으로 돌아 나올 수 있어.
 - **분기점에서 돌기** — 수레에 타고 `A`나 `D`를 누르면 다음 분기점에서 왼쪽이나 오른쪽으로 돌아. 미리 톡 눌러도 1.2초 동안 기억해. 누르지 않으면 레일이 놓인 모양을 따르고, 옆길에서 나와 앞이 막혔으면 본선으로 합류해. 빈 수레도 같은 규칙을 따라. 수레와 시점은 곡선을 따라 부드럽게 돌아.
 - **가속 레일** — 곧은 길과 경사에만 놓여. 레버·누름판·공명선으로 켜면 빛나면서 수레를 초속 11칸까지 밀고, 꺼져 있으면 수레를 세워. 신호는 이어진 가속 레일 8칸까지 더 전해져. 막힌 벽 옆의 켜진 가속 레일은 서 있는 수레를 출발시켜.
-- **수레 놓기** — **광산 수레**를 들고 레일을 우클릭하면 올라가. 수레를 우클릭하거나 `F`로 타고, `W`·`S`로 살살 밀고, `Space`로 세우고, `F`나 `Shift`로 내려. 걸어가서 부딪치면 밀리고, 수레끼리도 부딪쳐. 내리막에서는 빨라지고, 레일이 끝나면 땅 위로 굴러 나가. 좌클릭으로 부수면 아이템으로 돌아와(서바이벌은 세 번). 제작은 레일 12개 = 철 주괴 3 + 참나무 판자 2, 가속 레일 6개 = 금 주괴 3 + 구리 주괴 1 + 판자 1, 수레 = 철 주괴 5이고 모두 작업대에서 해. 레일과 곡선 레일은 손으로 1:1로 바꿔.
+- **수레 놓기** — **광산 수레**를 들고 레일을 우클릭하면 올라가. 수레를 우클릭하거나 `F`로 타고, `W`(보는 쪽)·`S`(반대쪽)로 살살 밀고, `Space`로 세우고, `F`나 `Shift`로 내려. 걸어가서 부딪치면 밀리고, 수레끼리도 부딪쳐. 내리막에서는 빨라지고, 레일이 끝나면 땅 위로 굴러 나가. 좌클릭으로 부수면 아이템으로 돌아와(서바이벌은 세 번). 제작은 레일 12개 = 철 주괴 3 + 참나무 판자 2, 가속 레일 6개 = 금 주괴 3 + 구리 주괴 1 + 판자 1, 수레 = 철 주괴 5이고 모두 작업대에서 해. 레일과 곡선 레일은 손으로 1:1로 바꿔.
 - **보물 상자** — 우클릭하면 뚜껑이 열리고 상자 창이 떠. 내용물은 처음 열 때 정해지고, 가져가지 않은 물건은 상자에 남아. 빈 상자는 보관함처럼 쓸 수 있어. 부수면 안의 물건이 쏟아져. 예전에 열어서 나무 상자로 바뀐 것은 그대로야.
 - **상자에서 옮기기** (보물 상자와 보관함 공통) — 클릭하면 전부, `Shift`+클릭은 절반, 우클릭은 하나를 옮겨. `R`은 모두 가져가기, `G`는 상자에 이미 있는 종류를 가방에서 모두 넣기야. 상자 물건 위에서 `1`~`9`를 누르거나 창 아래 핫바 칸으로 끌면 그 칸으로 바로 와. `E`나 `Esc`로 닫아.
 - **지하 보관소**: 지상 구조물 칸의 2/3에 이끼 벽돌로 된 비밀 방이 땅속 약 22칸 아래 숨어 있어. 입구가 없으니 파고 들어가야 하고, 탐험 나침반이 위치를 알려 줘(`/locate vault`). 보물 상자 2개와 나무 상자, 폭약 통이 있어. 관련 도전과제도 있어(마을 수호자, 큰손 상인, 하늘을 나는 꿈, 쾅!, 지하 탐험가 추가).
@@ -169,6 +175,8 @@ Earlier runs on 2026-12-09
 - `rail.rs` stores the shape of a hand-laid piece in its block ID (ten plain forms, six booster forms off and on). `place` is a pure function returning the new piece and every neighbour it bends; `link` follows the track; `Rail::at` and `project` give the path that the mesh and carts share. `circuits.rs` lights boosters and throws wired junctions.
 - `rail::arms` finds the tracks meeting in a level cell and `rail::route` picks the way through it from the entry side and steering; `mesher.rs` draws the extra ways. A cart keeps its chosen way until it leaves the cell. `Cart::body` and `view_yaw` trail the exact heading so drawing and camera swing round. In mines `Ride::pose` rounds the junction over `BEND` blocks on each side.
 - Treasure chests keep their block and store their contents in `Homestead.storage` like a storage box. `find_treasure` fills one once, on first opening or breaking; the entry stays even when empty so loot never returns.
+- `Ride::controls` turns held keys and the view into cart-relative controls; placed carts get the push direction in `Drive`. `minecart::view_turn` keeps a rider who looks into a bend from being turned past it.
+- Walking up a slab or stair moves the body at once and reports `PlayerCollisionResult::stepped`. `PlayerMovementState::step_lag` lets only the drawn eye and body catch up. Use `eye_shift()` wherever the eye is needed.
 - `carts.rs` moves placed carts in 20 ms substeps. A cart stores only position, velocity and yaw in `Homestead.carts` (at most 256 per world), so rails can change under it. Carts beyond 128 blocks or on unloaded cells wait. Off the rails they use the player's collision code.
 - `landform.rs` shapes the grand editions (`Grand`, `Alps`, `Islands`), the choices offered for new worlds. Lakes and craters are sited per cell and carved by `apply_pools` with a watertight rim; `cave_ceiling` keeps caves away from them. `ground_block` picks every surface material. Worlds with the older presets keep their shape, but natural limestone in parts that were never edited now appears as pale rock.
 - 247 block IDs and 172 texture layers. IDs 225–234 are rails and 235–246 booster rails. IDs 217–220 encode bed feet and 221–224 encode heads in +X, +Z, −X, −Z order. ID 102 remains the item and legacy single bed. IDs 210–216 are pale rock, mossy rock, slate, snowy grass, forest floor, red sand and glacier ice. IDs 135–149 are façade glass, panels, neon, road lines, lift, torch, fence, dusk altar and dusk core; 150–209 are paints and slab/stair shapes. Half blocks collide on a half-cell grid and are climbed by walking (`STEP_HEIGHT` 0.5).

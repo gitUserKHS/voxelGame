@@ -124,6 +124,19 @@ pub struct Controls {
     pub thrust: i8,
     pub steer: i8,
     pub brake: bool,
+    /// Turn suggested by where the rider looks. Unlike `steer` it is not remembered.
+    pub glance: i8,
+}
+
+/// How far a passenger's view turns with a car that turned by `turned`. A rider pushing toward
+/// `push` who already looks into the bend ends up facing along the track, not past it.
+pub fn view_turn(push: Option<f64>, travel: f64, turned: f64) -> f64 {
+    let ahead = push.map_or(0.0, |p| wrapped(p - travel));
+    if ahead * turned > 0.0 && ahead.abs() < 1.95 {
+        turned - turned.signum() * turned.abs().min(ahead.abs())
+    } else {
+        turned
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -185,6 +198,38 @@ impl Ride {
         (p + self.slip.0, yaw + self.slip.1)
     }
 
+    /// Heading of the motion; `forward` tells a car at rest which way it is about to go.
+    pub fn travel(self, forward: bool) -> f64 {
+        let ahead = if self.speed.abs() > 0.05 { self.speed > 0.0 } else { forward };
+        self.pose().1 + if ahead { 0.0 } else { PI }
+    }
+
+    /// Turns held keys into controls: the car rolls whichever way along the track is nearer to
+    /// where the rider pushes, and takes the branch on the side they look or steer to.
+    pub fn controls(self, view: f64, ahead: i8, side: i8, brake: bool) -> Controls {
+        let push = view + if ahead < 0 { PI } else { 0.0 };
+        let along = (push - self.pose().1).cos();
+        let near = self.cart.offset.abs() < 9.0;
+        let thrust = if ahead == 0 {
+            0
+        } else if along.abs() > 0.2 {
+            along.signum() as i8
+        } else if self.speed.abs() > 0.3 {
+            // Looking straight out to the side keeps the car rolling.
+            self.speed.signum() as i8
+        } else if near {
+            // From rest, go and fetch the branch.
+            if self.cart.offset * f64::from(self.cart.heading) < 0.0 { 1 } else { -1 }
+        } else {
+            along.signum() as i8
+        };
+        let travel = self.travel(thrust >= 0);
+        let mirrored = (view - travel).cos() < -0.2;
+        let toward = wrapped(push - travel);
+        let glance = if ahead != 0 && (0.6..1.8).contains(&toward.abs()) { toward.signum() as i8 } else { 0 };
+        Controls { thrust, steer: if mirrored { -side } else { side }, brake, glance }
+    }
+
     /// Accept a turn in the approach to the junction. Return the camera rotation,
     /// preserving how far the rider was looking away from the direction of travel.
     pub fn advance(&mut self, world: &World, input: Controls, dt: f64) -> f64 {
@@ -211,7 +256,7 @@ impl Ride {
                 10.0
             };
             self.speed = (self.speed + dt * (force * f64::from(input.thrust) + 5.0 * slope))
-                .clamp(-10.0, 12.0);
+                .clamp(-12.0, 12.0);
         }
         self.stopped = false;
         // Substep short enough to inspect every sleeper in either direction.
@@ -226,9 +271,11 @@ impl Ride {
             }
             if self.cart.offset.abs() >= BEND {
                 self.bend = None;
-            } else if self.bend.is_none() && self.turn != 0 {
+            } else if let Some(turn) = [self.turn, input.glance].into_iter().find(|&t| t != 0)
+                .filter(|_| self.bend.is_none() && self.cart.offset * delta < 0.0)
+            {
                 let (p, yaw) = self.pose();
-                self.bend = Some(self.turn);
+                self.bend = Some(turn);
                 let (q, turned) = self.pose();
                 self.slip = (self.slip.0 + p - q, self.slip.1 + wrapped(yaw - turned));
             }
